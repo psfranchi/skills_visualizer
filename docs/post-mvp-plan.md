@@ -149,6 +149,7 @@ Today’s Cursor adapter already **discovers** `.claude` / `.codex` / `.agents` 
 - Hosted upload
 - User-level config (`~/.cursor`)
 - Optional AI **annotations** only (`evidence: annotation`, off by default) → superseded by [`host-ai-plan.md`](host-ai-plan.md) (2026-12-11)
+- UI redesign (draft): [`ui-plan.md`](ui-plan.md) — visual language, linked views; covers ELK layout and export (2026-12-11)
 
 ---
 
