@@ -206,9 +206,9 @@ export const CONTEXT_MATRIX_LOADS = [...CONTEXT_LOADS, 'none'] as const;
 export const ContextMatrixCellSchema = z.object({
   /** Strongest load over all directories: always > conditional > excluded > none. */
   load: z.enum(CONTEXT_MATRIX_LOADS),
-  /** Some layer at that load is documented (always false for `none`). */
+  /** Every layer at that load is documented (always false for `none`). */
   verified: z.boolean(),
-  /** Directories (of the response's `dirs`) whose stack loads the file always or conditionally. */
+  /** Directories (of the response's `dirs`) whose stack has the file at that load. */
   dirs: Count,
   /** First note of an unverified layer at that load, when none is verified. */
   note: Note.optional(),
@@ -235,6 +235,8 @@ export const ContextMatrixResponseSchema = z.object({
   rows: z.array(ContextMatrixRowSchema).max(MAX_LIST_ENTRIES),
   /** Whether the relative order of each client's layers is documented. */
   orderVerified: z.object({ claude: z.boolean(), codex: z.boolean(), cursor: z.boolean() }),
+  /** Partial: rows were cut at the list limit, or the directory list reached its cap. */
+  truncated: z.boolean(),
 });
 
 export const PairSchema = z.object({

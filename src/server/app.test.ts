@@ -262,6 +262,33 @@ describe('API routes', () => {
     expect(agents?.cells.cursor).toMatchObject({ load: 'always', verified: true });
     expect(agents?.bytes).toBeGreaterThan(0);
     expect(body.dirs[0]).toBe('.');
+    expect(body.truncated).toBe(false);
+  });
+
+  it('GET /api/context/matrix is computed once per graph version and never reads secrets', async () => {
+    const files = repoFiles();
+    files.set('CLAUDE.md', '# Claude\n\n@.env\n@.claude/.credentials.json\n@AGENTS.md\n');
+    const fake = fakeServices(files, 'local:repo');
+    const reads: string[] = [];
+    const source = fake.services.source();
+    const read = source.read.bind(source);
+    source.read = async (path) => {
+      reads.push(path);
+      return read(path);
+    };
+    // One graph version (the fake rescans on every call otherwise).
+    const scanned = fake.services.graph();
+    fake.services.graph = () => scanned;
+    const cold = createApp(fake.services);
+    const first = await (await get(cold, '/api/context/matrix')).text();
+    const readsAfterFirst = reads.length;
+    const second = await (await get(cold, '/api/context/matrix')).text();
+    expect(second).toBe(first);
+    expect(reads.length).toBe(readsAfterFirst);
+    expect(reads.filter((p) => isSecretBearingPath(p))).toEqual([]);
+    expect(first).not.toContain(LEAK_MARKER);
+    expect(first).not.toContain('.env');
+    expect(first).not.toContain('credentials');
   });
 
   it.each([
@@ -491,5 +518,7 @@ describe('AI findings (H3, read-only)', () => {
     const locked = createApp(fake.services, { auth: { token: 't'.repeat(43) } });
     expect((await get(locked, '/api/findings')).status).toBe(401);
     expect((await get(locked, '/api/graph?annotations=1')).status).toBe(401);
+    expect((await get(locked, '/api/context/matrix')).status).toBe(401);
+    expect((await get(locked, '/api/context?client=claude')).status).toBe(401);
   });
 });

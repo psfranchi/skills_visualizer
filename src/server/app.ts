@@ -213,6 +213,11 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
 }
 
 function createApiApp(services: Services, authToken: string | undefined) {
+  /**
+   * Client matrix per graph version: up to MAX_STACK_DIRS × 3 stacks, so it is computed once per
+   * scan (a rescan or an applied edit yields a new graph object) and shared by every request.
+   */
+  const matrixCache = new WeakMap<AgentGraph, Promise<ContextMatrixResponse>>();
   const app = new Hono().basePath('/api');
   app.use('*', async (c, next) => {
     if (authToken) return requireAuth(authToken)(c, next);
@@ -289,8 +294,14 @@ function createApiApp(services: Services, authToken: string | undefined) {
     })
     .get('/context/matrix', async (c) => {
       // Same reads as /api/context, over every stack directory; plus listed sizes of the layers.
-      const inputs = await contextInputs(await services.graph(), services.source());
-      const body: ContextMatrixResponse = await contextMatrix(inputs);
+      const graph = await services.graph();
+      let pending = matrixCache.get(graph);
+      if (!pending) {
+        pending = contextInputs(graph, services.source()).then(contextMatrix);
+        matrixCache.set(graph, pending);
+        pending.catch(() => matrixCache.delete(graph));
+      }
+      const body: ContextMatrixResponse = await pending;
       return c.json(body);
     })
     .get('/view-state', async (c) => c.json(await services.getView()))

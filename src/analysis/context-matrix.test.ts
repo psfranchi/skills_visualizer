@@ -25,18 +25,33 @@ function layer(fields: Partial<ContextLayer>): ContextLayer {
 describe('foldLayer', () => {
   const empty = { load: 'none', verified: false, dirs: 0 } as const;
 
-  it('keeps the strongest load and counts loading directories', () => {
+  it('keeps the strongest load and counts directories at that load only', () => {
     let cell = foldLayer(empty, layer({ load: 'excluded', verified: true }));
-    expect(cell).toEqual({ load: 'excluded', verified: true, dirs: 0 });
+    expect(cell).toEqual({ load: 'excluded', verified: true, dirs: 1 });
     cell = foldLayer(cell, layer({ load: 'conditional', verified: false, note: 'n' }));
     expect(cell).toEqual({ load: 'conditional', verified: false, dirs: 1, note: 'n' });
     cell = foldLayer(cell, layer({ load: 'excluded' }));
     expect(cell).toEqual({ load: 'conditional', verified: false, dirs: 1, note: 'n' });
+    cell = foldLayer(cell, layer({ load: 'always' }));
+    expect(cell).toEqual({ load: 'always', verified: true, dirs: 1 });
   });
 
-  it('a verified layer at the same load wins and drops the note', () => {
-    const unverified = foldLayer(empty, layer({ verified: false, note: 'why' }));
-    expect(foldLayer(unverified, layer({ verified: true }))).toEqual({
+  it('is verified only when every directory at the winning load is (either order)', () => {
+    const unverified = layer({ verified: false, note: 'why' });
+    const verified = layer({ verified: true });
+    expect(foldLayer(foldLayer(empty, unverified), verified)).toEqual({
+      load: 'always',
+      verified: false,
+      dirs: 2,
+      note: 'why',
+    });
+    expect(foldLayer(foldLayer(empty, verified), unverified)).toEqual({
+      load: 'always',
+      verified: false,
+      dirs: 2,
+      note: 'why',
+    });
+    expect(foldLayer(foldLayer(empty, verified), verified)).toEqual({
       load: 'always',
       verified: true,
       dirs: 2,
@@ -61,6 +76,7 @@ describe('contextMatrix', () => {
     expect(row('AGENTS.md')?.bytes).toBeGreaterThan(0);
     expect(m.rows.map((r) => r.path)).toEqual([...m.rows.map((r) => r.path)].sort());
     expect(m.orderVerified).toEqual({ claude: false, codex: true, cursor: false });
+    expect(m.truncated).toBe(false);
   });
 
   it('keeps context files no client loads, and marks imports', async () => {

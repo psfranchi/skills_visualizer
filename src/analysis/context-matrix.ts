@@ -6,6 +6,7 @@ import {
   type ContextInputs,
   contextDirs,
   effectiveContext,
+  MAX_STACK_DIRS,
   stackOrderVerified,
 } from './context-stack';
 import {
@@ -43,29 +44,29 @@ interface Draft {
   cells: Record<Client, ContextMatrixCell>;
 }
 
-/** Folds one layer seen in one directory's stack into the file's cell for that client. */
+/**
+ * Folds one layer seen in one directory's stack into the file's cell for that client. The
+ * strongest load wins; `verified` holds only when **every** directory at that load is documented
+ * (a partly documented load reads as unverified), and `dirs` counts directories at that load.
+ */
 export function foldLayer(cell: ContextMatrixCell, layer: ContextLayer): ContextMatrixCell {
-  const loads = layer.load === 'always' || layer.load === 'conditional';
-  const dirs = cell.dirs + (loads ? 1 : 0);
   const rank = RANK[layer.load];
   const current = RANK[cell.load];
   if (rank > current) {
     return {
       load: layer.load,
       verified: layer.verified,
-      dirs,
+      dirs: 1,
       ...(!layer.verified && layer.note ? { note: layer.note } : {}),
     };
   }
-  if (rank < current) return { ...cell, dirs };
-  if (layer.verified && !cell.verified) {
-    const { note: _dropped, ...rest } = cell;
-    return { ...rest, verified: true, dirs };
-  }
+  if (rank < current) return cell;
+  const note = cell.note ?? (!layer.verified ? layer.note : undefined);
   return {
-    ...cell,
-    dirs,
-    ...(!cell.verified && !cell.note && layer.note ? { note: layer.note } : {}),
+    load: cell.load,
+    verified: cell.verified && layer.verified,
+    dirs: cell.dirs + 1,
+    ...(note ? { note } : {}),
   };
 }
 
@@ -118,9 +119,9 @@ export async function contextMatrix(inputs: ContextInputs): Promise<ContextMatri
     if (!kind || !path || isSecretBearingPath(path)) continue;
     if (!rows.has(path)) draft(path, kind, node.id);
   }
-  const sorted = [...rows.values()]
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .slice(0, MAX_LIST_ENTRIES);
+  const all = [...rows.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const sorted = all.slice(0, MAX_LIST_ENTRIES);
+  const truncated = all.length > sorted.length || dirs.length >= MAX_STACK_DIRS;
   const out: ContextMatrixRow[] = [];
   for (const row of sorted) {
     const bytes = row.bytes ?? (await sizeOf(inputs, row.path as RepoPath));
@@ -135,5 +136,6 @@ export async function contextMatrix(inputs: ContextInputs): Promise<ContextMatri
       codex: stackOrderVerified('codex'),
       cursor: stackOrderVerified('cursor'),
     },
+    truncated,
   } satisfies ContextMatrixResponse);
 }
