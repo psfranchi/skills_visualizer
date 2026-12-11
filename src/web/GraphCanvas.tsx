@@ -627,10 +627,17 @@ export function GraphCanvas({
         return box ? [box] : [];
       });
       if (boxes.length === 0) return;
-      const x0 = Math.min(...boxes.map((b) => b.x - b.w / 2));
-      const x1 = Math.max(...boxes.map((b) => b.x + b.w / 2));
-      const y0 = Math.min(...boxes.map((b) => b.y - b.h / 2));
-      const y1 = Math.max(...boxes.map((b) => b.y + b.h / 2));
+      // Loops, not Math.min(...spread): a finding can cite many nodes.
+      let x0 = Number.POSITIVE_INFINITY;
+      let y0 = Number.POSITIVE_INFINITY;
+      let x1 = Number.NEGATIVE_INFINITY;
+      let y1 = Number.NEGATIVE_INFINITY;
+      for (const b of boxes) {
+        x0 = Math.min(x0, b.x - b.w / 2);
+        x1 = Math.max(x1, b.x + b.w / 2);
+        y0 = Math.min(y0, b.y - b.h / 2);
+        y1 = Math.max(y1, b.y + b.h / 2);
+      }
       const fit = fitTransform({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, width, height);
       // Never closer than a node focus, never farther than the overview.
       const k = Math.min(fit.k, NODE_FOCUS_SCALE);
