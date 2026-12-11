@@ -7,7 +7,7 @@ Status: v1, 2026-12-11 (owner direction). This repo is a product **and** an expe
 1. **Review is where model strength pays off.** The first (deep) review uses the **strongest available model from a different family than the builder**. A weaker model reviewing a stronger one (e.g. Sonnet reviewing Opus) is only a fallback, and the log marks it as such.
 2. **Checking fixes is narrow.** Once a deep review has produced a finding list, checking that each item was fixed and nothing regressed is bounded work, so a cheaper model may do it.
 3. **The author fixes.** The builder model fixes its own PR locally. That keeps authorship clear and puts the author's learning into the same context.
-4. **Bounded.** At most 3 review rounds. If still blocked, stop and ask the owner. No open-ended loops.
+4. **Bounded, then decided by agents.** At most 3 review rounds. If author and reviewer still disagree, an **arbiter** decides: a model that is neither author nor reviewer (else the orchestrator), given both positions and the code, outputs a decision, rationale and merge conditions. The decision goes in the PR and the log, and the pipeline continues. Deciding is part of the experiment; the owner is asked only for owner-only matters (credentials, money, publishing, license, external accounts).
 5. **Use Codex when it has room (owner, 2026-12-11).** Codex is a second budget: use it for reviews and other tasks *when ai-quota shows spare capacity*, not by default and not to burn it. `ai-quota advise --json`: Codex has room when `verdict` is `ok`, or `low` only because of pace (`pace: will_run_out`) with `headroom_pct` ≥ 30. No room when `out` or `headroom_pct` < 30 → Claude takes the work. `headroom_pct` is what is **left** (100 − used%). When it has room, Codex is the preferred R1 deep reviewer of Claude builds and may build phases that Claude then reviews.
 
 ## Roles per PR
@@ -21,6 +21,7 @@ Status: v1, 2026-12-11 (owner direction). This repo is a product **and** an expe
 | Escalation | Back to the **R1 deep reviewer** for R3 | When R2 says NOT FIXED or DISPUTED on a Critical/High, or the fix delta is large (> 200 changed lines) |
 | Adversarial extra | A **second** different model | Only when R1 found **zero** Critical/High on a risky PR (> 400 changed lines, new public contract, or security paths). Brief: "assume there is a bug; find it or write the failing test you would add" |
 | Verify | Verifier (any model) | Acceptance criteria, `pnpm check`, `pnpm build`, no AI trailers, secrets |
+| Arbiter | Third model (neither author nor reviewer) | Only at the round cap or an author/reviewer disagreement: decision + rationale + conditions |
 | Merge | Orchestrator | `gh pr merge --merge --delete-branch` once there is no open Critical/High |
 
 **PR comment format** (keep it a plain code review; no process talk):

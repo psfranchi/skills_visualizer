@@ -7,7 +7,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #1 | agentic_base 0.8.1 upgrade, pre-push guard, scanner fixes, ai-quota advisor, host-AI plan | claude/opus (orchestrator + general-purpose stand-in builders) | R1 reviewer+security · claude/opus · **self** · 0/1/3/6 (push-guard regression High) → fixed. Scanner R1 · opus · self · **0/1** (builder's shadowing "fix" was wrong: Cursor also loads `.claude/`) → reverted. Verifier opus: 8/8 pass | claude/opus | 2026-12-11 by owner | — |
 | #2 | AGENTS.md: autonomous PR flow | claude/opus (orchestrator) | R1 inline · opus · self · 0/0/0/0 | — | 2026-12-11 by agent | — |
 | #3 | H0 analysis contracts and boundaries | claude/opus | R1 reviewer · claude/sonnet · **weaker** · 0/0/2/5; security · sonnet · weaker · 0/0/0/4. R2 (fix check) · sonnet · weaker · 7/7 FIXED, 0 new C/H/M | claude/opus (51baa3e) | 2026-12-11 by agent | — |
-| #4 | codex-vetted launcher + review protocol v1 | claude/opus (orchestrator) | R1 reviewer+security · codex/gpt-6 high · **cross** · 0/5/2/1 · 72k tok. R2 fix check · codex medium · cross · 2/5 H fixed + 1 new H · 62k tok. R3 escalation · codex high · cross · 4 fixed, 1 accepted, 3 open + 1 M/1 L · 46k tok → **round cap hit** | claude/opus (533ab05, ecdee2a; post-cap cleanups unreviewed) | open — owner decision | — |
+| #4 | codex-vetted launcher + review protocol v1 | claude/opus (orchestrator) | R1 reviewer+security · codex/gpt-6 high · **cross** · 0/5/2/1 · 72k tok. R2 fix check · codex medium · cross · 2/5 H fixed + 1 new H · 62k tok. R3 escalation · codex high · cross · 4 fixed, 1 accepted, 3 open + 1 M/1 L · 46k tok → **round cap hit** | claude/opus (533ab05, ecdee2a; post-cap cleanups unreviewed) | 2026-12-11 by agent, after **arbiter** claude/sonnet chose (a) | — |
 
 ## Notes and lessons
 
@@ -17,7 +17,18 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: tooling.** Codex project hooks in a git worktree are loaded from the **main checkout** (tested: hooks present only in the worktree → PreToolUse never fired). `scripts/codex-vetted` adds `--dangerously-bypass-hook-trust` only when the hook sources in the current and main checkout equal freshly fetched `origin/main` (byte check, not the index); no `--trust` (worktrees inherit the main checkout's folder trust). Background `tail -2` fails (that `tail` needs `-n 2`): harmless, but it marked two review runs as "failed".
 - **2026-12-11: first cross-family deep review (#4).** Codex (high) on an Opus-written security wrapper found **5 High** that two Opus-authored passes had not considered (worktree vs main-checkout hook loading, extra hook sources, index-based checks fooled by assume-unchanged, persistent `--trust`). 72k Codex tokens. Strong early signal for protocol v1. Its PR comment first included the whole Codex transcript; fixed with `codex exec -o <file>` and a comment format rule.
 - **2026-12-11: round cap hit on a security wrapper (#4).** Cross-family Codex kept finding real but increasingly narrow issues (each fix widened the surface: preserving cwd exposed nested layers). Total 180k Codex tokens over 3 rounds. Lesson: for security tooling, agree a **threat model before R1** and put it in the brief, so reviewer and author argue about the same scope; otherwise scope creeps every round.
+- **2026-12-11: owner rule — agents decide.** Escalating the #4 deadlock to the owner was wrong for this experiment. Added the arbiter step: a third model weighs both positions and decides. First arbiter run (Sonnet, ~25 lines) took about a minute and produced concrete merge conditions.
+
+## Decisions (arbiter)
+
+- **#4 · arbiter claude/sonnet · decision (a) accept live-edit risk.** Rationale: outside the guard's purpose (stop unreviewed hook changes arriving via branches); blast radius one session; (b) adds surface for a gap inside the threat model; (c) breaks unattended runs. Conditions met: pnpm check + shellcheck, wrapper smoke tests (clean → 0, touched hook → 1, `-C` → plain codex), accepted risk documented in AGENTS.md, follow-up issue opened.
 
 ## Owner follow-ups
 
+- (none open; owner-only matters only: npm name/publish, license)
+
+<details><summary>Superseded: #4 escalation text (before the arbiter rule)</summary>
+
 - **#4 (codex-vetted):** one decision left. Hook files can still be edited *during* a running Codex session and later hook events run them; Codex rates accepting that as unreasonable. Options: (a) accept the risk (agents editing `.agents/hooks/` already need a reviewed PR to reach `main`); (b) keep the bypass but run hooks from a read-only snapshot (more code); (c) drop the bypass and approve hooks once per new worktree in the TUI. After deciding: merge #4 (or say so and the agents will).
+
+</details>
