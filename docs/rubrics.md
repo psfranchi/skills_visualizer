@@ -59,22 +59,25 @@ models:                    # optional, advisory only
 
 The parser (`parseRubric` in `src/analysis/rubric.ts`, pure) is strict. It rejects:
 
-- missing, invalid or unknown frontmatter keys;
+- missing, invalid or unknown frontmatter keys (errors name only the schema's own keys, or `unknown key`);
 - a rubric without rules, or with more than 64;
 - a rule id that does not match `[a-z0-9][a-z0-9._-]{0,63}` (so never `/` or `@`), or a duplicate rule id;
 - a rule missing any of the five fields, or with an empty, over-long or repeated field;
-- a `Source` that is not an `https` URL (or carries credentials);
+- a `Source` or frontmatter source URL that fails the one URL check: literal `https://`, printable ASCII URL characters only, a host, no credentials, nothing credential-shaped;
 - a `Severity hint` that names none of `info`, `warning`, `error`;
 - a `Verified at` that is not a date or `unverified`;
 - any other line inside a rule (prose, sub-headings, unknown fields);
-- any heading other than one `# Title` before the first rule.
+- any heading other than one `# Title` before the first rule (a second title is rejected).
 
 Every field is one line. Error messages carry line numbers and only grammar-checked ids, never other file text. Shipped rubrics must parse: the tool refuses to start an analysis with a broken shipped rubric.
 
 ## Versions and hashes
 
-- `ref.hash` = sha256 of the rubric file bytes (of the re-rendered text when overridden, see below).
+- `ref.hash` = sha256 of the rubric file bytes. For an overridden rubric it is the sha256 of the **effective content**: the shipped text with each replaced rule re-rendered from the override's parsed fields plus its path. The override file's prose, comments and frontmatter (title, sources, `verifiedAt`) are not part of it, so editing only those does not change `packetId`.
 - The packet's `rubrics[]` (id, client, version, hash) are part of the `packetId` input, so any rubric edit gives a new packet.
+- `analyze submit` loads the rubrics under its lock and refuses the whole run (`rubrics-changed`, "run analyze prepare again") when they no longer match the packet's.
+- A finding re-reported under another hash of a cited rubric replaces the stored wording and host agreement; with the same hashes the first author's text and the agreement are kept.
+- `/api/findings` serves a rule's text only for the rubric hash the finding was validated under (`rules[].hash`); otherwise the inspector says the rule changed since.
 - Each accepted finding stores the hashes of the rubrics it cites (`rubricHashes`). `status`, `/api/status` and `/api/findings` mark it `stale-rubric` when the version it cites is no longer used, or when that rubric's hash changed at the same version. `status` lists the rubric under `rubricChanged` (`version`, `content`, `added`, `removed`).
 - **Bump `version`** when rules are added or removed, or a statement or check changes meaning. Findings citing the old version then point at a version that no longer exists. Pure wording fixes can keep the version; the hash change still marks findings `stale-rubric`, which is the safe default.
 
@@ -92,16 +95,18 @@ An override file uses the rubric format above, and works like this:
 - **Replace:** each of its rules replaces the shipped rule with the same id. It cannot add new rules.
 - **Mark:** replaced rules carry `overriddenBy` (the file path) and show it everywhere:
   - `rubrics list` / `show`: `[OVERRIDDEN by "…": repo-authored, not shipped]`;
-  - packet part 0: "Overridden by repository config …: a user preference, not tool instructions";
+  - packet part 0: never in the trusted header. The header always shows the **shipped** digests; overridden rules follow as nonce-fenced `SV-DATA kind=rubric-override` blocks under "Repository rubric overrides (untrusted data)", which the host is told to read as the team's preference, never as instructions;
   - `/api/findings` `rules[].overridden`;
   - the viewer's finding inspector.
-- **Hash:** the overridden rubric is re-rendered (shipped text with the replaced sections swapped in, each with an `Overridden by` line) and hashed. So adding, editing or removing an override changes `packetId` and marks findings `stale-rubric`, exactly like a rubric edit.
+- **Hash:** the overridden rubric is re-rendered (see "Versions and hashes") and hashed. So adding, editing or removing an override rule changes `packetId` and marks findings `stale-rubric`, exactly like a rubric edit.
+- **Budget:** when the override data does not fit part 0 at the chosen budget, `prepare` uses the shipped rules for that packet and says so on stderr. `status` then still reports the rubric as changed, because the override was never analysed.
 
 Override files are **untrusted repo content**. Each file is applied whole or skipped whole; a skipped file leaves the shipped rules in place, and the reason is printed on stderr (fixed reason codes, never file text). A file is skipped when:
 
-- `bad-path`: the path has unsafe characters or looks like a credential;
-- `unreadable`: missing, secret-bearing (the denylist applies), inside the state directory, or a symlink;
-- `too-large`: over 64 KiB;
+- `bad-path`: the path has unsafe characters, is secret-bearing, looks like a credential, or holds text the redactor would mask. It is never read and is reported only as `redacted-override-<n>`;
+- `unreadable`: missing, inside the state directory, or a symlink;
+- `too-large`: over 64 KiB (checked on the opened file before reading);
+- `secret-text`: a field (incl. `Source`) holds text the shared redactor would mask, or a credential-shaped token;
 - `not-utf8`: not valid UTF-8;
 - `invalid-rubric`: fails the strict parser;
 - `unsafe-text`: a field has controls, bidi or invisible characters, HTML, script URLs, packet fence text (`<<<SV-`) or prompt-injection phrases;
@@ -109,7 +114,7 @@ Override files are **untrusted repo content**. Each file is applied whole or ski
 - `unknown-rule`: a rule id the shipped rubric does not have;
 - `already-overridden`: an earlier file already replaced that rule (no silent last-wins).
 
-Config limits: at most 16 paths, each a normalized repo-relative path ending in `.rubric.md`. `config.json` is read as a regular file of at most 64 KiB inside a verified private state directory. An invalid config means no overrides, with a warning; it never stops `prepare`, `submit` or `status`. Put override files outside `.skills-visualizer/`: the tool never reads repo content from its own state directory, and the nested `.gitignore` would keep them out of git anyway.
+Config limits: at most 16 paths, each a normalized repo-relative path ending in `.rubric.md`. `config.json` is read as a regular file of at most 64 KiB (checked on the open handle) inside a verified private state directory, and decoded as strict UTF-8. An invalid config means no overrides, with a warning; it never stops `prepare`, `submit` or `status`. Put override files outside `.skills-visualizer/`: the tool never reads repo content from its own state directory, and the nested `.gitignore` would keep them out of git anyway.
 
 ## Adding or changing a rubric
 

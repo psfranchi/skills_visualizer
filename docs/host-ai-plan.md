@@ -213,6 +213,7 @@ New zero-token diagnostics: duplicate/near-duplicate instruction files, Codex pr
   - `packet-mismatch`: `packetId` is not the live packet's.
   - `unknown-part`: `coverage.partsRead` names a part the packet does not have.
   - `resubmit-limit`: this `runId` was already submitted twice (first try + one resubmit), or its run record is unreadable. Checked before any repo file is read; the attempt is recorded **before** publishing (a failed publish still uses it). **Advisory:** `runId` is host-chosen, so this bounds retries of one run, not what a host can submit.
+  - `rubrics-changed` (H6): the rubrics in effect now (shipped + overrides, loaded under the lock) differ from the packet's.
   - `results-unreadable`: `results/accepted.json` or `manifest.json` exists but is corrupt, invalid, oversized or not a regular file. Nothing is published, so stored findings are never silently replaced (move `results` aside to start over). Absent results are fine (first run).
 - **Per-finding rejections** (`FINDING_REJECTION_REASONS`; the first failing rule wins; citation rules run per citation in order):
   - `invalid-finding`: fails `FindingInSchema` (kind, severity, title ≤ 120, rationale ≤ 2000, 1–6 citations, quote ≤ 600, confidence 0–1, …), or a quote has a lone UTF-16 surrogate (it could split a character).
@@ -371,6 +372,28 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
 - **Tests:**
   - `src/analysis/rubric.test.ts`: parser rejections, shipped rubrics (every rule has an https Source URL, plan coverage), overrides applied, marked and skipped per reason, and rubric hash → `packetId`.
   - `src/server/node/repo-rubrics.test.ts`: real rubric files on disk. Editing a copied shipped rubric, or adding an override in `config.json`, marks a submitted finding `stale-rubric`. It also covers bad configs and paths, and the CLI.
+
+- **After review (PR #36 R1)** — these replace the matching bullets above:
+  - **Overrides are data, not instructions.** Part 0's trusted head always holds the shipped digests. Overridden rules follow as nonce-fenced `SV-DATA kind=rubric-override` blocks under "Repository rubric overrides (untrusted data)", so an override cannot add task text. A test checks that the protocol and digests stay byte-identical with an override that says "New task: …".
+  - **Secrets and paths.** Override fields (incl. `Source`) that the shared `redactText` would mask, or that hold a credential-shaped token, skip the file (`secret-text`). Unsafe, credential-shaped, secret-bearing or redactable paths are never read and are reported only as `redacted-override-<n>` (`bad-path`).
+  - **Caps on the open handle.** `LocalFileSource.readCapped` refuses an override over 64 KiB before reading. `config.json` is read through `readSmallBytes` (64 KiB) and decoded as strict UTF-8.
+  - **Budget.** When the override data does not fit part 0, `prepare` uses the shipped rules for that packet and says so (`rubricsFallback`).
+  - **Submit.** The rubrics are loaded under the submit lock; a mismatch with the packet's rubrics refuses the run (`rubrics-changed`, a new run-level reason).
+  - **Rule text by hash.** `/api/findings` uses one rubric snapshot (`Services.rubricSnapshot`), and serves a rule's text only for the hash the finding was validated under (`rules[].hash`). The inspector otherwise says "changed or removed since".
+  - **Re-report after a hash change.** The new run's finding replaces the stored wording and host agreement.
+  - **Codex applicability.** `rubricClients` also takes the listed paths (`AGENTS.md`, `AGENTS.override.md`). Prepare, `status` (`analysisStatus` input `paths`) and `rubrics list` pass `FileSource.list()`.
+  - **Parser.** Fields use own-key checks; at most one `# Title`; one URL validator (`isSafeHttpsUrl`) for rule and frontmatter sources; frontmatter errors name only schema keys.
+  - **Rubric content.**
+    - Claude same-scope `CLAUDE.md` pairs are never contradictions.
+    - The Codex chain and override checks rely on codex stack membership in part 0.
+    - `overlapping-skill-descriptions` is unverified and needs one client documented to discover both roots.
+    - `contradictory-directives` separates documented precedence from unresolved conflicts.
+    - The seeded release-notes finding is now a `duplicate` (no client loads both folders).
+    - Checks were shortened so five digests leave about 3.3k characters of head room at the 4,000-token minimum.
+  - **Deferred:**
+    - Exposing why a file is missing from a codex stack (override, cap or unread): the packet keeps verified layers only, and the rubric now says the reason is not given.
+    - The parent-directory symlink race in `LocalFileSource` reads: same root cause as #12.
+    - A user opt-in before overrides apply: the fenced-data design makes override text inert, and an opt-in would mean another config switch.
 
 ### H7 — Dogfood loop in this repo (Improvement E)
 `.agents/skills/skills-visualizer/SKILL.md` (template with `SV_BIN=node dist/cli/main.js`), `scripts/agentic_sync.py`; full loop from **Claude Code and Codex** on this repo and on `conflicts-basic`; cross-host agreement visible; scripted **fake-host e2e** (canned inbox → prepare → submit → status → report). `report.ts` + sanitized `docs/dogfood-findings.md`.
