@@ -62,6 +62,10 @@ pnpm scan <dir> [--out graph.json]
 # Host-AI analysis packet (H2; written to <dir>/.skills-visualizer/packet/)
 pnpm exec tsx src/cli/main.ts analyze prepare [dir] [--budget 40000] [--max-pairs 200] [--changed-only]
 
+# Submit the host's findings (H3): validate every citation, merge into <dir>/.skills-visualizer/results/
+# (read back via GET /api/findings and GET /api/graph?annotations=1)
+pnpm exec tsx src/cli/main.ts analyze submit <file|-> [dir]
+
 # Effective context (H2.5): what a client loads when working at a path (JSON; also GET /api/context?client=&dir=)
 pnpm exec tsx src/cli/main.ts context [dir] --client claude|codex|cursor [--at src/foo]
 ```

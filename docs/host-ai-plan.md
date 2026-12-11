@@ -203,6 +203,42 @@ New zero-token diagnostics: duplicate/near-duplicate instruction files, Codex pr
 `validate.ts`, `merge.ts` (one annotation edge per finding per distinct cited-node pair, id `annotation:<a>-><b>#finding-<id>`, `relation`/`evidence` `annotation`, `linkKind: 'ai-finding'`; node badge data; computed at serve time, never written into `graph.json`), `analysis-store.ts`, carry-forward by stable id, `hosts[]` merge.
 **Accept:** rejection tests for each rule · accepted spans slice back to the quote exactly · `scan` output never contains annotation edges (golden).
 
+**H3 as built (2026-12-11; choices where the plan was open):**
+- **CLI:** `analyze submit <file|-> [dir]` (`-` = stdin; `--json` accepted, output is always JSON). Exit 0 when the run was processed (even if findings were rejected): stdout `{runId, packetId, attempt, accepted, added, updated, rejected[{index, reason, citation?, detail}], carriedForward, stale, total, warnings}`. Exit 1 when the whole run is rejected: stdout `{rejectedRun: {reason, detail}}`; nothing is written. Exit 2 on usage errors. Reason details never echo repo or host text.
+- **Run-level rejections** (`RUN_REJECTION_REASONS`):
+  - `too-large`: inbox over 4 MiB (`MAX_SUBMIT_BYTES`; file or stdin, read capped).
+  - `invalid-json`: not UTF-8 JSON.
+  - `invalid-envelope`: the envelope fails `FindingsInSchema` (incl. more than 300 findings), or `producedBy.client` is not a short client name.
+  - `no-packet`: no live packet (`analyze prepare` first).
+  - `packet-mismatch`: `packetId` is not the live packet's.
+  - `unknown-part`: `coverage.partsRead` names a part the packet does not have.
+  - `resubmit-limit`: this `runId` was already submitted twice (first try + one resubmit).
+- **Per-finding rejections** (`FINDING_REJECTION_REASONS`; the first failing rule wins; citation rules run per citation in order):
+  - `invalid-finding`: fails `FindingInSchema` (kind, severity, title ≤ 120, rationale ≤ 2000, 1–6 citations, quote ≤ 600, confidence 0–1, …).
+  - `suspicious-text`: title or rationale trips the H2 injection detector (ignore-previous, role override, tool-call markup, hidden instruction comments, zero-width/bidi characters, `<<<SV-` fence text). Findings must stay inert.
+  - `unknown-pair`: `pairId` is not a pair of this packet.
+  - `unknown-rubric-ref`: a ref is not `<rubric>/<rule>@<version>` for a rubric the packet used (same id, version and hash as shipped now) with a `## <rule>` heading.
+  - `secret-path` (checked first, before any read): denylisted path, credential-looking alias (`redacted-path/…`) or inventory row flagged `secret-bearing`.
+  - `unknown-path`: not in the packet inventory.
+  - `not-packed`: inventory row `omitted` (scripts, binary, unchanged under `--changed-only`, …).
+  - `not-verbatim`: MCP config; it is packed re-serialized, so quotes cannot be checked against the file.
+  - `not-read`: the file is in no part listed in `coverage.partsRead`.
+  - `hash-mismatch`: `contentHash` is not the packed hash.
+  - `file-unreadable` / `file-changed`: the file cannot be read now, is not UTF-8, or its bytes no longer hash to the packed hash.
+  - `quote-redacted`: the quote contains `[redacted]` or overlaps a span the packet redacted.
+  - `line-hint-out-of-range`: `lineHint` is past the end of the file.
+  - `quote-not-found` / `quote-ambiguous`: the whitespace-normalised quote occurs zero times, or more than once with no single occurrence within `lineHint ± 5`.
+  - `quote-too-long`: the matched file text is over 600 characters (normalisation collapsed long whitespace).
+  - `too-few-nodes`: `conflict`, `contradiction` and `duplicate` need citations on at least two distinct nodes.
+  - `duplicate-in-run`: same id as an earlier finding in the same submission.
+- **Accepted citations** store the exact file slice as `quote` (whitespace-normalised matching, BOM stripped, UTF-16 offsets), so `text.slice(start.offset, end.offset) === quote` always holds; `nodeId` is the inventory row's owning node. Title and rationale are passed through `redactText` (credential-looking text is masked, not rejected). Unknown keys are stripped and listed as `warnings`.
+- **Finding id** = sha256 of `kind`, the sorted `(path, start.offset, end.offset)` spans and the sorted rubric refs (not the file hash, not the wording). Re-reporting the same id keeps one finding: the newest text and citations win, `runIds[]` and `hosts[]` are unions (cross-host agreement). `hosts[]` = lower-cased `producedBy.client`; the self-reported model is kept per run in the run record, not on the finding.
+- **Carry-forward:** stored findings not reported again stay, with `state` re-derived from the new packet: `stale` when a cited file is gone or has another hash, `stale-rubric` when a ref names a rubric version the packet no longer uses, else `current`. Stale findings are kept (H5 / H4 show them; triage hides dismissed ones).
+- **Store layout (deviation from §4 paths):** `accepted.json` and `manifest.json` live together in `results/` → `results-gen-<uuid>/`, published with the same generation/symlink switch as the packet (one helper, `publishGeneration`), so readers never see one without the other. `findings/inbox/` is created private (0700) by `analyze prepare`, so a host's umask cannot make it group-writable. `findings/rejected-<runId>.json` is the run record (`RunRecordSchema`: attempt, producedBy, accepted count, rejections), replaced atomically on each attempt. Submits are serialized by `.submit.lock` (O_EXCL; taken over after 10 minutes).
+- **Manifest coverage:** each `files[]` row gets `covered` (packed in a read part now, or covered earlier at the same hash). `coveredBaseline` uses it when present, so a `--changed-only` run whose packet omits unchanged files does not lose their coverage. `configHash` = sha256 of `config.json` (empty input when absent).
+- **Annotation layer (serve time only):** `merge.ts` builds edges from the stored findings when the server answers; nothing is written to `graph.json`, and `scan` never emits them (golden test over every fixture, also with a `.skills-visualizer/` holding findings). Distinct cited nodes are ordered role `a`, `b`, `context` (then citation order); each pair `i < j` gives `annotation:<a>-><b>#finding-<id>` with `provenance` = the source-side citation (`adapter: host-ai`), `confidence` from the finding and an explanation without host text. A single-node finding gets a badge only. Badges: per node `total`, `error` / `warning` / `info`, `stale`, `findingIds`.
+- **API (read-only, existing auth and guard):** `GET /api/findings` → `FindingsResponseSchema` (citations on denylisted paths dropped, `state` re-derived against the served graph); `GET /api/graph?annotations=1|on|true` → graph + annotation edges. `Services.findings` is optional (hosted modes without analysis return none).
+
 ### H4 — Viewer, the primary output
 Server: `/api/findings` (quotes only, never secret-bearing text), `/api/status`, `/api/graph?annotations=1`, `POST /api/triage`.
 Graph: dotted annotation edges with severity colour + "AI" glyph; severity badges on nodes; **stale** hatch/outline on changed/new files and stale findings; legend "AI annotation (host model)".
