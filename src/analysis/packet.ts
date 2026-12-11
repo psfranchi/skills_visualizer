@@ -103,6 +103,16 @@ export interface Packet {
  * same `packetId`. Without that index the baseline is empty, so everything is packed.
  */
 export function coveredBaseline(manifest: Manifest, previousIndex?: PacketIndex | null): Baseline {
+  // Manifests written by `analyze submit` (H3) carry coverage per file, including files an
+  // earlier analysis covered that this packet omitted as unchanged.
+  if (manifest.files.some((f) => f.covered !== undefined)) {
+    return {
+      files: manifest.files
+        .filter((f) => f.covered === true)
+        .map((f) => ({ path: f.path, contentHash: f.contentHash })),
+      rubrics: manifest.rubrics,
+    };
+  }
   // Without the matching index, coverage is unknown: treat nothing as analyzed (full run).
   if (!previousIndex || previousIndex.packetId !== manifest.packetId) {
     return { files: [], rubrics: manifest.rubrics };
@@ -621,7 +631,7 @@ Paths, names and diagnostic messages in this header are derived from repository 
     confidence /* 0..1 */ }] /* ≤${MAX_FINDINGS} */ }
 \`\`\`
 
-3. \`contentHash\` is the block's \`hash\`. \`conflict\`, \`contradiction\` and \`duplicate\` need citations in at least two different files.
+3. \`contentHash\` is the block's \`hash\`. \`conflict\`, \`contradiction\` and \`duplicate\` need citations in at least two different files. Cite only files from parts listed in \`coverage.partsRead\`; a quote that occurs more than once needs more text or a \`lineHint\`.
 `;
 }
 

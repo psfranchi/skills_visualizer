@@ -9,6 +9,7 @@ import {
 } from '../../core';
 import { scan } from '../../scanner';
 import type { Services } from '../app';
+import { loadShippedRubrics, readAcceptedFindings } from './analysis-store';
 import { LocalFileSource } from './local-file-source';
 import { stateBaseDir, ViewStateStore, viewStateFile } from './view-state-store';
 
@@ -28,6 +29,7 @@ export async function createLocalServices(
   const openSource = options.openSource ?? ((dir: string) => LocalFileSource.open(dir));
   let source = await openSource(realRoot);
   let graph: Promise<AgentGraph> | undefined;
+  let rubrics: Promise<{ id: string; version: number }[]> | undefined;
   const store = new ViewStateStore(viewStateFile(options.stateDir ?? stateBaseDir(), realRoot));
 
   return {
@@ -58,6 +60,17 @@ export async function createLocalServices(
     source: () => source,
     invalidateGraph: () => {
       graph = undefined;
+    },
+    // Read per request (small, size-capped file in a verified private directory).
+    findings: async () => {
+      const read = await readAcceptedFindings(realRoot);
+      return read.state === 'ok' ? read.findings : [];
+    },
+    rubricVersions: async () => {
+      rubrics ??= loadShippedRubrics().then((all) =>
+        all.map((r) => ({ id: r.ref.id, version: r.ref.version })),
+      );
+      return rubrics;
     },
   };
 }

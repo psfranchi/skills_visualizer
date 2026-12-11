@@ -14,6 +14,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #10 | H2 analysis packet | claude/opus | R1 codex high · cross · 5H/10M · 122k; R2 codex medium · 63k · 7 not fixed + 2H new; R3 codex high · 81k · 3H new; arbiter claude/sonnet $0.13 → (b) one commit | — | 2026-12-11 by agent | #11 #12 #13 + new |
 | #16 | UI1 visual language | claude/opus | R1 reviewer+security codex/gpt-6 high + 4 screenshots · cross · 1H/7M/5L · 124k tok · CHANGES; R2 codex medium + screenshots · 72k · 12/13 fixed, 1M partial + 1M/1L new · MERGE-OK | — | 2026-12-11 by agent | #17 |
 | #18 | H2.5 effective context per client | claude/opus | R1 reviewer+security codex/gpt-6 high · cross · 1H/10M/3L · 127k tok · CHANGES; R2 codex medium · 69k · MERGE-OK but 6 not fixed → escalated; R3 codex medium · 53k · 0 C/H, 1 not fixed + 3M/2L new · CHANGES; arbiter claude/sonnet (inspected code) $0.17 → (a) merge | — | 2026-12-11 by agent | #19 |
+| #20 | UI2 structure (clusters, semantic zoom, minimap, URL state, palette) | claude/opus | R1 reviewer+security codex/gpt-6 high + 5 screenshots · cross · 1H/11M/3L · 138k tok · CHANGES; R2 codex medium · 79k · MERGE-OK, 2 not fixed → escalated; R3 codex medium · 62k · all fixed, 3M/2L new → #21 · MERGE-OK | — | 2026-12-11 by agent | #21 |
 
 ## Notes and lessons
 
@@ -32,6 +33,8 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: PR #10 arbiter (b)** — first arbiter-capped build; redaction is best-effort defense-in-depth; remaining items #11–#15 as issues.
 - **2026-12-11: screenshots in review (#16).** Codex reviewed the UI with the PNGs attached (`codex exec -i`) and flagged visual issues (label scale, overview legibility, glyph contrast) besides code; the orchestrator also inspected the PNGs before merge.
 - **2026-12-11: arbiter inspected code (#18).** Unlike #10 (summary-only), the arbiter read the code and showed the remaining `size()` finding was latent (all output paths filter secrets). Arbiter briefs should require code inspection for security findings. Also: R1 on #18 found a pre-existing High (credential files missing from the central denylist) — reviews of new features also surface old gaps.
+- **2026-12-11: escalation on MERGE-OK.** #18 and #20 both had R2 MERGE-OK with NOT FIXED items; one more author pass + R3 closed them all, and each R3 still found 3 new Mediums in the fix delta (fixes breed edge cases; diminishing returns after R3).
+- **2026-12-11: quota floor.** Codex weekly headroom fell to 28% after ~1.2M review tokens overnight; per rule 5 the next R1 falls back to fresh-context Opus + Sonnet. ai-quota's `reason` text once disagreed with `headroom_pct` (17% vs 41%): trust the numeric field.
 
 ## Decisions (arbiter)
 

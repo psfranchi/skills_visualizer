@@ -1,8 +1,15 @@
-import { writeFile } from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import { open, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
-import { estimateTokens, MIN_BUDGET_TOKENS, preparePacket } from '../analysis/packet';
+import {
+  estimateTokens,
+  MIN_BUDGET_TOKENS,
+  preparePacket,
+  SnapshotSource,
+} from '../analysis/packet';
 import { CLIENTS, type Client, MAX_LIST_ENTRIES } from '../analysis/schema';
+import { MAX_SUBMIT_BYTES } from '../analysis/validate';
 import { TOOL_VERSION } from '../analysis/version';
 import { AgentGraphSchema, dirname, normalizeRepoPath, publicGraph, type RepoPath } from '../core';
 import { scan } from '../scanner';
@@ -11,6 +18,7 @@ import {
   PACKET_DIR,
   readBaseline,
   STATE_DIR,
+  submitFindings,
   writePacket,
 } from '../server/node/analysis-store';
 import { LocalFileSource } from '../server/node/local-file-source';
@@ -23,6 +31,7 @@ const USAGE = `Usage:
   skills-visualizer dev [dir] [--port <n>]
   skills-visualizer serve [dir] [--port <n>]
   skills-visualizer analyze prepare [dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only]
+  skills-visualizer analyze submit <file|-> [dir]
   skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]`;
 
 export interface CliIo {
@@ -30,6 +39,8 @@ export interface CliIo {
   stderr: (text: string) => void;
   /** Base for relative paths (pnpm runs scripts from the package root; INIT_CWD is the caller's cwd). */
   cwd: string;
+  /** Standard input chunks (`analyze submit -`); absent means no stdin. */
+  stdin?: () => AsyncIterable<Uint8Array>;
 }
 
 export function parseCommand(argv: readonly string[]): Command | null {
@@ -194,9 +205,125 @@ async function runContext(args: readonly string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+export interface AnalyzeSubmitArgs {
+  /** Inbox file, or `-` for stdin. */
+  file: string;
+  dir: string;
+}
+
+/** `<file|-> [dir] [--json]`; dir defaults to `.`. */
+export function parseAnalyzeSubmitArgs(args: readonly string[]): AnalyzeSubmitArgs | null {
+  const positional: string[] = [];
+  for (const arg of args) {
+    if (arg === '--json') continue;
+    if (arg === '' || (arg.startsWith('-') && arg !== '-')) return null;
+    positional.push(arg);
+  }
+  const [file, dir, extra] = positional;
+  if (file === undefined || extra !== undefined || dir === '-') return null;
+  return { file, dir: dir ?? '.' };
+}
+
+/** Reads at most `max` bytes; null when the input is larger. */
+async function readCapped(chunks: AsyncIterable<Uint8Array>, max: number): Promise<Buffer | null> {
+  const parts: Uint8Array[] = [];
+  let total = 0;
+  for await (const chunk of chunks) {
+    total += chunk.length;
+    if (total > max) return null;
+    parts.push(chunk);
+  }
+  return Buffer.concat(parts);
+}
+
+/** The inbox bytes (regular file or stdin), or a run-level rejection. */
+async function readInbox(
+  file: string,
+  io: CliIo,
+): Promise<{ ok: true; bytes: Buffer } | { ok: false; reason: 'too-large'; detail: string }> {
+  const tooLarge = {
+    ok: false,
+    reason: 'too-large',
+    detail: `findings file is over ${MAX_SUBMIT_BYTES} bytes`,
+  } as const;
+  if (file === '-') {
+    if (!io.stdin) throw new Error('no standard input');
+    const bytes = await readCapped(io.stdin(), MAX_SUBMIT_BYTES);
+    return bytes ? { ok: true, bytes } : tooLarge;
+  }
+  // O_NONBLOCK: a FIFO cannot block the open; the size is checked on the opened file.
+  const handle = await open(
+    path.resolve(io.cwd, file),
+    fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0),
+  );
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error('findings file is not a regular file');
+    if (stat.size > MAX_SUBMIT_BYTES) return tooLarge;
+    // One byte more than allowed: a file that grew after the stat is still caught.
+    const buffer = Buffer.alloc(MAX_SUBMIT_BYTES + 1);
+    let total = 0;
+    for (;;) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+      if (total > MAX_SUBMIT_BYTES) return tooLarge;
+    }
+    return { ok: true, bytes: buffer.subarray(0, total) };
+  } finally {
+    await handle.close();
+  }
+}
+
+/** `analyze submit`: validate the host's findings, merge accepted ones, print a JSON summary. */
+async function runAnalyzeSubmit(args: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseAnalyzeSubmitArgs(args);
+  if (!parsed) {
+    io.stderr(USAGE);
+    return 2;
+  }
+  const rejectRun = (reason: string, detail: string) => {
+    io.stdout(`${JSON.stringify({ rejectedRun: { reason, detail } }, null, 2)}\n`);
+    io.stderr(`analyze submit: run rejected (${reason}): ${detail}`);
+    return 1;
+  };
+  const inbox = await readInbox(parsed.file, io);
+  if (!inbox.ok) return rejectRun(inbox.reason, inbox.detail);
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(inbox.bytes));
+  } catch {
+    return rejectRun('invalid-json', 'findings file is not UTF-8 JSON');
+  }
+  const root = path.resolve(io.cwd, parsed.dir);
+  // Secret-bearing paths are denied before any read (SnapshotSource).
+  const source = new SnapshotSource(await LocalFileSource.open(root));
+  const result = await submitFindings(root, {
+    json,
+    read: (repoPath) => source.read(repoPath),
+    rubrics: await loadShippedRubrics(),
+    toolVersion: TOOL_VERSION,
+  });
+  if (!result.ok) return rejectRun(result.reason, result.detail);
+  const { ok: _ok, ...summary } = result;
+  io.stdout(`${JSON.stringify(summary, null, 2)}\n`);
+  io.stderr(
+    `analyze submit: run ${result.runId} (attempt ${result.attempt}): ${result.accepted} accepted, ` +
+      `${result.rejected.length} rejected, ${result.carriedForward} carried forward, ` +
+      `${result.stale} stale, ${result.evicted} evicted, ${result.total} stored → ${STATE_DIR}/results/`,
+  );
+  if (result.rejected.length > 0 && result.attempt === 1) {
+    io.stderr(
+      'analyze submit: fix only the rejected findings (requote or drop) and resubmit once.',
+    );
+  }
+  return 0;
+}
+
 /** `analyze prepare`: scan, build the packet, write it under `.skills-visualizer/`, print a JSON summary. */
 async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
   const [sub, ...rest] = args;
+  if (sub === 'submit') return runAnalyzeSubmit(rest, io);
   const parsed = sub === 'prepare' ? parseAnalyzePrepareArgs(rest) : null;
   if (!parsed) {
     io.stderr(USAGE);
@@ -326,5 +453,6 @@ if (import.meta.main) {
     stdout: (text) => process.stdout.write(text),
     stderr: (text) => process.stderr.write(`${text}\n`),
     cwd: process.env.INIT_CWD ?? process.cwd(),
+    stdin: () => process.stdin,
   });
 }

@@ -7,7 +7,8 @@
 // link). A packet is published as one generation: written to a fresh private directory
 // `packet-gen-<uuid>/`, then `packet` (a relative symlink to the live generation) is replaced by
 // renaming a new link over it, which is atomic: readers always see a complete old or new
-// generation, and a failed publish leaves the old one live.
+// generation, and a failed publish leaves the old one live. `analyze submit` publishes
+// `results` (accepted.json + manifest.json) the same way, so both switch together.
 //
 // Residual risk: without openat a concurrent local process that can write inside the repo could
 // swap a verified directory between the check and the use. Such a process can already edit the
@@ -15,6 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import {
+  link,
   lstat,
   mkdir,
   open,
@@ -26,22 +28,52 @@ import {
   rm,
   symlink,
   unlink,
+  utimes,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { z } from 'zod';
 import { analysisGraph } from '../../analysis/analysis-graph';
+import { buildManifest, mergeFindings, serializeAccepted } from '../../analysis/merge';
 import { type Baseline, coveredBaseline, type Packet } from '../../analysis/packet';
 import { type LoadedRubric, loadRubric } from '../../analysis/rubric';
-import { ManifestSchema, type PacketIndex, PacketIndexSchema } from '../../analysis/schema';
+import {
+  type AcceptedFinding,
+  AcceptedFindingsSchema,
+  ANALYSIS_SCHEMA_VERSION,
+  type FindingRejection,
+  type Manifest,
+  ManifestSchema,
+  type PacketIndex,
+  PacketIndexSchema,
+  type RunRecord,
+  RunRecordSchema,
+  type RunRejectionReason,
+  SafeIdSchema,
+} from '../../analysis/schema';
+import { validateFindings } from '../../analysis/validate';
+import { type RepoPath, sha256Hex } from '../../core';
 
 export const STATE_DIR = '.skills-visualizer';
 export const PACKET_DIR = 'packet';
-/** Generation directories that `packet` may point to. */
-const GENERATION = /^packet-gen-[0-9a-f-]{36}$/;
+/** Live accepted findings + manifest (H3), published together as one generation. */
+export const RESULTS_DIR = 'results';
+/** Host inbox (`findings/inbox/<runId>.json`) and per-run records (`findings/rejected-<runId>.json`). */
+export const FINDINGS_DIR = 'findings';
+type GenerationLink = typeof PACKET_DIR | typeof RESULTS_DIR;
+/** Generation directories that a live link may point to. */
+const GENERATION: Record<GenerationLink, RegExp> = {
+  packet: /^packet-gen-[0-9a-f-]{36}$/,
+  results: /^results-gen-[0-9a-f-]{36}$/,
+};
+/** A submit lock older than this is left over from a crashed run and is taken over. */
+const STALE_LOCK_MS = 10 * 60 * 1000;
 /** Nested ignore file: everything except the committed config stays out of git. */
 export const STATE_GITIGNORE = '*\n!config.json\n!.gitignore\n';
 /** Largest manifest / previous index read for `--changed-only`. */
 export const MAX_STATE_FILE_BYTES = 16 * 1024 * 1024;
+/** Submissions per `runId`: the first plus one resubmit after fixing rejections. */
+export const MAX_SUBMIT_ATTEMPTS = 2;
 
 /** Shipped rubrics (`rubrics/*.rubric.md` at the package root). */
 export const RUBRICS_DIR = fileURLToPath(new URL('../../../rubrics/', import.meta.url));
@@ -121,14 +153,14 @@ class StateDir {
     }
   }
 
-  /** The live generation directory (`packet` link target, or a legacy plain `packet/`), or null. */
-  async liveDir(): Promise<string | null> {
-    const live = path.join(this.dir, PACKET_DIR);
+  /** The live generation directory (link target, or a legacy plain directory), or null. */
+  async liveDir(link: GenerationLink = PACKET_DIR): Promise<string | null> {
+    const live = path.join(this.dir, link);
     try {
       const stat = await lstat(live);
       if (stat.isSymbolicLink()) {
         const target = await readlink(live);
-        if (!GENERATION.test(target)) return null;
+        if (!GENERATION[link].test(target)) return null;
         const dir = path.join(this.dir, target);
         await this.verifyDir(dir);
         return dir;
@@ -166,10 +198,16 @@ class StateDir {
   }
 }
 
-/** Creates `.skills-visualizer/` with its nested `.gitignore` (never touches the root one). */
+/**
+ * Creates `.skills-visualizer/` with its nested `.gitignore` (never touches the root one) and the
+ * private `findings/inbox/` the host writes to (created here, so a host's umask never makes it
+ * group-writable).
+ */
 export async function ensureStateDir(root: string): Promise<string> {
   const state = await StateDir.open(root, true);
   if (!state) throw new Error('could not open the state directory');
+  await state.ensureDir(path.join(state.dir, FINDINGS_DIR));
+  await state.ensureDir(path.join(state.dir, FINDINGS_DIR, 'inbox'));
   try {
     await state.createFile(path.join(state.dir, '.gitignore'), STATE_GITIGNORE, 0o644);
   } catch (error) {
@@ -179,48 +217,39 @@ export async function ensureStateDir(root: string): Promise<string> {
 }
 
 /**
- * Publishes one complete packet generation (`graph.json` = allowlisted analysis graph,
- * `index.json`, `part-NNN.md`) and points `packet` at it atomically. The old generation stays
- * live until the switch and is removed after it; a legacy `.skills-visualizer/graph.json` from
- * earlier versions is removed on success.
+ * Publishes one complete generation of `files` and points `link` at it atomically: the files are
+ * written to a fresh private `<link>-gen-<uuid>/`, then a new relative symlink is renamed over
+ * `link`. The old generation stays live until the switch and is removed after it; a failed
+ * publish removes the new directory and keeps the old one. A legacy plain directory at `link` is
+ * moved aside first (a link cannot be renamed over a directory).
  */
-export async function writePacket(root: string, packet: Packet): Promise<void> {
-  await ensureStateDir(root);
-  const state = await StateDir.open(root, true);
-  if (!state) throw new Error('could not open the state directory');
+async function publishGeneration(
+  state: StateDir,
+  link: GenerationLink,
+  files: readonly { name: string; text: string }[],
+): Promise<void> {
   const id = randomUUID();
-  const name = `packet-gen-${id}`;
+  const name = `${link}-gen-${id}`;
   const generation = path.join(state.dir, name);
-  const link = path.join(state.dir, `.packet.${id}.link`);
-  const live = path.join(state.dir, PACKET_DIR);
+  const staged = path.join(state.dir, `.${link}.${id}.link`);
+  const live = path.join(state.dir, link);
   await state.ensureDir(generation);
   let previous: string | null = null;
   try {
-    await state.createFile(
-      path.join(generation, 'graph.json'),
-      `${JSON.stringify(analysisGraph(packet.graph, packet.aliases), null, 2)}\n`,
-    );
-    for (const part of packet.parts) {
-      await state.createFile(path.join(generation, part.file), part.text);
-    }
-    await state.createFile(
-      path.join(generation, 'index.json'),
-      `${JSON.stringify(packet.index, null, 2)}\n`,
-    );
+    for (const file of files) await state.createFile(path.join(generation, file.name), file.text);
     await state.verifyDir(generation);
-    previous = await state.liveDir();
+    previous = await state.liveDir(link);
     await state.verifyDir(state.dir);
-    await symlink(name, link);
+    await symlink(name, staged);
     try {
       if (previous === live) {
-        // Legacy plain directory: a link cannot be renamed over it, so move it aside first.
-        const legacy = path.join(state.dir, `packet-gen-${randomUUID()}`);
+        const legacy = path.join(state.dir, `${link}-gen-${randomUUID()}`);
         await rename(live, legacy);
         previous = legacy;
       }
-      await rename(link, live);
+      await rename(staged, live);
     } catch (error) {
-      await rm(link, { force: true });
+      await rm(staged, { force: true });
       throw error;
     }
   } catch (error) {
@@ -228,9 +257,33 @@ export async function writePacket(root: string, packet: Packet): Promise<void> {
     throw error;
   }
   if (previous && previous !== generation) {
-    await state.verifyDir(previous);
-    await rm(previous, { recursive: true, force: true });
+    // Best effort: the new generation is already live; a leftover old one is harmless.
+    try {
+      await state.verifyDir(previous);
+      await rm(previous, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   }
+}
+
+/**
+ * Publishes one complete packet generation (`graph.json` = allowlisted analysis graph,
+ * `index.json`, `part-NNN.md`) and points `packet` at it atomically. A legacy
+ * `.skills-visualizer/graph.json` from earlier versions is removed on success.
+ */
+export async function writePacket(root: string, packet: Packet): Promise<void> {
+  await ensureStateDir(root);
+  const state = await StateDir.open(root, true);
+  if (!state) throw new Error('could not open the state directory');
+  await publishGeneration(state, PACKET_DIR, [
+    {
+      name: 'graph.json',
+      text: `${JSON.stringify(analysisGraph(packet.graph, packet.aliases), null, 2)}\n`,
+    },
+    ...packet.parts.map((part) => ({ name: part.file, text: part.text })),
+    { name: 'index.json', text: `${JSON.stringify(packet.index, null, 2)}\n` },
+  ]);
   await state.verifyDir(state.dir);
   const legacyGraph = path.join(state.dir, 'graph.json');
   try {
@@ -266,11 +319,328 @@ export async function readPacketIndex(root: string): Promise<PacketIndex | null>
  * to files the previous analysis covered; null when there is no usable manifest.
  */
 export async function readBaseline(root: string): Promise<Baseline | null> {
-  const state = await StateDir.open(root, false);
-  if (!state) return null;
-  const parsed = ManifestSchema.safeParse(
-    await readJson(state, path.join(state.dir, 'manifest.json')),
-  );
-  if (!parsed.success) return null;
-  return coveredBaseline(parsed.data, await readPacketIndex(root));
+  const manifest = await readManifest(root);
+  if (!manifest) return null;
+  return coveredBaseline(manifest, await readPacketIndex(root));
+}
+
+/** A results file: `absent` (no analysis yet), `ok`, or `unreadable` (corrupt, oversized, …). */
+export type ResultRead<T> =
+  | { state: 'absent' }
+  | { state: 'ok'; value: T }
+  | { state: 'unreadable' };
+
+async function missing(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
+}
+
+/**
+ * Reads one file of the live `results` generation. Tells "no results yet" apart from a file that
+ * exists but cannot be used, and retries once when a concurrent publish switched (and removed)
+ * the generation between the link read and the file read.
+ */
+async function readResult<T>(
+  root: string,
+  file: string,
+  schema: z.ZodType<T>,
+): Promise<ResultRead<T>> {
+  const realRoot = await realpath(root);
+  if (await missing(path.join(realRoot, STATE_DIR, RESULTS_DIR))) return { state: 'absent' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const state = await StateDir.open(root, false);
+    if (!state) return { state: 'unreadable' };
+    const dir = await state.liveDir(RESULTS_DIR);
+    const text = dir ? await state.readSmallFile(path.join(dir, file)) : null;
+    if (text === null) {
+      if (await missing(path.join(state.dir, RESULTS_DIR))) return { state: 'absent' };
+      continue;
+    }
+    try {
+      const parsed = schema.safeParse(JSON.parse(text));
+      return parsed.success ? { state: 'ok', value: parsed.data } : { state: 'unreadable' };
+    } catch {
+      return { state: 'unreadable' };
+    }
+  }
+  return { state: 'unreadable' };
+}
+
+/** `results/manifest.json` (regular file, no symlink, size-capped), or null when absent / unusable. */
+export async function readManifest(root: string): Promise<Manifest | null> {
+  const read = await readResult(root, 'manifest.json', ManifestSchema);
+  return read.state === 'ok' ? read.value : null;
+}
+
+export type AcceptedRead =
+  | { state: 'absent' }
+  | { state: 'ok'; findings: AcceptedFinding[] }
+  | { state: 'unreadable' };
+
+/** `results/accepted.json`: absent (no analysis yet), the findings, or unreadable. */
+export async function readAcceptedFindings(root: string): Promise<AcceptedRead> {
+  const read = await readResult(root, 'accepted.json', AcceptedFindingsSchema);
+  return read.state === 'ok' ? { state: 'ok', findings: read.value.findings } : read;
+}
+
+// --- Submit (H3) -------------------------------------------------------------------
+
+export interface SubmitOptions {
+  /** Parsed inbox JSON. */
+  json: unknown;
+  /** Current bytes of a repo file (callers deny secret-bearing paths before reading). */
+  read: (repoPath: RepoPath) => Promise<Uint8Array | null>;
+  rubrics: readonly LoadedRubric[];
+  toolVersion: string;
+  /** Defaults to the current time. */
+  now?: string;
+}
+
+export type SubmitResult =
+  | { ok: false; reason: RunRejectionReason; detail: string }
+  | {
+      ok: true;
+      runId: string;
+      packetId: string;
+      attempt: number;
+      accepted: number;
+      added: number;
+      updated: number;
+      rejected: FindingRejection[];
+      carriedForward: number;
+      stale: number;
+      /** Stored findings dropped to stay within the caps (stale and oldest first). */
+      evicted: number;
+      total: number;
+      warnings: { index: number; keys: string[] }[];
+    };
+
+const LOCK_NAME = '.submit.lock';
+/** How often a running submit refreshes its lock's mtime (well under `STALE_LOCK_MS`). */
+const LOCK_REFRESH_MS = 60 * 1000;
+
+function busy(): Error {
+  return new Error('another `analyze submit` is running (.skills-visualizer/.submit.lock)');
+}
+
+/**
+ * Takes the submit lock: a file created with O_EXCL holding a random token. A lock older than
+ * `STALE_LOCK_MS` (crashed run) is taken over by renaming it to a unique name — only one taker's
+ * rename can succeed — and rechecking that the moved file is still stale (if a fresh lock was
+ * moved by mistake it is put back). While held, the lock's mtime is refreshed every minute.
+ * Release removes the lock only when it still holds this token.
+ */
+async function acquireLock(state: StateDir): Promise<() => Promise<void>> {
+  const lock = path.join(state.dir, LOCK_NAME);
+  const token = randomUUID();
+  const owned = async () => (await state.readSmallFile(lock))?.trim() === token;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await state.createFile(lock, `${token}\n`);
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw busy();
+    }
+    let stat: Awaited<ReturnType<typeof lstat>>;
+    try {
+      stat = await lstat(lock);
+    } catch {
+      continue; // released meanwhile
+    }
+    if (!stat.isFile() || Date.now() - stat.mtimeMs < STALE_LOCK_MS) throw busy();
+    const aside = path.join(state.dir, `${LOCK_NAME}.stale-${randomUUID()}`);
+    try {
+      await rename(lock, aside);
+    } catch {
+      throw busy(); // another taker moved it first
+    }
+    const moved = await lstat(aside);
+    if (Date.now() - moved.mtimeMs < STALE_LOCK_MS) {
+      // A fresh lock replaced the stale one before our rename: put it back and give up.
+      try {
+        await link(aside, lock);
+      } catch {
+        // a newer lock exists; leave it
+      }
+      await rm(aside, { force: true });
+      throw busy();
+    }
+    await rm(aside, { force: true });
+  }
+  const timer = setInterval(() => {
+    void (async () => {
+      if (await owned()) {
+        const now = new Date();
+        await utimes(lock, now, now);
+      }
+    })().catch(() => {});
+  }, LOCK_REFRESH_MS);
+  timer.unref();
+  return async () => {
+    clearInterval(timer);
+    if (await owned()) await rm(lock, { force: true });
+  };
+}
+
+/** Takes and returns a release for the submit lock (exported for tests). */
+export async function acquireSubmitLock(root: string): Promise<() => Promise<void>> {
+  await ensureStateDir(root);
+  const state = await StateDir.open(root, true);
+  if (!state) throw new Error('could not open the state directory');
+  return acquireLock(state);
+}
+
+/** Replaces `file` atomically: a new O_EXCL temp file in the same verified directory, renamed over it. */
+async function replaceFile(state: StateDir, file: string, text: string): Promise<void> {
+  const temp = path.join(path.dirname(file), `.${path.basename(file)}.${randomUUID()}.tmp`);
+  await state.createFile(temp, text);
+  try {
+    await state.verifyDir(path.dirname(file));
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+async function configHash(state: StateDir): Promise<string> {
+  const text = (await state.readSmallFile(path.join(state.dir, 'config.json'))) ?? '';
+  return sha256Hex(new TextEncoder().encode(text));
+}
+
+/**
+ * `analyze submit`: validates the inbox against the live packet and current files, merges the
+ * accepted findings into `results/accepted.json` (carry-forward by id, `hosts[]` merge, capped
+ * to `MAX_RESULTS_BYTES`), writes the manifest, and publishes both as one generation. Serialized
+ * by a lock file. Refuses (nothing published) when the stored results exist but are unreadable.
+ *
+ * The attempt is counted in `findings/rejected-<runId>.json` before anything is published. The
+ * limit (`MAX_SUBMIT_ATTEMPTS` per `runId`) is advisory: `runId` is chosen by the host, so it
+ * bounds retries of one run, not what a host can submit.
+ */
+export async function submitFindings(root: string, options: SubmitOptions): Promise<SubmitResult> {
+  await ensureStateDir(root);
+  const state = await StateDir.open(root, true);
+  if (!state) throw new Error('could not open the state directory');
+  const release = await acquireLock(state);
+  try {
+    const now = options.now ?? new Date().toISOString();
+    const findingsDir = path.join(state.dir, FINDINGS_DIR);
+    await state.ensureDir(findingsDir);
+    /** This submission's attempt number for `runId`, or the refusal. */
+    const attemptFor = async (runId: string): Promise<number | SubmitResult> => {
+      const recordFile = path.join(findingsDir, `rejected-${runId}.json`);
+      if (await missing(recordFile)) return 1;
+      const record = RunRecordSchema.safeParse(await readJson(state, recordFile));
+      if (!record.success) {
+        return {
+          ok: false,
+          reason: 'resubmit-limit',
+          detail: `the record of run ${runId} is unreadable; start a new run`,
+        };
+      }
+      if (record.data.attempt >= MAX_SUBMIT_ATTEMPTS) {
+        return {
+          ok: false,
+          reason: 'resubmit-limit',
+          detail: `run ${runId} was already submitted ${MAX_SUBMIT_ATTEMPTS} times; start a new run`,
+        };
+      }
+      return record.data.attempt + 1;
+    };
+    // Cheap early check (before reading any repo file) when the runId is well-formed.
+    const earlyRunId = SafeIdSchema.safeParse((options.json as { runId?: unknown } | null)?.runId);
+    if (earlyRunId.success) {
+      const early = await attemptFor(earlyRunId.data);
+      if (typeof early !== 'number') return early;
+    }
+
+    const previous = await readAcceptedFindings(root);
+    const previousManifest = await readResult(root, 'manifest.json', ManifestSchema);
+    if (previous.state === 'unreadable' || previousManifest.state === 'unreadable') {
+      return {
+        ok: false,
+        reason: 'results-unreadable',
+        detail:
+          'stored results (results/accepted.json or manifest.json) are unreadable, oversized or invalid; refusing to overwrite them (move .skills-visualizer/results aside to start over)',
+      };
+    }
+
+    const index = await readPacketIndex(root);
+    const result = await validateFindings(options.json, {
+      index,
+      rubrics: options.rubrics,
+      read: options.read,
+      now,
+    });
+    if (!result.ok) return result;
+    if (!index) return { ok: false, reason: 'no-packet', detail: 'no packet' };
+    const { envelope } = result;
+    const attempt = await attemptFor(envelope.runId);
+    if (typeof attempt !== 'number') return attempt;
+
+    // Count the attempt first: a failed publish still uses it.
+    const runRecord: RunRecord = RunRecordSchema.parse({
+      schemaVersion: ANALYSIS_SCHEMA_VERSION,
+      runId: envelope.runId,
+      packetId: envelope.packetId,
+      attempt,
+      submittedAt: now,
+      producedBy: envelope.producedBy,
+      accepted: result.accepted.length,
+      rejected: result.rejected,
+    });
+    await replaceFile(
+      state,
+      path.join(findingsDir, `rejected-${envelope.runId}.json`),
+      `${JSON.stringify(runRecord, null, 2)}\n`,
+    );
+
+    const merged = mergeFindings(
+      previous.state === 'ok' ? previous.findings : [],
+      result.accepted,
+      index,
+    );
+    const manifest = buildManifest({
+      index,
+      previous: previousManifest.state === 'ok' ? previousManifest.value : null,
+      runId: envelope.runId,
+      partsRead: envelope.coverage.partsRead,
+      toolVersion: options.toolVersion,
+      configHash: await configHash(state),
+      now,
+    });
+    const accepted = AcceptedFindingsSchema.parse({
+      schemaVersion: ANALYSIS_SCHEMA_VERSION,
+      findings: merged.findings,
+    });
+    await publishGeneration(state, RESULTS_DIR, [
+      { name: 'accepted.json', text: serializeAccepted(accepted.findings) },
+      {
+        name: 'manifest.json',
+        text: `${JSON.stringify(ManifestSchema.parse(manifest), null, 2)}\n`,
+      },
+    ]);
+    return {
+      ok: true,
+      runId: envelope.runId,
+      packetId: envelope.packetId,
+      attempt,
+      accepted: result.accepted.length,
+      added: merged.added,
+      updated: merged.updated,
+      rejected: result.rejected,
+      carriedForward: merged.carriedForward,
+      stale: merged.stale,
+      evicted: merged.evicted,
+      total: merged.findings.length,
+      warnings: result.warnings,
+    };
+  } finally {
+    await release();
+  }
 }
