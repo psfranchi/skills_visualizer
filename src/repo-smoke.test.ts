@@ -23,6 +23,11 @@ describe('smoke: scanning this repository', async () => {
     }
   });
 
+  it('skips agentic_base installer state under .agentic/', () => {
+    expect(graph.nodes.filter((n) => n.id.includes('.agentic/'))).toEqual([]);
+    expect(graph.diagnostics.filter((d) => d.path?.startsWith('.agentic/'))).toEqual([]);
+  });
+
   it('does not treat overlays/*/SKILL.md as skills', () => {
     const skills = graph.nodes.filter((n) => n.kind === 'skill');
     expect(skills.some((n) => n.id.includes('overlays/'))).toBe(false);

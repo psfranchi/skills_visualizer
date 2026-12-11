@@ -61,4 +61,4 @@ Every graph node carries an **`engine`** attribute: `cursor` | `claude` | `codex
 
 ## Not read (all engines)
 
-User-level config (`~/.cursor`, `~/.claude`, `~/.codex`), hooks, commands, `.gitignore` (fixed ignore list: `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, `.venv`, `vendor`).
+User-level config (`~/.cursor`, `~/.claude`, `~/.codex`), hooks, commands, `.gitignore` (fixed ignore list: `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, `.venv`, `vendor`, `.agentic` — agentic_base installer state such as `.agentic/backup/`).
