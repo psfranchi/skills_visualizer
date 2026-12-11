@@ -26,7 +26,7 @@ How Claude Code loads project files. Facts marked verified are the ones recorded
 - **Applies to:** `CLAUDE.md` and `.claude/CLAUDE.md` at the repo root and in nested project scopes.
 - **Statement:** Claude Code reads a project `CLAUDE.md` or `.claude/CLAUDE.md` at the root and at nested scopes. Having both files at one scope, and the order between scopes, are not documented in what this tool verified.
 - **Source:** https://code.claude.com/docs/en/claude-md
-- **Check:** Two `CLAUDE.md` files that Claude Code reads for the same directory (both locations at one scope, or a nested file and its parent) give opposite or diverging guidance on the same topic. Quote both lines. Kind `contradiction` or `conflict`; `clients: ["claude"]`. Do not claim which file wins.
+- **Check:** Two `CLAUDE.md` files in one claude stack in part 0 disagree on a topic. Quote both lines. Kind `contradiction` or `conflict`; `clients: ["claude"]`; never claim which wins. Both locations at one scope are not documented as loaded together: at most `duplicate`, never a contradiction.
 - **Severity hint:** `error` when both cannot be followed; otherwise `warning`.
 
 ## claude-md-imports
@@ -62,7 +62,7 @@ How Claude Code loads project files. Facts marked verified are the ones recorded
 - **Statement:** Claude Code discovers subagents in `.claude/agents/` (verified). Their frontmatter can set `tools` and `model`; how omitted or unknown values behave is not verified here.
 - **Source:** https://code.claude.com/docs/en/sub-agents
 - **Verified at:** unverified
-- **Check:** The subagent body tells it to use a tool or command that its own `tools` list leaves out, or its instructions contradict the `CLAUDE.md` it works under. Quote the `tools` line and the instruction. Kind `conflict` (or `dangling-intent` when only one file is involved).
+- **Check:** The subagent body relies on a tool its own `tools` list leaves out. Quote the `tools` line and the instruction. Kind `dangling-intent`.
 - **Severity hint:** `warning`.
 
 ## project-vs-local-mcp

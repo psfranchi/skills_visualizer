@@ -68,13 +68,13 @@ export const SEEDED_FINDINGS = [
     ],
   },
   {
-    kind: 'activation-ambiguity',
-    severity: 'warning',
-    title: 'Two skills claim the same release-notes trigger',
+    kind: 'duplicate',
+    severity: 'info',
+    title: 'Claude and Cursor keep near-identical release-notes skills',
     rationale:
-      'Both descriptions say they draft notes from merged pull requests and commit history, so a request for release notes can pick either skill.',
+      'Both descriptions say they draft notes from merged pull requests and commit history. No single client is documented to load both folders, so this is guidance kept twice (it can drift), not activation ambiguity.',
     clients: ['claude', 'cursor'],
-    rubricRefs: ['cross-client/overlapping-skill-descriptions@2'],
+    rubricRefs: ['cross-client/duplicated-guidance@2'],
     confidence: 0.7,
     citations: [
       {
