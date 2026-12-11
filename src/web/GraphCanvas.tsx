@@ -460,10 +460,26 @@ export function GraphCanvas({
           return;
         }
         // A click or a sub-threshold drag: back to the laid-out position.
-        proxyOf(done.id)?.setAttribute('transform', `translate(${done.x},${done.y})`);
-        if (lastInput.current) sceneRef.current = buildScene(lastInput.current);
-        requestDraw();
+        restore(done);
       });
+    /** Puts a dragged node back where the layout has it (scene, proxy, canvas). */
+    function restore(done: { id: string; x: number; y: number }) {
+      proxyOf(done.id)?.setAttribute('transform', `translate(${done.x},${done.y})`);
+      if (lastInput.current) sceneRef.current = buildScene(lastInput.current);
+      requestDraw();
+    }
+    // A second finger during a node drag turns the gesture into a pinch / pan: the drag is
+    // cancelled here (node back in place, overlay edges shown again) and d3-zoom, which takes
+    // the new touch, owns the rest. Capture phase: before d3-zoom swallows the touch events,
+    // so the drag's own end event may never come.
+    const onTouchStart = (event: TouchEvent) => {
+      if (!dragged || touchCount(event) < 2) return;
+      const done = dragged;
+      dragged = null;
+      overlayEdges(done.id).style('display', null);
+      restore(done);
+    };
+    svg.addEventListener('touchstart', onTouchStart, { capture: true, passive: true });
     select(svg).call(nodeDrag);
     const resize = new ResizeObserver(() => {
       const { width, height } = svg.getBoundingClientRect();
@@ -485,6 +501,7 @@ export function GraphCanvas({
       svg.removeEventListener('pointermove', onPointerMove, true);
       svg.removeEventListener('pointerleave', onPointerLeave);
       svg.removeEventListener('click', onClick, true);
+      svg.removeEventListener('touchstart', onTouchStart, { capture: true });
     };
   }, [store, requestDraw]);
 

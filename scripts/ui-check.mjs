@@ -1119,6 +1119,88 @@ async function runCanvas(page, server) {
       `${before} -> ${await proxy.getAttribute('transform')}`,
     );
   } else check('a node proxy to touch lies in view', false);
+  // A second finger during a node drag: the drag is cancelled cleanly (node back in place,
+  // the selection's overlay edges shown again) and zoom takes the gesture over.
+  const linked = await page.evaluate(async () => {
+    const g = await (await fetch('/api/graph')).json();
+    return [...new Set(g.edges.flatMap((e) => [e.source, e.target]))];
+  });
+  const pinnedNow = new Set(
+    await page
+      .locator('.graph-canvas g.node.pinned')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('data-node-id'))),
+  );
+  const pick = (await proxyCentres(page)).find(
+    (c) => linked.includes(c.id) && !pinnedNow.has(c.id),
+  );
+  if (pick) {
+    await page.evaluate((id) => {
+      window.location.hash = `sel=${encodeURIComponent(id)}`;
+    }, pick.id);
+    await settle(500);
+    const [c] = (await proxyCentres(page)).filter((p) => p.id === pick.id);
+    const proxy = page.locator(`.graph-canvas g.node[data-node-id="${pick.id}"]`);
+    const before = await proxy.getAttribute('transform');
+    const cameraBefore = await camera(page);
+    const edgesBefore = await page.locator('.graph-canvas g.edge').count();
+    const f1 = (x, y) => ({ x, y, id: 1, radiusX: 2, radiusY: 2, force: 1 });
+    const f2 = (x, y) => ({ x, y, id: 2, radiusX: 2, radiusY: 2, force: 1 });
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [f1(c.x, c.y)] });
+    for (let i = 1; i <= 4; i++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [f1(c.x + 6 * i, c.y + 10 * i)],
+      });
+    }
+    const hiddenMid = await page.evaluate(
+      () =>
+        [...document.querySelectorAll('.graph-canvas g.edge')].filter(
+          (e) => e.style.display === 'none',
+        ).length,
+    );
+    // The second finger lands inside the graph frame, away from the first one.
+    const box = await page.locator('svg.graph-canvas').boundingBox();
+    const x2 = box ? box.x + box.width * 0.75 : c.x + 200;
+    const y2 = box ? box.y + box.height * 0.5 : c.y + 40;
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [f1(c.x + 24, c.y + 40), f2(x2, y2)],
+    });
+    for (let i = 1; i <= 5; i++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [f1(c.x + 24 + 8 * i, c.y + 40 + 4 * i), f2(x2 - 8 * i, y2 - 4 * i)],
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await settle(500);
+    const after = await page.evaluate((id) => {
+      const edges = [...document.querySelectorAll('.graph-canvas g.edge')];
+      const node = document.querySelector(`.graph-canvas g.node[data-node-id="${CSS.escape(id)}"]`);
+      return {
+        hidden: edges.filter((e) => e.style.display === 'none').length,
+        edges: edges.length,
+        transform: node?.getAttribute('transform'),
+        pinned: node?.classList.contains('pinned') ?? false,
+      };
+    }, pick.id);
+    const cameraAfter = await camera(page);
+    check(
+      'a second finger cancels a node drag cleanly and hands the gesture to zoom',
+      edgesBefore > 0 &&
+        hiddenMid > 0 &&
+        after.hidden === 0 &&
+        after.edges === edgesBefore &&
+        after.transform === before &&
+        !after.pinned &&
+        cameraBefore !== null &&
+        cameraAfter !== null &&
+        (cameraAfter.x !== cameraBefore.x ||
+          cameraAfter.y !== cameraBefore.y ||
+          cameraAfter.k !== cameraBefore.k),
+      JSON.stringify({ edgesBefore, hiddenMid, ...after, before, cameraBefore, cameraAfter }),
+    );
+  } else check('a linked node proxy to drag lies in view', false);
   await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
   await cdp.detach();
   await page.goto('about:blank');
