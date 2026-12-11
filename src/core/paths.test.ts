@@ -79,6 +79,8 @@ describe('path helpers', () => {
     expect(isIgnoredPath(p('apps/web/dist/index.js'))).toBe(true);
     expect(isIgnoredPath(p('.git/config'))).toBe(true);
     expect(isIgnoredPath(p('.agentic/backup/AGENTS.md'))).toBe(true);
+    expect(isIgnoredPath(p('.skills-visualizer/packet/part-001.md'))).toBe(true);
+    expect(isIgnoredPath(p('sub/.skills-visualizer/findings/accepted.json'))).toBe(true);
     expect(isIgnoredPath(p('.agents/skills/x/SKILL.md'))).toBe(false);
     expect(isIgnoredPath(p('.cursor/skills/x/SKILL.md'))).toBe(false);
     expect(isIgnoredPath(p('docs/distribution.md'))).toBe(false);
