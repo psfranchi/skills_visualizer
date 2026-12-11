@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest';
-import { ContextResponseSchema } from '../analysis/schema';
+import {
+  type AcceptedFinding,
+  ContextResponseSchema,
+  FindingsResponseSchema,
+} from '../analysis/schema';
 import {
   type AgentGraph,
+  AgentGraphSchema,
   decodeUtf8Strict,
   emptyViewState,
   type GraphViewState,
@@ -395,5 +400,80 @@ describe('helpers', () => {
     ['.cursor/skills/x/SKILL.md', false],
   ])('isSecretBearingPath(%s) = %s', (path, expected) => {
     expect(isSecretBearingPath(path)).toBe(expected);
+  });
+});
+
+describe('AI findings (H3, read-only)', () => {
+  async function withFindings() {
+    const fake = fakeServices(repoFiles(), 'local:repo');
+    const graph = await scan(fake.source);
+    const [a, b] = graph.nodes.filter((n) => n.source && n.kind === 'instruction');
+    if (!a?.source || !b?.source) throw new Error('fixture needs two instruction nodes');
+    const span = { offset: 0, line: 1, column: 1 };
+    const citation = (node: typeof a, role: 'a' | 'b') => ({
+      path: node.source?.path ?? '',
+      contentHash: node.source?.contentHash ?? '',
+      quote: 'x',
+      role,
+      nodeId: node.id,
+      start: span,
+      end: { offset: 1, line: 1, column: 2 },
+    });
+    const base = {
+      kind: 'contradiction' as const,
+      severity: 'warning' as const,
+      title: 't',
+      rationale: 'r',
+      clients: ['claude' as const],
+      rubricRefs: [],
+      confidence: 0.5,
+      validatedAt: '2026-12-11T10:00:00.000Z',
+      runIds: ['run-1'],
+      hosts: ['claude'],
+      state: 'current' as const,
+    };
+    const findings: AcceptedFinding[] = [
+      { ...base, id: '1'.repeat(64), citations: [citation(a, 'a'), citation(b, 'b')] },
+      {
+        ...base,
+        id: '2'.repeat(64),
+        citations: [{ ...citation(a, 'a'), path: '.env', quote: LEAK_MARKER }],
+      },
+    ];
+    fake.services.findings = async () => findings;
+    return { fake, a, b };
+  }
+
+  it('GET /api/findings returns findings with serve-time state and badges, never secret paths', async () => {
+    const { fake, a } = await withFindings();
+    const res = await get(createApp(fake.services), '/api/findings');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(LEAK_MARKER);
+    const body = FindingsResponseSchema.parse(JSON.parse(text));
+    expect(body.findings.map((f) => f.id)).toEqual(['1'.repeat(64)]);
+    expect(body.badges.find((x) => x.nodeId === a.id)?.total).toBe(1);
+  });
+
+  it('GET /api/graph adds annotation edges only with ?annotations=1', async () => {
+    const { fake, a, b } = await withFindings();
+    const app = createApp(fake.services);
+    const plain = AgentGraphSchema.parse(await (await get(app, '/api/graph')).json());
+    expect(plain.edges.some((e) => e.relation === 'annotation')).toBe(false);
+    const annotated = AgentGraphSchema.parse(
+      await (await get(app, '/api/graph?annotations=1')).json(),
+    );
+    const ai = annotated.edges.filter((e) => e.linkKind === 'ai-finding');
+    expect(ai.map((e) => e.id)).toEqual([`annotation:${a.id}->${b.id}#finding-${'1'.repeat(64)}`]);
+    expect(annotated.edges).toHaveLength(plain.edges.length + 1);
+  });
+
+  it('works without a findings service and keeps auth on the new routes', async () => {
+    const fake = fakeServices(repoFiles(), 'local:repo');
+    const body = await (await get(createApp(fake.services), '/api/findings')).json();
+    expect(body).toEqual({ schemaVersion: 1, findings: [], badges: [] });
+    const locked = createApp(fake.services, { auth: { token: 't'.repeat(43) } });
+    expect((await get(locked, '/api/findings')).status).toBe(401);
+    expect((await get(locked, '/api/graph?annotations=1')).status).toBe(401);
   });
 });

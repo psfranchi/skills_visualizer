@@ -4,7 +4,14 @@ import { HTTPException } from 'hono/http-exception';
 import { validator } from 'hono/validator';
 import { z } from 'zod';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
-import { CLIENTS, type ContextResponse } from '../analysis/schema';
+import { nodeBadges, servedFindings, withAnnotations } from '../analysis/merge';
+import {
+  type AcceptedFinding,
+  ANALYSIS_SCHEMA_VERSION,
+  CLIENTS,
+  type ContextResponse,
+  type FindingsResponse,
+} from '../analysis/schema';
 import {
   type AgentGraph,
   type FileSource,
@@ -68,10 +75,13 @@ export interface Services {
   source(): FileSource;
   /** Drop the cached graph after a successful write. */
   invalidateGraph(): void;
+  /** Accepted host-AI findings (H3); absent or empty when there is no analysis. */
+  findings?(): Promise<AcceptedFinding[]>;
 }
 
 const ALLOWED_HOSTNAMES = new Set(['127.0.0.1', 'localhost']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+const ANNOTATIONS_ON = new Set(['1', 'on', 'true']);
 const MAX_BODY_BYTES = 1024 * 1024;
 
 /** File / script nodes are servable only when something references them for sure. */
@@ -207,7 +217,23 @@ function createApiApp(services: Services, authToken: string | undefined) {
   return app
     .use('*', guard)
     .get('/meta', async (c) => c.json(await services.meta()))
-    .get('/graph', async (c) => c.json(publicGraph(await services.graph())))
+    .get('/graph', async (c) => {
+      const graph = await services.graph();
+      // `?annotations=1|on`: the AI annotation layer, computed per request, never stored.
+      if (!ANNOTATIONS_ON.has(c.req.query('annotations') ?? '')) return c.json(publicGraph(graph));
+      const findings = servedFindings((await services.findings?.()) ?? [], graph);
+      return c.json(publicGraph(withAnnotations(graph, findings)));
+    })
+    .get('/findings', async (c) => {
+      const graph = await services.graph();
+      const findings = servedFindings((await services.findings?.()) ?? [], graph);
+      const body: FindingsResponse = {
+        schemaVersion: ANALYSIS_SCHEMA_VERSION,
+        findings,
+        badges: nodeBadges(findings, graph),
+      };
+      return c.json(body);
+    })
     .post(
       '/scan',
       bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => error(c, 413, 'Payload too large') }),

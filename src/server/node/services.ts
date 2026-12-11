@@ -9,6 +9,7 @@ import {
 } from '../../core';
 import { scan } from '../../scanner';
 import type { Services } from '../app';
+import { readAcceptedFindings } from './analysis-store';
 import { LocalFileSource } from './local-file-source';
 import { stateBaseDir, ViewStateStore, viewStateFile } from './view-state-store';
 
@@ -59,5 +60,7 @@ export async function createLocalServices(
     invalidateGraph: () => {
       graph = undefined;
     },
+    // Read per request (small, size-capped file in a verified private directory).
+    findings: () => readAcceptedFindings(realRoot),
   };
 }
