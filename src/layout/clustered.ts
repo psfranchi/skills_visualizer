@@ -71,20 +71,40 @@ export function createLayoutCache(limit = LAYOUT_CACHE_LIMIT): LayoutCache {
 }
 
 /**
- * 53-bit string hash (cyrb53): structural keys can be long (every member id), so the cache
- * stores this instead. Collisions are negligible at the cache's size.
+ * Cache key of a group or Dagre block: the full structure as JSON (unambiguous: ids with any
+ * characters cannot make two different structures collide, unlike a hash or a joined string).
  */
-export function structuralHash(text: string): string {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
+export function structuralKey(tag: string, aspect: number, parts: readonly unknown[]): string {
+  return JSON.stringify([tag, aspect, parts]);
+}
+
+/**
+ * LRU lookup shared by group layouts and Dagre blocks: a hit moves the entry to the back
+ * (eviction drops from the front), a miss computes, stores and evicts past the limit.
+ * `counted` lookups update `stats` (group layouts; Dagre blocks are an inner detail).
+ */
+function cachedLayout(
+  cache: LayoutCache,
+  key: string,
+  counted: boolean,
+  compute: () => Placed,
+): Placed {
+  const hit = cache.entries.get(key);
+  if (hit) {
+    if (counted) cache.stats.hits++;
+    cache.entries.delete(key);
+    cache.entries.set(key, hit);
+    return hit;
   }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${text.length}`;
+  if (counted) cache.stats.misses++;
+  const placed = compute();
+  cache.entries.set(key, placed);
+  while (cache.entries.size > cache.limit) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest === undefined) break;
+    cache.entries.delete(oldest);
+  }
+  return placed;
 }
 
 /** Inner padding of a cluster box; the header band holds the title and toggle. */
@@ -383,7 +403,7 @@ function edgesAmong(ids: ReadonlySet<string>, index: EdgeIndex): LevelEdge[] {
  * Lays out the items of one group (a cluster's content or the top level). Node items joined by
  * edges go to Dagre per component; lone nodes form a grid; sub-clusters are blocks of their own.
  * The result depends only on the items (ids, kinds, sizes, order), the edges among the node
- * items and the aspect, so it is cached under a hash of exactly those.
+ * items and the aspect, so it is cached under exactly those (see {@link structuralKey}).
  */
 function layoutGroup(
   items: readonly Item[],
@@ -394,27 +414,13 @@ function layoutGroup(
   const nodes = items.filter((i) => !i.cluster);
   const nodeIds = new Set(nodes.map((n) => n.id));
   const levelEdges = edgesAmong(nodeIds, edgeIndex);
-  const key = structuralHash(
-    `g${aspect}|${items.map((i) => `${i.cluster ? 'c' : 'n'}${i.id}\0${i.w}x${i.h}`).join('\n')}` +
-      `|${levelEdges.map((e) => `${e.id}\0${e.source}\0${e.target}`).join('\n')}`,
+  const key = structuralKey('g', aspect, [
+    items.map((i) => [i.cluster ? 1 : 0, i.id, i.w, i.h]),
+    levelEdges.map((e) => [e.id, e.source, e.target]),
+  ]);
+  return cachedLayout(cache, key, true, () =>
+    layoutGroupUncached(items, nodes, levelEdges, aspect, cache),
   );
-  const cached = cache.entries.get(key);
-  if (cached) {
-    cache.stats.hits++;
-    // Most recently used last: eviction drops from the front.
-    cache.entries.delete(key);
-    cache.entries.set(key, cached);
-    return cached;
-  }
-  cache.stats.misses++;
-  const placed = layoutGroupUncached(items, nodes, levelEdges, aspect, cache);
-  cache.entries.set(key, placed);
-  while (cache.entries.size > cache.limit) {
-    const oldest = cache.entries.keys().next().value;
-    if (oldest === undefined) break;
-    cache.entries.delete(oldest);
-  }
-  return placed;
 }
 
 function layoutGroupUncached(
@@ -432,15 +438,11 @@ function layoutGroupUncached(
     const ids = new Set(comp.map((i) => i.id));
     const compEdges = levelEdges.filter((e) => ids.has(e.source));
     // Dagre blocks are shared across groups and aspects (Dagre ignores the aspect).
-    const key = structuralHash(
-      `d|${comp.map((i) => `${i.id}\0${i.w}x${i.h}`).join('\n')}` +
-        `|${compEdges.map((e) => `${e.id}\0${e.source}\0${e.target}`).join('\n')}`,
-    );
-    let block = cache.entries.get(key);
-    if (!block) {
-      block = dagreBlock(comp, compEdges, aspect);
-      cache.entries.set(key, block);
-    }
+    const key = structuralKey('d', 0, [
+      comp.map((i) => [i.id, i.w, i.h]),
+      compEdges.map((e) => [e.id, e.source, e.target]),
+    ]);
+    const block = cachedLayout(cache, key, false, () => dagreBlock(comp, compEdges, aspect));
     blocks.push(block);
   }
   if (lone.length > 0) {

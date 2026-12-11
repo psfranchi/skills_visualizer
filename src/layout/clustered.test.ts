@@ -5,7 +5,7 @@ import {
   createLayoutCache,
   gridColumns,
   layoutClustered,
-  structuralHash,
+  structuralKey,
 } from './clustered';
 import { buildClusterTree, type ClusterNode } from './clusters';
 import type { Box } from './dagre';
@@ -227,8 +227,26 @@ describe('incremental layout (cache)', () => {
     expect(cache.entries.size).toBeLessThanOrEqual(3);
   });
 
-  it('hashes structure deterministically', () => {
-    expect(structuralHash('a\nb')).toBe(structuralHash('a\nb'));
-    expect(structuralHash('a\nb')).not.toBe(structuralHash('b\na'));
+  it('keys structure unambiguously', () => {
+    expect(structuralKey('g', 1, [['a', 'b']])).toBe(structuralKey('g', 1, [['a', 'b']]));
+    expect(structuralKey('g', 1, [['a', 'b']])).not.toBe(structuralKey('g', 1, [['b', 'a']]));
+    // Separators inside ids cannot fake another structure.
+    expect(structuralKey('g', 1, [['a\u0000b']])).not.toBe(structuralKey('g', 1, [['a', 'b']]));
+    expect(structuralKey('g', 1, [['a,b']])).not.toBe(structuralKey('g', 1, [['a', 'b']]));
+  });
+
+  it('promotes Dagre blocks on hits too (shared LRU)', () => {
+    const cache = createLayoutCache();
+    layoutClustered({ nodes: many, edges: chain }, buildClusterTree(many), { cache });
+    const keys = () => [...cache.entries.keys()];
+    const dagre = keys().find((k) => k.startsWith('["d"'));
+    if (!dagre) throw new Error('no Dagre block cached');
+    const firstGroup = keys().find((k) => k.startsWith('["g"'));
+    // dir0 gains a lone file: its group misses, its Dagre chain is reused and promoted.
+    const grown = [...many, node('file', 'dir0/f9.md')];
+    layoutClustered({ nodes: grown, edges: chain }, buildClusterTree(grown), { cache });
+    const order = keys();
+    expect(order.indexOf(dagre)).toBeGreaterThan(order.indexOf(firstGroup ?? ''));
+    expect(order.filter((k) => k.startsWith('["d"'))).toEqual([dagre]);
   });
 });
