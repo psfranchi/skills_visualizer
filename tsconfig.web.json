@@ -18,7 +18,8 @@
     "src/server/app.ts",
     "src/server/auth.ts",
     "src/server/edit-lock.ts",
-    "src/server/edits.ts"
+    "src/server/edits.ts",
+    "src/test-support/synthetic-repo.ts"
   ],
   "exclude": [
     "src/core/**/*.test.ts",

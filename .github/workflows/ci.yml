@@ -31,6 +31,41 @@ jobs:
       - run: pnpm check
       - run: pnpm build
 
+  visual:
+    # UI5: browser checks and screenshots in CI. Chromium comes from playwright-core's own
+    # installer at the revision the lockfile's playwright-core pins (no browser action).
+    name: visual checks (ui-check + shots)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium for playwright-core (revision pinned by the lockfile)
+        run: pnpm exec playwright-core install --with-deps chromium
+      - name: Point the scripts at that Chromium
+        run: echo "CHROMIUM_PATH=$(node -p "require('playwright-core').chromium.executablePath()")" >> "$GITHUB_ENV"
+      - run: pnpm build
+      - name: ui-check
+        run: pnpm ui-check --no-build --require-browser
+      - name: shots (fixtures/conflicts-basic, UI1-H4 set)
+        run: pnpm shots --no-build --require-browser --out shots fixture:conflicts-basic
+      - name: shots (UI5 canvas on a synthetic 2,000-node repo, export result)
+        run: pnpm shots --no-build --require-browser --only ui5 --out shots fixture:conflicts-basic synthetic:2000
+      - name: List screenshots
+        run: ls -la shots
+      # Artifact upload is pending: actions/upload-artifact is not yet pinned anywhere this repo
+      # can vet (no third-party action without a full-SHA pin). Once a vetted SHA is available,
+      # add `actions/upload-artifact@<sha> # vX` with `path: shots/` and `retention-days: 14`.
+
   scripts:
     name: script lint + agentic sync
     runs-on: ubuntu-latest

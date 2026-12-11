@@ -42,6 +42,69 @@ export interface ClusteredLayout extends LayoutResult {
 
 export interface ClusteredLayoutOptions extends LayoutOptions {
   collapsed?: ReadonlySet<string>;
+  /**
+   * Incremental layout (UI5): group layouts kept across calls, keyed by a structural hash of
+   * each group (its items with their sizes, the edges among them, the grid aspect). A filter
+   * change or rescan then re-lays out only the clusters whose structure changed (and their
+   * ancestors, whose items' sizes changed).
+   */
+  cache?: LayoutCache;
+}
+
+/** Group layouts reused across {@link layoutClustered} calls (see `ClusteredLayoutOptions.cache`). */
+export interface LayoutCache {
+  readonly entries: Map<string, Placed>;
+  readonly limit: number;
+  /** Lookups since creation: a hit reused a group layout, a miss computed one. */
+  readonly stats: { hits: number; misses: number };
+}
+
+/**
+ * Most group layouts a cache keeps (least recently used are dropped first). One layout of a
+ * 2,000-node repository stores about 4,000 (each cluster once per tried grid aspect), so this
+ * holds several filter / collapse states of it.
+ */
+export const LAYOUT_CACHE_LIMIT = 32_768;
+
+export function createLayoutCache(limit = LAYOUT_CACHE_LIMIT): LayoutCache {
+  return { entries: new Map(), limit, stats: { hits: 0, misses: 0 } };
+}
+
+/**
+ * Cache key of a group or Dagre block: the full structure as JSON (unambiguous: ids with any
+ * characters cannot make two different structures collide, unlike a hash or a joined string).
+ */
+export function structuralKey(tag: string, aspect: number, parts: readonly unknown[]): string {
+  return JSON.stringify([tag, aspect, parts]);
+}
+
+/**
+ * LRU lookup shared by group layouts and Dagre blocks: a hit moves the entry to the back
+ * (eviction drops from the front), a miss computes, stores and evicts past the limit.
+ * `counted` lookups update `stats` (group layouts; Dagre blocks are an inner detail).
+ */
+function cachedLayout(
+  cache: LayoutCache,
+  key: string,
+  counted: boolean,
+  compute: () => Placed,
+): Placed {
+  const hit = cache.entries.get(key);
+  if (hit) {
+    if (counted) cache.stats.hits++;
+    cache.entries.delete(key);
+    cache.entries.set(key, hit);
+    return hit;
+  }
+  if (counted) cache.stats.misses++;
+  const placed = compute();
+  cache.entries.set(key, placed);
+  while (cache.entries.size > cache.limit) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest === undefined) break;
+    cache.entries.delete(oldest);
+  }
+  return placed;
 }
 
 /** Inner padding of a cluster box; the header band holds the title and toggle. */
@@ -80,7 +143,7 @@ interface Item {
   h: number;
 }
 
-interface Placed {
+export interface Placed {
   /** Item centres relative to the block's top-left. */
   centres: Map<string, Position>;
   w: number;
@@ -263,7 +326,8 @@ function shelf(blocks: readonly Placed[], order: readonly number[], limit: numbe
  */
 function packBlocks(blocks: readonly Placed[]): Packing {
   if (blocks.length === 0) return { offsets: [], w: 0, h: 0 };
-  const widest = Math.max(...blocks.map((b) => b.w));
+  let widest = 0;
+  for (const b of blocks) widest = Math.max(widest, b.w);
   const total = blocks.reduce((sum, b) => sum + b.w + BLOCK_GAP, 0);
   const given = blocks.map((_, i) => i);
   const byHeight = [...given].sort(
@@ -311,38 +375,74 @@ function components(items: readonly Item[], edges: readonly LevelEdge[]): Item[]
   return [...groups.values()];
 }
 
+/** Level edges indexed by source, with their position in the full list (Dagre input order). */
+type EdgeIndex = ReadonlyMap<string, readonly (LevelEdge & { order: number })[]>;
+
+function indexEdges(edges: readonly LevelEdge[]): EdgeIndex {
+  const index = new Map<string, (LevelEdge & { order: number })[]>();
+  edges.forEach((e, order) => {
+    const list = index.get(e.source);
+    if (list) list.push({ ...e, order });
+    else index.set(e.source, [{ ...e, order }]);
+  });
+  return index;
+}
+
+/** Edges with both ends among `ids`, in the order of the full edge list. */
+function edgesAmong(ids: ReadonlySet<string>, index: EdgeIndex): LevelEdge[] {
+  const found: (LevelEdge & { order: number })[] = [];
+  for (const id of ids) {
+    for (const e of index.get(id) ?? []) if (ids.has(e.target)) found.push(e);
+  }
+  return found
+    .sort((a, b) => a.order - b.order)
+    .map(({ id, source, target }) => ({ id, source, target }));
+}
+
 /**
  * Lays out the items of one group (a cluster's content or the top level). Node items joined by
  * edges go to Dagre per component; lone nodes form a grid; sub-clusters are blocks of their own.
+ * The result depends only on the items (ids, kinds, sizes, order), the edges among the node
+ * items and the aspect, so it is cached under exactly those (see {@link structuralKey}).
  */
 function layoutGroup(
   items: readonly Item[],
-  edges: readonly LevelEdge[],
+  edgeIndex: EdgeIndex,
   aspect: number,
-  cache: Map<string, Placed>,
+  cache: LayoutCache,
 ): Placed {
   const nodes = items.filter((i) => !i.cluster);
   const nodeIds = new Set(nodes.map((n) => n.id));
-  const levelEdges = edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
+  const levelEdges = edgesAmong(nodeIds, edgeIndex);
+  const key = structuralKey('g', aspect, [
+    items.map((i) => [i.cluster ? 1 : 0, i.id, i.w, i.h]),
+    levelEdges.map((e) => [e.id, e.source, e.target]),
+  ]);
+  return cachedLayout(cache, key, true, () =>
+    layoutGroupUncached(items, nodes, levelEdges, aspect, cache),
+  );
+}
+
+function layoutGroupUncached(
+  items: readonly Item[],
+  nodes: readonly Item[],
+  levelEdges: readonly LevelEdge[],
+  aspect: number,
+  cache: LayoutCache,
+): Placed {
   const comps = components(nodes, levelEdges);
   const connected = comps.filter((c) => c.length > 1).sort((a, b) => b.length - a.length);
   const lone = comps.filter((c) => c.length === 1).flat();
   const blocks: Placed[] = [];
   for (const comp of connected) {
     const ids = new Set(comp.map((i) => i.id));
-    const key = comp
-      .map((i) => i.id)
-      .sort()
-      .join('\n');
-    let block = cache.get(key);
-    if (!block) {
-      block = dagreBlock(
-        comp,
-        levelEdges.filter((e) => ids.has(e.source)),
-        aspect,
-      );
-      cache.set(key, block);
-    }
+    const compEdges = levelEdges.filter((e) => ids.has(e.source));
+    // Dagre blocks are shared across groups and aspects (Dagre ignores the aspect).
+    const key = structuralKey('d', 0, [
+      comp.map((i) => [i.id, i.w, i.h]),
+      compEdges.map((e) => [e.id, e.source, e.target]),
+    ]);
+    const block = cachedLayout(cache, key, false, () => dagreBlock(comp, compEdges, aspect));
     blocks.push(block);
   }
   if (lone.length > 0) {
@@ -434,7 +534,9 @@ export function layoutClustered(
     return { id, cluster: false, w: size.width, h: size.height };
   };
 
-  const dagreCache = new Map<string, Placed>();
+  // Without a caller's cache, one per call still shares Dagre blocks across the aspects tried.
+  const cache = options.cache ?? createLayoutCache();
+  const edgeIndex = indexEdges(levelEdges);
   /**
    * Local layout of each expanded cluster (content relative to its top-left), bottom-up.
    * `margins` reserves room around a cluster's content for pinned members dragged outside it.
@@ -454,7 +556,7 @@ export function layoutClustered(
         ...c.members.filter((m) => ids.has(m)).map(nodeItem),
         ...c.children.map(measure),
       ];
-      const placed = layoutGroup(items, levelEdges, aspect, dagreCache);
+      const placed = layoutGroup(items, edgeIndex, aspect, cache);
       contents.set(id, placed);
       const m = margins.get(id) ?? NO_MARGINS;
       const w = Math.max(placed.w, c.label.length * 7.5 + 80) + CLUSTER_PAD * 2 + m.l + m.r;
@@ -467,7 +569,7 @@ export function layoutClustered(
       ...tree.loose.filter((m) => ids.has(m)).map(nodeItem),
       ...tree.roots.map(measure),
     ];
-    const top = layoutGroup(topItems, levelEdges, aspect, dagreCache);
+    const top = layoutGroup(topItems, edgeIndex, aspect, cache);
     return { contents, sizes, top };
   };
 

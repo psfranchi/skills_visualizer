@@ -78,9 +78,26 @@ export function loadFixture(name: FixtureName): MemoryFileSource {
 
 /** Copies a fixture to a new temp dir using real names. The caller removes the directory. */
 export async function materializeFixture(name: FixtureName): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), `sv-${name}-`));
-  for (const [realPath, bytes] of readFixtureFiles(name)) {
-    const target = path.join(dir, ...realPath.split('/'));
+  return materializeFiles(readFixtureFiles(name), name);
+}
+
+/**
+ * Writes repo-relative files (POSIX paths, no `..`) to a new temp dir named after `label`.
+ * The caller removes the directory.
+ */
+export async function materializeFiles(
+  files: ReadonlyMap<string, Uint8Array>,
+  label: string,
+): Promise<string> {
+  for (const relative of files.keys()) {
+    if (relative.split('/').some((s) => s === '' || s === '.' || s === '..')) {
+      throw new Error(`refusing to write outside the fixture: ${relative}`);
+    }
+  }
+  const dir = await mkdtemp(path.join(tmpdir(), `sv-${label.replace(/[^\w.-]+/g, '-')}-`));
+  for (const [relative, bytes] of files) {
+    const segments = relative.split('/');
+    const target = path.join(dir, ...segments);
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, bytes);
   }

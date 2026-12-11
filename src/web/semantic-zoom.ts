@@ -17,6 +17,13 @@ export const ZOOM_FAR_BELOW = 0.42;
 /** At and above this scale cards (7.5 px text) render at ≥ 10 px. */
 export const ZOOM_CLOSE_AT = 1.4;
 
+/**
+ * Below this scale even capped (3×) cluster titles fall under ~9 px on screen: the canvas
+ * renderer then draws one readable summary per topmost visible directory group instead
+ * (see `summaryClusters` in `canvas-draw.ts`), and the members show again when zooming in.
+ */
+export const SUMMARY_BELOW = 9 / (12.5 * 3);
+
 export function zoomLevel(k: number): ZoomLevel {
   if (!Number.isFinite(k) || k < ZOOM_FAR_BELOW) return 'far';
   return k >= ZOOM_CLOSE_AT ? 'close' : 'mid';

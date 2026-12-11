@@ -67,10 +67,18 @@ export interface RenderInput {
   findingBadges?: ReadonlyMap<string, FindingBadge>;
   /** Files added or changed since the last analysis (hatched outline). */
   staleNodeIds?: ReadonlySet<string>;
-  /** Client lens: nodes that client does not read (faded, not hidden). */
   /** Client lens: nodes the client does not read (`out`) or may not read (`uncertain`). */
   lensDim?: LensDim | null;
+  /**
+   * `svg` (default) draws everything as SVG. `canvas` (UI5, large graphs): a `<canvas>` under the
+   * SVG draws cluster boxes, nodes and edges; the SVG keeps only an overlay: invisible node
+   * proxies (roving focus, keyboard, aria, hover anchors), cluster headers, the edges of the
+   * selection and its load path, and the AI annotation arcs.
+   */
+  renderer?: Renderer;
 }
+
+export type Renderer = 'svg' | 'canvas';
 
 /** Quick actions on a node (hover card buttons; O / F / P on a focused node). */
 export type NodeAction = 'open' | 'focus' | 'pin';
@@ -101,10 +109,13 @@ export interface RenderCallbacks {
   onSelectFinding?(findingId: string): void;
 }
 
-interface NodeDatum {
+export interface NodeDatum {
   node: AgentNode;
   box: Box;
 }
+
+/** An edge element's datum as far as other modules need it. */
+export type EdgeDatumLike = Pick<EdgeDatum, 'edge'>;
 
 interface EdgeDatum {
   edge: AgentEdge;
@@ -227,8 +238,32 @@ function onItemArrow(root: SVGGElement, id: string, event: KeyboardEvent): boole
   return true;
 }
 
+/**
+ * Edges the SVG overlay keeps in canvas mode: the selected node's load path (animated flow) and
+ * the edges incident to the selection (arrowheads in the selection ink).
+ */
+export function isOverlayEdge(edge: AgentEdge, input: RenderInput): boolean {
+  if (input.flowEdgeIds.has(edge.id)) return true;
+  return (
+    input.selectedId !== null &&
+    (edge.source === input.selectedId || edge.target === input.selectedId)
+  );
+}
+
+/**
+ * Graph dimming. Focus wins over search: the selection neighborhood stays bright even when a
+ * search query is active (search still filters the node list).
+ */
+export function dimmer(input: Pick<RenderInput, 'focusIds' | 'matches'>): (id: string) => boolean {
+  return (id) => {
+    if (input.focusIds !== null) return !input.focusIds.has(id);
+    if (input.matches !== null) return !input.matches.has(id);
+    return false;
+  };
+}
+
 /** Route between the rendered shapes; self-loops are drawn on the shape outline too. */
-function edgePoints(
+export function edgePoints(
   edge: AgentEdge,
   layoutPoints: readonly Position[],
   nodes: ReadonlyMap<string, NodeDatum>,
@@ -277,12 +312,66 @@ function labelPosition(points: readonly Position[]): string {
  * `callbacks` is read at event time so handlers bound on enter stay current.
  * Position changes (layout, filters) animate for ~300 ms unless reduced motion is preferred.
  */
+/** Renderer each canvas root was last drawn with. */
+const renderers = new WeakMap<SVGGElement, Renderer>();
+
 export function renderGraph(
   root: SVGGElement,
   input: RenderInput,
   callbacks: { current: RenderCallbacks },
 ): void {
-  const duration = motionDuration(prefersReducedMotion());
+  const doc = root.ownerDocument;
+  const before = doc.activeElement;
+  /** Item that had keyboard focus before this render (null: the empty-graph stand-in). */
+  const focused =
+    before && root.contains(before)
+      ? before.classList.contains(EMPTY_FOCUS_CLASS)
+        ? null
+        : (roving.get(root)?.focused ?? null)
+      : undefined;
+  drawGraph(root, input, callbacks);
+  if (focused === undefined) return;
+  // Keyboard focus was in the graph. When its element went away (renderer switch, filters,
+  // collapse) or is leaving (an exiting node), focus the item's new element, else the tab stop
+  // (the selection, else the first item), else the empty-graph stand-in: never the page body.
+  // This runs after the nodes are positioned, so the focus pan sees the right bounds.
+  const state = roving.get(root);
+  const active = doc.activeElement;
+  const stillThere =
+    active !== null &&
+    root.contains(active) &&
+    (focused === null
+      ? active.classList.contains(EMPTY_FOCUS_CLASS)
+      : state?.elements.get(focused) === active);
+  if (stillThere) return;
+  const target = rovingTabStop(state?.order ?? [], focused, input.selectedId);
+  const el =
+    (target === null ? undefined : state?.elements.get(target)) ??
+    root.querySelector<SVGGElement>(`g.${EMPTY_FOCUS_CLASS}`);
+  el?.focus({ preventScroll: true });
+}
+
+/** Class of the focusable stand-in drawn while no item is visible. */
+export const EMPTY_FOCUS_CLASS = 'empty-focus';
+export const EMPTY_FOCUS_LABEL = 'Graph, no visible items';
+
+function drawGraph(
+  root: SVGGElement,
+  input: RenderInput,
+  callbacks: { current: RenderCallbacks },
+): void {
+  const mode = input.renderer ?? 'svg';
+  if (renderers.get(root) !== mode) {
+    // Switching renderer: full nodes and proxies have different children, so start clean.
+    if (renderers.has(root)) {
+      select(root).selectAll('*').interrupt('layout').interrupt('exit');
+      select(root).selectAll(':scope > *').remove();
+    }
+    renderers.set(root, mode);
+  }
+  const canvas = mode === 'canvas';
+  // No tweens in canvas mode: the canvas jumps, so the overlay must too.
+  const duration = canvas ? 0 : motionDuration(prefersReducedMotion());
   const {
     root: rootSel,
     clusters: clusterLayer,
@@ -291,7 +380,7 @@ export function renderGraph(
     nodes: nodeLayer,
   } = layers(root);
   const clusterViews = input.clusters ?? [];
-  renderClusters(clusterLayer, clusterViews, duration, callbacks);
+  renderClusters(clusterLayer, canvas ? [] : clusterViews, duration, callbacks);
   renderClusterHeads(root, headLayer, clusterViews, duration, callbacks);
   const nodeData: NodeDatum[] = input.nodes.flatMap((node) => {
     const box = input.layout.nodes[node.id];
@@ -302,6 +391,7 @@ export function renderGraph(
   const edgeData: EdgeDatum[] = input.edges.flatMap((edge) => {
     const route = input.layout.edges[edge.id];
     if (!route) return [];
+    if (canvas && !isOverlayEdge(edge, input)) return [];
     let loopIndex = 0;
     if (edge.source === edge.target) {
       loopIndex = loops.get(edge.source) ?? 0;
@@ -309,15 +399,7 @@ export function renderGraph(
     }
     return [{ edge, loopIndex, points: edgePoints(edge, route.points, nodeById, loopIndex) }];
   });
-  /**
-   * Focus wins over search for graph dimming: the selection neighborhood stays bright
-   * even when a search query is active (search still filters the node list).
-   */
-  const dimmed = (id: string) => {
-    if (input.focusIds !== null) return !input.focusIds.has(id);
-    if (input.matches !== null) return !input.matches.has(id);
-    return false;
-  };
+  const dimmed = dimmer(input);
 
   const edgeSel = edgeLayer
     .selectAll<SVGGElement, EdgeDatum>('g.edge:not(.exiting)')
@@ -386,6 +468,11 @@ export function renderGraph(
       (enter) => {
         const g = enter.append('g');
         g.append('rect').attr('class', 'node-hit');
+        g.attr('tabindex', -1).attr('role', 'button').attr('aria-keyshortcuts', 'O F P');
+        bindNodeKeyboard(g, root, callbacks);
+        // Canvas proxies: focus, keyboard and aria only; the canvas draws the node and a
+        // quadtree in `GraphCanvas` answers pointer hits.
+        if (canvas) return g;
         g.append('path').attr('class', 'shape');
         g.append('path').attr('class', 'shape-inner');
         g.append('path').attr('class', 'detail');
@@ -397,19 +484,12 @@ export function renderGraph(
         severity.append('circle').attr('r', 6.5);
         severity.append('text').attr('text-anchor', 'middle').attr('dy', '0.35em');
         g.append('title');
-        g.attr('tabindex', -1).attr('role', 'button').attr('aria-keyshortcuts', 'O F P');
         g.append('path').attr('class', 'pin-mark');
         const card = g.append('text').attr('class', 'card');
         card.append('tspan').attr('class', 'card-badges');
         card.append('tspan').attr('class', 'card-desc card-desc-1');
         card.append('tspan').attr('class', 'card-desc card-desc-2');
         card.append('tspan').attr('class', 'card-globs');
-        g.on('focus', function (_event: FocusEvent, d) {
-          onItemFocus(root, d.node.id);
-          const at = parseTranslate(this.getAttribute('transform')) ?? d.box;
-          callbacks.current.onFocusNode?.(d.node.id, { x: at.x, y: at.y }, this);
-        });
-        g.on('blur', (_event: FocusEvent, d) => callbacks.current.onBlurNode?.(d.node.id));
         g.on('pointerenter pointermove', function (event: PointerEvent, d) {
           // No hover card while a button is held (dragging / panning).
           if (event.buttons !== 0) return;
@@ -421,20 +501,6 @@ export function renderGraph(
         g.on('click', (event: MouseEvent, d) => {
           event.stopPropagation();
           callbacks.current.onSelect(d.node.id);
-        });
-        g.on('keydown', (event: KeyboardEvent, d) => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            callbacks.current.onSelect(d.node.id);
-            return;
-          }
-          const action = NODE_ACTION_KEYS[event.key.toLowerCase()];
-          if (action && !event.ctrlKey && !event.metaKey && !event.altKey) {
-            event.preventDefault();
-            callbacks.current.onNodeAction?.(d.node.id, action);
-            return;
-          }
-          onItemArrow(root, d.node.id, event);
         });
         g.call(dragBehavior(edgeLayer, callbacks));
         return g;
@@ -491,6 +557,30 @@ export function renderGraph(
   state.elements = elements;
   roving.set(root, state);
   updateTabStops(state, rovingTabStop(order, state.focused, input.selectedId));
+  // With nothing visible the graph keeps one tab stop that says so (and takes focus there).
+  let empty = rootSel.select<SVGGElement>(`g.${EMPTY_FOCUS_CLASS}`);
+  if (order.length === 0) {
+    if (empty.empty()) {
+      empty = rootSel
+        .append('g')
+        .attr('class', EMPTY_FOCUS_CLASS)
+        .attr('tabindex', 0)
+        .attr('role', 'img')
+        .attr('aria-label', EMPTY_FOCUS_LABEL);
+    }
+  } else empty.remove();
+  if (canvas) {
+    nodeSel.each(function (d) {
+      moveAttr(this, 'transform', `translate(${d.box.x},${d.box.y})`, 0, always);
+      select(this)
+        .select('rect.node-hit')
+        .attr('x', -d.box.w / 2)
+        .attr('y', -d.box.h / 2)
+        .attr('width', d.box.w)
+        .attr('height', d.box.h);
+    });
+    return;
+  }
   nodeSel.each(function (d) {
     const g = select(this);
     moveAttr(this, 'transform', `translate(${d.box.x},${d.box.y})`, duration, always);
@@ -588,6 +678,34 @@ export function renderGraph(
       parts.push('may not be read by the lens client (unverified)');
     }
     return parts.join(' · ');
+  });
+}
+
+/** Focus, blur and keys of a node (full SVG node or canvas proxy). */
+function bindNodeKeyboard(
+  g: Selection<SVGGElement, NodeDatum, SVGGElement, unknown>,
+  root: SVGGElement,
+  callbacks: { current: RenderCallbacks },
+): void {
+  g.on('focus', function (_event: FocusEvent, d) {
+    onItemFocus(root, d.node.id);
+    const at = parseTranslate(this.getAttribute('transform')) ?? d.box;
+    callbacks.current.onFocusNode?.(d.node.id, { x: at.x, y: at.y }, this);
+  });
+  g.on('blur', (_event: FocusEvent, d) => callbacks.current.onBlurNode?.(d.node.id));
+  g.on('keydown', (event: KeyboardEvent, d) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      callbacks.current.onSelect(d.node.id);
+      return;
+    }
+    const action = NODE_ACTION_KEYS[event.key.toLowerCase()];
+    if (action && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      callbacks.current.onNodeAction?.(d.node.id, action);
+      return;
+    }
+    onItemArrow(root, d.node.id, event);
   });
 }
 
@@ -759,7 +877,7 @@ export function applyLabelScale(root: SVGGElement, scale: number): void {
 }
 
 /** A map pin (head + needle) at (x, y): marks a node whose position the user pinned. */
-function pinPath(x: number, y: number): string {
+export function pinPath(x: number, y: number): string {
   const r = 3.2;
   return `M${x - r},${y - 2} a${r},${r} 0 1 1 ${r * 2},0 a${r},${r} 0 1 1 ${-r * 2},0 Z M${x},${y + 1} V${y + 7}`;
 }
