@@ -27,7 +27,6 @@ import {
   rm,
   symlink,
   unlink,
-  utimes,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,8 +70,6 @@ const GENERATION: Record<GenerationLink, RegExp> = {
   packet: /^packet-gen-[0-9a-f-]{36}$/,
   results: /^results-gen-[0-9a-f-]{36}$/,
 };
-/** A submit lock older than this is left over from a crashed run and is taken over. */
-const STALE_LOCK_MS = 10 * 60 * 1000;
 /** Nested ignore file: everything except the committed config stays out of git. */
 export const STATE_GITIGNORE = '*\n!config.json\n!.gitignore\n';
 /** Largest manifest / previous index read for `--changed-only`. */
@@ -427,58 +424,19 @@ export type SubmitResult =
 const LOCK_NAME = '.submit.lock';
 /** Triage read-update-replace lock (H4), shared by every process serving this repo. */
 const TRIAGE_LOCK_NAME = '.triage.lock';
-/** How often a running submit refreshes its lock's mtime (well under `STALE_LOCK_MS`). */
-const LOCK_REFRESH_MS = 60 * 1000;
+/** The state locks: `analyze submit` (H3) and triage writes (H4). */
+export const STATE_LOCKS = { submit: LOCK_NAME, triage: TRIAGE_LOCK_NAME } as const;
 
 /** Thrown when another process holds a state lock. */
 export class StateBusyError extends Error {}
 
-function busy(name = LOCK_NAME): Error {
-  return new StateBusyError(
-    name === LOCK_NAME
-      ? 'another `analyze submit` is running (.skills-visualizer/.submit.lock)'
-      : `another process is updating .skills-visualizer (${name})`,
-  );
-}
-
-/** How long a `.break` lock may stay before it counts as left over by a crashed breaker. */
-const STALE_BREAK_MS = 30 * 1000;
-
-/** Removes `lock` when it is stale; throws `busy` when it is held (or another breaker runs). */
-async function breakStaleLock(state: StateDir, lock: string, name: string): Promise<void> {
-  const breaker = `${lock}.break`;
-  try {
-    await state.createFile(breaker, `pid:${process.pid}\n`);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw busy(name);
-    try {
-      const stat = await lstat(breaker);
-      if (Date.now() - stat.mtimeMs >= STALE_BREAK_MS) await rm(breaker, { force: true });
-    } catch {
-      // gone meanwhile
-    }
-    throw busy(name);
-  }
-  try {
-    let stat: Awaited<ReturnType<typeof lstat>>;
-    try {
-      stat = await lstat(lock);
-    } catch {
-      return; // released meanwhile: retry the create
-    }
-    if (!stat.isFile() || !isStale(stat.mtimeMs, await state.readSmallFile(lock))) {
-      throw busy(name);
-    }
-    await rm(lock, { force: true });
-  } finally {
-    await rm(breaker, { force: true });
-  }
-}
-
-/** True when the lock text names a process on this machine that is still running. */
-function holderAlive(text: string | null): boolean {
+/** The pid a lock file records (`pid:<n> <token>`), or null. Read for messages only. */
+function recordedPid(text: string | null): number | null {
   const pid = Number(/^pid:(\d+) /.exec(text ?? '')?.[1]);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+function processRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
@@ -487,19 +445,33 @@ function holderAlive(text: string | null): boolean {
   }
 }
 
-/** A lock older than `STALE_LOCK_MS` whose holder process is gone (crashed run). */
-function isStale(mtimeMs: number, text: string | null): boolean {
-  return Date.now() - mtimeMs >= STALE_LOCK_MS && !holderAlive(text);
+/**
+ * The busy error for `lock`. When the recorded holder process is not running, the message says
+ * how to recover by hand; the lock is never removed automatically.
+ */
+async function busy(state: StateDir, lock: string, name: string): Promise<StateBusyError> {
+  const what =
+    name === LOCK_NAME
+      ? 'another `analyze submit` is running'
+      : 'another process is updating .skills-visualizer';
+  let hint = '';
+  try {
+    const pid = recordedPid(await state.readSmallFile(lock));
+    if (pid !== null && !processRunning(pid)) {
+      hint = `; holder pid ${pid} is not running; delete ${lock} to recover`;
+    }
+  } catch {
+    // message only
+  }
+  return new StateBusyError(`${what} (${lock})${hint}`);
 }
 
 /**
  * Takes a state lock (the submit lock, the triage lock): a file created with O_EXCL holding
- * `pid:<pid> <random token>`. A stale lock (old mtime and its holder process gone) is broken
- * only under a second O_EXCL lock (`<name>.break`), after re-reading it: breakers are one at a
- * time and a dead holder cannot release, so the lock removed is exactly the stale one seen and
- * never a fresh lock another taker just created (no move-aside / put-back window). After the
- * create, the lock is read back and must hold this token. While held, the lock's mtime is
- * refreshed every minute. Release removes the lock only when it still holds this token.
+ * `pid:<pid> <random token>`, read back to confirm the token. A lock that exists is never
+ * removed or taken over here, even when it looks left over by a crashed process: the taker
+ * gets `StateBusyError`, whose message names the lock file (and, when the recorded process is
+ * gone, says to delete it). Release removes the lock only when it still holds this token.
  * Shared by `analyze submit` (H3) and triage (H4).
  */
 async function acquireLock(
@@ -509,38 +481,31 @@ async function acquireLock(
   const lock = path.join(state.dir, name);
   const token = randomUUID();
   const owned = async () => (await state.readSmallFile(lock))?.trim().endsWith(` ${token}`);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await state.createFile(lock, `pid:${process.pid} ${token}\n`);
-      if (!(await owned())) throw busy(name);
-      break;
-    } catch (error) {
-      if (error instanceof StateBusyError) throw error;
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw busy(name);
-    }
-    await breakStaleLock(state, lock, name);
+  try {
+    await state.createFile(lock, `pid:${process.pid} ${token}\n`);
+  } catch {
+    throw await busy(state, lock, name);
   }
-  const timer = setInterval(() => {
-    void (async () => {
-      if (await owned()) {
-        const now = new Date();
-        await utimes(lock, now, now);
-      }
-    })().catch(() => {});
-  }, LOCK_REFRESH_MS);
-  timer.unref();
+  if (!(await owned())) throw await busy(state, lock, name);
   return async () => {
-    clearInterval(timer);
     if (await owned()) await rm(lock, { force: true });
   };
 }
 
-/** Takes and returns a release for the submit lock (exported for tests). */
-export async function acquireSubmitLock(root: string): Promise<() => Promise<void>> {
+/** Takes a state lock by name and returns its release (exported for tests). */
+export async function acquireStateLock(
+  root: string,
+  name: (typeof STATE_LOCKS)[keyof typeof STATE_LOCKS],
+): Promise<() => Promise<void>> {
   await ensureStateDir(root);
   const state = await StateDir.open(root, true);
   if (!state) throw new Error('could not open the state directory');
-  return acquireLock(state);
+  return acquireLock(state, name);
+}
+
+/** Takes and returns a release for the submit lock (exported for tests). */
+export async function acquireSubmitLock(root: string): Promise<() => Promise<void>> {
+  return acquireStateLock(root, LOCK_NAME);
 }
 
 /** Replaces `file` atomically: a new O_EXCL temp file in the same verified directory, renamed over it. */

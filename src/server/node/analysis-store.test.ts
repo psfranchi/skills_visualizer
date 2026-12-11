@@ -18,6 +18,7 @@ import { type Packet, preparePacket } from '../../analysis/packet';
 import { MAX_NOTE_CHARS } from '../../analysis/schema';
 import { MemoryFileSource } from '../../core';
 import {
+  acquireStateLock,
   acquireSubmitLock,
   loadShippedRubrics,
   MAX_STATE_FILE_BYTES,
@@ -27,6 +28,7 @@ import {
   readManifest,
   readPacketIndex,
   readTriage,
+  STATE_LOCKS,
   StateBusyError,
   type SubmitOptions,
   submitFindings,
@@ -397,49 +399,74 @@ describe('submitFindings', () => {
     expect(reads).toBe(0);
   });
 
-  it('takes over a stale lock, never a fresh one, and releases only its own lock', async () => {
-    const packet = await packetFor(AGENTS);
-    await writePacket(root, packet);
-    const lock = path.join(state(), '.submit.lock');
-    await writeFile(lock, 'other-token\n', { mode: 0o600 });
-    const old = new Date(Date.now() - 11 * 60 * 1000);
-    await utimes(lock, old, old);
-    const result = await submit(await inbox(packet, 'run-1', ['Always use npm.']));
-    expect(result).toMatchObject({ ok: true });
-    expect(await readdir(state())).not.toContain('.submit.lock');
-    expect((await readdir(state())).filter((n) => n.includes('.stale-'))).toEqual([]);
+  describe('state locks (no automatic recovery)', () => {
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const lockPath = (name: string) => path.join(state(), name);
 
-    // Release does not remove a lock someone else now holds.
-    const release = await acquireSubmitLock(root);
-    await rm(lock);
-    await writeFile(lock, 'successor\n', { mode: 0o600 });
-    await release();
-    expect(await readFile(lock, 'utf8')).toBe('successor\n');
-    // A fresh foreign lock blocks.
-    await expect(acquireSubmitLock(root)).rejects.toThrow('another `analyze submit` is running');
-    await rm(lock);
-  });
+    it('never removes a lock whose holder is alive (busy)', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      const lock = lockPath('.submit.lock');
+      await writeFile(lock, `pid:${process.pid} live\n`, { mode: 0o600 });
+      await utimes(lock, old, old);
+      await expect(acquireSubmitLock(root)).rejects.toBeInstanceOf(StateBusyError);
+      expect(await readFile(lock, 'utf8')).toBe(`pid:${process.pid} live\n`);
+    });
 
-  it('breaks a stale lock once under concurrent takers, and never one whose holder is alive', async () => {
-    await writePacket(root, await packetFor(AGENTS));
-    const lock = path.join(state(), '.submit.lock');
-    const old = new Date(Date.now() - 11 * 60 * 1000);
-    // Held by a live process (this one): old, but not stale.
-    await writeFile(lock, `pid:${process.pid} live\n`, { mode: 0o600 });
-    await utimes(lock, old, old);
-    await expect(acquireSubmitLock(root)).rejects.toThrow('another `analyze submit` is running');
-    // A crashed holder: many takers race, exactly one gets the lock.
-    await writeFile(lock, 'pid:999999999 crashed\n', { mode: 0o600 });
-    await utimes(lock, old, old);
-    const results = await Promise.allSettled(
-      Array.from({ length: 8 }, () => acquireSubmitLock(root)),
+    it('does not remove an old lock whose holder pid is dead; the message says how to recover', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      const lock = lockPath('.submit.lock');
+      await writeFile(lock, 'pid:999999999 crashed\n', { mode: 0o600 });
+      await utimes(lock, old, old);
+      const error = await acquireSubmitLock(root).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(StateBusyError);
+      expect((error as Error).message).toContain(lock);
+      expect((error as Error).message).toContain('holder pid 999999999 is not running');
+      expect((error as Error).message).toContain('delete');
+      expect(await readFile(lock, 'utf8')).toBe('pid:999999999 crashed\n');
+    });
+
+    it.each([
+      ['submit', STATE_LOCKS.submit],
+      ['triage', STATE_LOCKS.triage],
+    ] as const)(
+      'gives a free %s lock to exactly one of two concurrent takers',
+      async (_n, name) => {
+        await writePacket(root, await packetFor(AGENTS));
+        const results = await Promise.allSettled([
+          acquireStateLock(root, name),
+          acquireStateLock(root, name),
+        ]);
+        const won = results.filter((r) => r.status === 'fulfilled');
+        const lost = results.filter((r) => r.status === 'rejected');
+        expect(won).toHaveLength(1);
+        expect(lost).toHaveLength(1);
+        expect((lost[0] as PromiseRejectedResult).reason).toBeInstanceOf(StateBusyError);
+        await (won[0] as PromiseFulfilledResult<() => Promise<void>>).value();
+      },
     );
-    const won = results.filter((r) => r.status === 'fulfilled');
-    expect(won).toHaveLength(1);
-    expect(await readFile(lock, 'utf8')).toMatch(new RegExp(`^pid:${process.pid} `));
-    expect((await readdir(state())).filter((n) => n.includes('.break'))).toEqual([]);
-    await (won[0] as PromiseFulfilledResult<() => Promise<void>>).value();
-    expect(await readdir(state())).not.toContain('.submit.lock');
+
+    it('releases only a lock that still holds its own token', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      const lock = lockPath('.submit.lock');
+      const release = await acquireSubmitLock(root);
+      await rm(lock);
+      await writeFile(lock, 'successor\n', { mode: 0o600 });
+      await release();
+      expect(await readFile(lock, 'utf8')).toBe('successor\n');
+      await rm(lock);
+    });
+
+    it('can be taken again after release', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      for (const name of Object.values(STATE_LOCKS)) {
+        const first = await acquireStateLock(root, name);
+        await expect(acquireStateLock(root, name)).rejects.toBeInstanceOf(StateBusyError);
+        await first();
+        expect(await readdir(state())).not.toContain(name);
+        const second = await acquireStateLock(root, name);
+        await second();
+      }
+    });
   });
 
   it('refuses to run while another submit holds the lock', async () => {
