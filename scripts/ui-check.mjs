@@ -964,6 +964,37 @@ async function runCanvas(page, server) {
     await settle();
   } else check('a node proxy to drag lies in view', false);
 
+  // A relayout closes the hover card and forgets the hovered node: moving inside the same node
+  // opens the card again. Pinning another, keyboard-focused node relayouts without moving it.
+  const [hoverA, pinB] = await proxyCentres(page);
+  if (hoverA && pinB) {
+    await page.keyboard.press('Shift');
+    await page.locator(`.graph-canvas g.node[data-node-id="${pinB.id}"]`).focus();
+    await page.mouse.move(hoverA.x, hoverA.y);
+    await page.waitForSelector('.hover-card', { timeout: 5_000 }).catch(() => {});
+    const layoutBefore = await page
+      .locator(`.graph-canvas g.node[data-node-id="${hoverA.id}"]`)
+      .getAttribute('transform');
+    await page.keyboard.press('p');
+    await settle(400);
+    const still =
+      (await page
+        .locator(`.graph-canvas g.node[data-node-id="${hoverA.id}"]`)
+        .getAttribute('transform')) === layoutBefore;
+    await page.mouse.move(hoverA.x + 1, hoverA.y + 1);
+    await page.waitForSelector('.hover-card', { timeout: 3_000 }).catch(() => {});
+    const card = await page.locator('.hover-card').count();
+    check(
+      'after a relayout, moving inside the hovered node opens its card again',
+      still && card === 1,
+      `node kept its place: ${still}, cards: ${card}`,
+    );
+    await page.locator(`.graph-canvas g.node[data-node-id="${pinB.id}"]`).focus();
+    await page.keyboard.press('p');
+    await page.mouse.move(5, 5);
+    await settle(400);
+  } else check('two node proxies lie in view', false);
+
   // Focus survives a renderer switch: with the threshold at the expanded node count, collapsing
   // a cluster from the keyboard drops below it (canvas -> SVG) and expanding goes back.
   await page.goto('about:blank');

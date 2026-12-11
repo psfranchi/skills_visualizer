@@ -570,6 +570,13 @@ export function GraphCanvas({
     clearHoverTimer();
     pendingHover.current = null;
     setHover(null);
+    // Canvas mode: forget the hovered node too (and its pointer cursor), so the next move over
+    // it, even inside the same node, opens the card again.
+    if (hoverId.current !== null) {
+      hoverId.current = null;
+      if (svgRef.current) svgRef.current.style.cursor = '';
+      requestDraw();
+    }
   }, [layout]);
   useEffect(() => clearHoverTimer, [clearHoverTimer]);
   // The preview describes its node for assistive tech while it is open.
