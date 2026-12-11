@@ -776,6 +776,28 @@ describe('triage and status (H4)', () => {
     expect(findings.findings[0]?.state).toBe('stale-rubric');
   });
 
+  it('reads manifest and findings as one pair when the service offers results()', async () => {
+    const { app, services } = await withTriage();
+    const manifest = await services.manifest?.();
+    const findings = (await services.findings?.()) ?? [];
+    let separate = 0;
+    services.manifest = async () => {
+      separate++;
+      return null;
+    };
+    services.findings = async () => {
+      separate++;
+      return [];
+    };
+    services.results = async () => ({ manifest: manifest ?? null, findings });
+    const status = StatusResponseSchema.parse(await (await get(app, '/api/status')).json());
+    expect(status.state).toBe('stale');
+    expect(status.findings.total).toBe(1);
+    const served = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(served.findings).toHaveLength(1);
+    expect(separate).toBe(0);
+  });
+
   it('GET /api/status is `never` without an analysis', async () => {
     const fake = fakeServices(repoFiles(), 'local:repo');
     const body = StatusResponseSchema.parse(

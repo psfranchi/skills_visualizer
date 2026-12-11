@@ -93,6 +93,11 @@ export interface Services {
   rubricRules?(): Promise<RubricRuleText[]>;
   /** The last analysis' manifest, or null (H4 `/api/status`). */
   manifest?(): Promise<Manifest | null>;
+  /**
+   * Manifest and findings from one results generation (H5); preferred over `manifest()` +
+   * `findings()` when present, so the two never come from different submits.
+   */
+  results?(): Promise<{ manifest: Manifest | null; findings: AcceptedFinding[] }>;
   /** User triage entries (H4); throws when the stored file is unreadable. */
   triage?(): Promise<TriageEntry[]>;
   /** Applies one triage action; `liveIds` = finding ids served now (kept first at the cap). */
@@ -244,14 +249,15 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
  * analysis' manifest (a rubric whose bytes changed at the same version is `stale-rubric`, H5).
  */
 async function loadServed(services: Services, graph: AgentGraph) {
-  const manifest = (await services.manifest?.()) ?? null;
+  const stored = services.results
+    ? await services.results()
+    : {
+        manifest: (await services.manifest?.()) ?? null,
+        findings: (await services.findings?.()) ?? [],
+      };
+  const { manifest } = stored;
   const rubrics = await services.rubricVersions?.();
-  const findings = servedFindings(
-    (await services.findings?.()) ?? [],
-    graph,
-    rubrics,
-    manifest?.rubrics,
-  );
+  const findings = servedFindings(stored.findings, graph, rubrics, manifest?.rubrics);
   return { findings, manifest, rubrics };
 }
 

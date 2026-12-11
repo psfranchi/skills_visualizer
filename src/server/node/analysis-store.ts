@@ -389,6 +389,41 @@ export async function readAcceptedFindings(root: string): Promise<AcceptedRead> 
   return read.state === 'ok' ? { state: 'ok', findings: read.value.findings } : read;
 }
 
+export type ResultsRead =
+  | { state: 'absent' }
+  | { state: 'ok'; manifest: Manifest; findings: AcceptedFinding[] }
+  | { state: 'unreadable' };
+
+/**
+ * `manifest.json` and `accepted.json` from **one** live `results` generation (H5), so status and
+ * annotations never mix the manifest of one submit with the findings of another. Retries the
+ * pair once when a concurrent publish removed the generation between the reads.
+ */
+export async function readResults(root: string): Promise<ResultsRead> {
+  const realRoot = await realpath(root);
+  if (await missing(path.join(realRoot, STATE_DIR, RESULTS_DIR))) return { state: 'absent' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const state = await StateDir.open(root, false);
+    if (!state) return { state: 'unreadable' };
+    const dir = await state.liveDir(RESULTS_DIR);
+    const manifestText = dir ? await state.readSmallFile(path.join(dir, 'manifest.json')) : null;
+    const acceptedText = dir ? await state.readSmallFile(path.join(dir, 'accepted.json')) : null;
+    if (manifestText === null || acceptedText === null) {
+      if (await missing(path.join(state.dir, RESULTS_DIR))) return { state: 'absent' };
+      continue;
+    }
+    try {
+      const manifest = ManifestSchema.safeParse(JSON.parse(manifestText));
+      const accepted = AcceptedFindingsSchema.safeParse(JSON.parse(acceptedText));
+      if (!manifest.success || !accepted.success) return { state: 'unreadable' };
+      return { state: 'ok', manifest: manifest.data, findings: accepted.data.findings };
+    } catch {
+      return { state: 'unreadable' };
+    }
+  }
+  return { state: 'unreadable' };
+}
+
 // --- Submit (H3) -------------------------------------------------------------------
 
 export interface SubmitOptions {

@@ -15,6 +15,7 @@ import {
   loadShippedRubrics,
   readAcceptedFindings,
   readManifest,
+  readResults,
   readTriage,
   StateBusyError,
   TriageTooLargeError,
@@ -94,6 +95,13 @@ export async function createLocalServices(
       return rules;
     },
     manifest: () => readManifest(realRoot),
+    // Unreadable results serve as none, like `findings` (the CLI `status` exits 1 instead).
+    results: async () => {
+      const read = await readResults(realRoot);
+      return read.state === 'ok'
+        ? { manifest: read.manifest, findings: read.findings }
+        : { manifest: null, findings: [] };
+    },
     triage: async () => {
       const read = await readTriage(realRoot);
       if (read.state === 'unreadable') throw new Error('triage.json is unreadable');
