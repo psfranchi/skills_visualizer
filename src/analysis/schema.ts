@@ -54,7 +54,7 @@ export const MAX_TITLE_CHARS = 120;
 export const MAX_RATIONALE_CHARS = 2000;
 export const MAX_RUBRIC_REFS = 16;
 /** Manifest coverage rules (H5): see `ManifestSchema.coverageVersion`. */
-export const COVERAGE_VERSION = 2;
+export const COVERAGE_VERSION = 2 as const;
 export const MAX_HOSTS = 16;
 /** Per-run reports kept on one finding (newest last). */
 export const MAX_REPORTS = 64;

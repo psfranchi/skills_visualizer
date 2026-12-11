@@ -17,7 +17,7 @@ import {
 } from './merge';
 import { coveredBaseline, type Packet, preparePacket } from './packet';
 import type { LoadedRubric } from './rubric';
-import { type AcceptedFinding, ManifestSchema } from './schema';
+import { type AcceptedFinding, COVERAGE_VERSION, ManifestSchema } from './schema';
 import { validateFindings } from './validate';
 
 const FILES = {
@@ -326,13 +326,41 @@ describe('H5 review: coverage and rubric hashes', () => {
     expect(covered('CLAUDE.md', [0, 1, 2])).toBe(true);
     expect(covered('AGENTS.md', [3])).toBe(false);
     expect(covered('AGENTS.md', [2])).toBe(true);
-    // Packets written before H5 (no placements) keep the part-path rule.
+    // Packets written before H5 (no placements) grant no coverage by reading parts.
     const old = {
       ...index,
       inventory: index.inventory.map(({ layoutParts: _l, ...e }) => e),
     };
     const oldCovered = buildManifest({ ...base, index: old, previous: null, partsRead: [3] });
-    expect(oldCovered.files.find((f) => f.path === 'AGENTS.md')?.covered).toBe(true);
+    expect(oldCovered.files.find((f) => f.path === 'AGENTS.md')?.covered).toBe(false);
+  });
+
+  it('a legacy packet (no placements) grants coverage only through a version-2 previous manifest', () => {
+    // AGENTS.md: a directives excerpt in pair-excerpt part 1; CLAUDE.md: fully packed in part 2.
+    const legacy = {
+      ...packet.index,
+      inventory: packet.index.inventory.map(({ layoutParts: _l, ...e }) =>
+        e.path === 'AGENTS.md'
+          ? { ...e, inclusion: 'directives' as const }
+          : e.path === 'CLAUDE.md'
+            ? { ...e, inclusion: 'full' as const }
+            : e,
+      ),
+      parts: [part(0, []), part(1, ['AGENTS.md']), part(2, ['CLAUDE.md'])],
+    };
+    const fresh = buildManifest({ ...base, index: legacy, previous: null, partsRead: [1, 2] });
+    expect(fresh.files.find((f) => f.path === 'AGENTS.md')?.covered).toBe(false);
+    expect(fresh.files.find((f) => f.path === 'CLAUDE.md')?.covered).toBe(false);
+
+    // A version-2 manifest under the same rubrics that covered CLAUDE.md at the same hash.
+    const previous = {
+      ...fresh,
+      coverageVersion: COVERAGE_VERSION,
+      files: fresh.files.map((f) => ({ ...f, covered: f.path === 'CLAUDE.md' })),
+    };
+    const next = buildManifest({ ...base, index: legacy, previous, partsRead: [1, 2] });
+    expect(next.files.find((f) => f.path === 'CLAUDE.md')?.covered).toBe(true);
+    expect(next.files.find((f) => f.path === 'AGENTS.md')?.covered).toBe(false);
   });
 
   it('real packets record layout placements for every packed file', () => {

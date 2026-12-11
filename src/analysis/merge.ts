@@ -207,29 +207,18 @@ export function buildManifest(input: ManifestInput): Manifest {
     (a, b) => a - b,
   );
   const read = new Set(partsCovered);
-  /** Parts each path was packed in. */
-  const partsOf = new Map<string, number[]>();
-  for (const part of index.parts) {
-    for (const p of part.paths) partsOf.set(p, [...(partsOf.get(p) ?? []), part.n]);
-  }
   /**
-   * H5: a file split into `sections` is covered only when every part holding a section was read;
-   * a file packed whole (or as directives) in several parts needs any one of them.
+   * H5: a file is covered by this run only when every layout block (full text, directives
+   * excerpt or section; never a pair excerpt) sits in a read part. Packets written before H5
+   * have no placements, so they grant no version-2 coverage: their files count as covered only
+   * through `coveredBefore` (same rubrics, `COVERAGE_VERSION`, same content hash) and otherwise
+   * need a new analysis.
    */
   const readNow = (e: (typeof index.inventory)[number]): boolean => {
-    if (e.inclusion === 'omitted') return false;
-    // H5: every layout block (full text, excerpt or section; never a pair excerpt) must sit in
-    // a read part. Packets written before H5 have no placements: fall back to part paths.
-    if (e.layoutParts) {
-      return (
-        e.layoutParts.length > 0 && e.layoutParts.every((parts) => parts.some((n) => read.has(n)))
-      );
-    }
-    const parts = partsOf.get(e.path) ?? [];
-    if (parts.length === 0) return false;
-    return e.inclusion === 'sections'
-      ? parts.every((n) => read.has(n))
-      : parts.some((n) => read.has(n));
+    if (e.inclusion === 'omitted' || !e.layoutParts) return false;
+    return (
+      e.layoutParts.length > 0 && e.layoutParts.every((parts) => parts.some((n) => read.has(n)))
+    );
   };
   // Coverage carries over only under the same rubrics (id, version and hash): a file analysed
   // under another rubric has not been analysed under this one.
