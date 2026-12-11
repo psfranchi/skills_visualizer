@@ -141,6 +141,11 @@ Open **that** URL (token is only printed in the terminal). It sets an HttpOnly c
 replaces it later). Ask a host in this repo: "analyse my agent config with the skills-visualizer
 skill". `src/dogfood-e2e.test.ts` replays the same loop with canned Claude and Codex hosts.
 
+`pnpm dogfood --target repo|conflicts-basic --hosts claude[,codex|,fake-codex]` runs the loop with
+real headless hosts (Claude with a narrow tool allowlist, Codex through `scripts/codex-vetted`),
+then checks `/api/findings` in the viewer and stops it. Results (sanitized) are in
+[`docs/dogfood-findings.md`](docs/dogfood-findings.md).
+
 ---
 
 ## Checks
