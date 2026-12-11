@@ -1,0 +1,16 @@
+# Review log (experiment)
+
+One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities are C/H/M/L as found → accepted. Relation: `cross` = different family, `same-family` = same vendor family, `weaker` = smaller model reviewing a larger one, `self` = same model.
+
+| PR | Scope | Builder | Rounds (reviewer · relation · findings C/H/M/L) | Fixes by | Merged | Escaped defects |
+| --- | --- | --- | --- | --- | --- | --- |
+| #1 | agentic_base 0.8.1 upgrade, pre-push guard, scanner fixes, ai-quota advisor, host-AI plan | claude/opus (orchestrator + general-purpose stand-in builders) | R1 reviewer+security · claude/opus · **self** · 0/1/3/6 (push-guard regression High) → fixed. Scanner R1 · opus · self · **0/1** (builder's shadowing "fix" was wrong: Cursor also loads `.claude/`) → reverted. Verifier opus: 8/8 pass | claude/opus | 2026-12-11 by owner | — |
+| #2 | AGENTS.md: autonomous PR flow | claude/opus (orchestrator) | R1 inline · opus · self · 0/0/0/0 | — | 2026-12-11 by agent | — |
+| #3 | H0 analysis contracts and boundaries | claude/opus | R1 reviewer · claude/sonnet · **weaker** · 0/0/2/5; security · sonnet · weaker · 0/0/0/4. R2 (fix check) · sonnet · weaker · 7/7 FIXED, 0 new C/H/M | claude/opus (51baa3e) | 2026-12-11 by agent | — |
+
+## Notes and lessons
+
+- **2026-12-11: self-review still caught real defects.** On #1, same-model reviewers caught a hook regression and a wrong scanner fix (the builder invented client semantics; the reviewer checked vendor docs). Grounding reviewers in sources beats trusting the builder's summary.
+- **2026-12-11: weaker-reviewer case (#3).** Sonnet reviewing an Opus build found only Medium/Low. Each was valid and cheap to fix, but this is the case the owner flagged. Protocol v1 now makes R1 the strongest different-family model, with Sonnet limited to fix checks.
+- **2026-12-11: ai-quota reading.** `headroom_pct` = what's left. Codex showed `low` with 92% left because the pace forecast was `will_run_out`. Codex reviews are skipped while `low`, by design.
+- **2026-12-11: tooling.** Codex project hooks in a git worktree are loaded from the **main checkout** (tested: hooks present only in the worktree → PreToolUse never fired). `scripts/codex-vetted` adds `--trust` + `--dangerously-bypass-hook-trust` only when the hook files equal reviewed `origin/main`. Background `tail -2` fails (that `tail` needs `-n 2`): harmless, but it marked two review runs as "failed".

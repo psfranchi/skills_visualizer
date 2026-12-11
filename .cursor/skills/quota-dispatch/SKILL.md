@@ -10,7 +10,9 @@ description: Quota-aware routing for delegated work. Use BEFORE spawning a subag
 > `scripts/agent-run <role> --kind auto` and `scripts/herdr-crew spawn <role> --kind auto` apply
 > this rule automatically (read-only roles switch; write roles only suggest). Build work for
 > **builder** still needs the owner's yes before it goes to the other engine, even in autonomous
-> mode. Missing `ai-quota` → delegate the normal way.
+> mode. Missing `ai-quota` → delegate the normal way. In this repo launch Codex via
+> `scripts/codex-vetted` instead of `codex` (same arguments): it auto-trusts worktrees and runs
+> only reviewed hooks.
 
 # Quota-aware dispatch
 
