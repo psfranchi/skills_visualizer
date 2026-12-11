@@ -6,6 +6,7 @@ import {
   buildScene,
   CANVAS_THRESHOLD,
   chooseRenderer,
+  createFrameScheduler,
   hitTest,
   moveSceneNode,
   parseRendererOverride,
@@ -177,5 +178,51 @@ describe('hitTest (quadtree)', () => {
       }
       expect(hitTest(index, x, y)).toBe(expected);
     }
+  });
+});
+
+describe('createFrameScheduler', () => {
+  function fakeFrames() {
+    const queue = new Map<number, () => void>();
+    let next = 1;
+    return {
+      raf: (cb: () => void) => {
+        queue.set(next, cb);
+        return next++;
+      },
+      caf: (id: number) => queue.delete(id),
+      flush: () => {
+        const cbs = [...queue.values()];
+        queue.clear();
+        for (const cb of cbs) cb();
+      },
+      size: () => queue.size,
+    };
+  }
+
+  it('coalesces requests into one frame', () => {
+    const f = fakeFrames();
+    let draws = 0;
+    const s = createFrameScheduler(() => draws++, f.raf, f.caf);
+    s.request();
+    s.request();
+    expect(f.size()).toBe(1);
+    f.flush();
+    expect(draws).toBe(1);
+    expect(s.pending).toBe(false);
+  });
+
+  it('draws again after a StrictMode-style cleanup cancelled the pending frame', () => {
+    const f = fakeFrames();
+    let draws = 0;
+    const s = createFrameScheduler(() => draws++, f.raf, f.caf);
+    s.request();
+    s.cancel(); // effect cleanup during the development replay
+    expect(s.pending).toBe(false);
+    f.flush();
+    expect(draws).toBe(0);
+    s.request(); // the replayed setup / the next zoom asks for a draw
+    f.flush();
+    expect(draws).toBe(1);
   });
 });

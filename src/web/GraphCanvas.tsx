@@ -2,7 +2,13 @@ import { drag, select, type ZoomBehavior, type ZoomTransform, zoom, zoomIdentity
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { ClusteredLayout } from '../layout';
 import { drawScene, readTokens, type Tokens } from './canvas-draw';
-import { buildScene, hitTest, moveSceneNode, type Scene } from './canvas-scene';
+import {
+  buildScene,
+  createFrameScheduler,
+  hitTest,
+  moveSceneNode,
+  type Scene,
+} from './canvas-scene';
 import { fitTransform, needsPan } from './graph-nav';
 import {
   applyLabelScale,
@@ -141,7 +147,6 @@ export function GraphCanvas({
   const paths = useRef(new Map<string, Path2D>());
   const labelCache = useRef(new Map<string, string>());
   const hoverId = useRef<string | null>(null);
-  const frame = useRef<number | null>(null);
   const firstDraw = useRef(false);
 
   /** Draws the canvas now (canvas mode) or clears it (SVG mode). */
@@ -199,19 +204,12 @@ export function GraphCanvas({
     }
   }, [store]);
   /** Coalesces draws into the next animation frame. */
-  const requestDraw = useCallback(() => {
-    if (frame.current !== null) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = null;
-      drawNow();
-    });
-  }, [drawNow]);
-  useEffect(
-    () => () => {
-      if (frame.current !== null) cancelAnimationFrame(frame.current);
-    },
-    [],
-  );
+  const drawRef = useRef(drawNow);
+  drawRef.current = drawNow;
+  const [scheduler] = useState(() => createFrameScheduler(() => drawRef.current()));
+  const requestDraw = useCallback(() => scheduler.request(), [scheduler]);
+  // Cleanup cancels a pending frame and clears its id (StrictMode replays this effect).
+  useEffect(() => () => scheduler.cancel(), [scheduler]);
   // Theme switch: re-read the tokens (and the hatch ink) before the next draw.
   useEffect(() => {
     const observer = new MutationObserver(() => {

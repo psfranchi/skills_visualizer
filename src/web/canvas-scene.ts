@@ -245,3 +245,39 @@ export function moveSceneNode(scene: Scene, id: string, x: number, y: number): v
     e.overlay = false;
   }
 }
+
+/** Draw coalescing: at most one pending animation frame; `cancel` leaves it ready again. */
+export interface FrameScheduler {
+  request(): void;
+  cancel(): void;
+  readonly pending: boolean;
+}
+
+/**
+ * Runs `draw` once in the next frame however often `request` is called before it. `cancel`
+ * (effect cleanup) drops the pending frame and clears its id, so a later `request` schedules
+ * again: React StrictMode replays effects (cleanup, then setup) on one component instance.
+ */
+export function createFrameScheduler(
+  draw: () => void,
+  raf: (cb: () => void) => number = (cb) => requestAnimationFrame(cb),
+  caf: (id: number) => void = (id) => cancelAnimationFrame(id),
+): FrameScheduler {
+  let id: number | null = null;
+  return {
+    request() {
+      if (id !== null) return;
+      id = raf(() => {
+        id = null;
+        draw();
+      });
+    },
+    cancel() {
+      if (id !== null) caf(id);
+      id = null;
+    },
+    get pending() {
+      return id !== null;
+    },
+  };
+}
