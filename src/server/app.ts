@@ -20,7 +20,7 @@ import {
   type TriageRequest,
   TriageRequestSchema,
 } from '../analysis/schema';
-import { analysisStatus, type ShippedRubric } from '../analysis/staleness';
+import { analysisStatus, type ShippedRubric, unpackedNewFiles } from '../analysis/staleness';
 import { isStorableNote, redactSelfReported, redactTriage } from '../analysis/triage';
 import {
   type AgentGraph,
@@ -97,7 +97,12 @@ export interface Services {
    * Manifest and findings from one results generation (H5); preferred over `manifest()` +
    * `findings()` when present, so the two never come from different submits.
    */
-  results?(): Promise<{ manifest: Manifest | null; findings: AcceptedFinding[] }>;
+  results?(): Promise<
+    | { state: 'absent' }
+    | { state: 'ok'; manifest: Manifest; findings: AcceptedFinding[] }
+    /** A results file exists but cannot be used: nothing is served, status says so. */
+    | { state: 'unreadable' }
+  >;
   /** User triage entries (H4); throws when the stored file is unreadable. */
   triage?(): Promise<TriageEntry[]>;
   /** Applies one triage action; `liveIds` = finding ids served now (kept first at the cap). */
@@ -249,16 +254,24 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
  * analysis' manifest (a rubric whose bytes changed at the same version is `stale-rubric`, H5).
  */
 async function loadServed(services: Services, graph: AgentGraph) {
-  const stored = services.results
-    ? await services.results()
-    : {
-        manifest: (await services.manifest?.()) ?? null,
-        findings: (await services.findings?.()) ?? [],
-      };
-  const { manifest } = stored;
+  let stored: { manifest: Manifest | null; findings: AcceptedFinding[]; unreadable: boolean };
+  if (services.results) {
+    const read = await services.results();
+    stored =
+      read.state === 'ok'
+        ? { manifest: read.manifest, findings: read.findings, unreadable: false }
+        : { manifest: null, findings: [], unreadable: read.state === 'unreadable' };
+  } else {
+    stored = {
+      manifest: (await services.manifest?.()) ?? null,
+      findings: (await services.findings?.()) ?? [],
+      unreadable: false,
+    };
+  }
+  const { manifest, unreadable } = stored;
   const rubrics = await services.rubricVersions?.();
   const findings = servedFindings(stored.findings, graph, rubrics, manifest?.rubrics);
-  return { findings, manifest, rubrics };
+  return { findings, manifest, rubrics, unreadable };
 }
 
 /** Triage entries, or none when the service has no triage or its file is unreadable. */
@@ -307,13 +320,17 @@ function createApiApp(services: Services, authToken: string | undefined) {
     })
     .get('/status', async (c) => {
       const graph = await services.graph();
-      const { findings, manifest, rubrics } = await loadServed(services, graph);
+      const { findings, manifest, rubrics, unreadable } = await loadServed(services, graph);
       const body: StatusResponse = analysisStatus({
         manifest,
         graph,
         findings,
         triage: await readTriageOrEmpty(services),
         ...(rubrics ? { rubrics } : {}),
+        unreadable,
+        unpacked: await unpackedNewFiles(graph, manifest, (p) =>
+          services.source().read(p as RepoPath),
+        ),
       });
       return c.json(body);
     })

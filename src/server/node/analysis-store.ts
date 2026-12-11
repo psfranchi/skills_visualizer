@@ -32,7 +32,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { z } from 'zod';
 import { analysisGraph } from '../../analysis/analysis-graph';
-import { buildManifest, mergeFindings, serializeAccepted } from '../../analysis/merge';
+import {
+  buildManifest,
+  MAX_RESULTS_BYTES,
+  mergeFindings,
+  serializeAccepted,
+} from '../../analysis/merge';
 import { type Baseline, coveredBaseline, type Packet } from '../../analysis/packet';
 import { type LoadedRubric, loadRubric } from '../../analysis/rubric';
 import {
@@ -155,7 +160,12 @@ class StateDir {
     }
   }
 
-  /** The live generation directory (link target, or a legacy plain directory), or null. */
+  /**
+   * The live generation directory (link target, or a legacy plain `packet` directory), or null.
+   * `results` has always been published as a generation link (H3), so a plain `results`
+   * directory is not read (H5): a publish could swap it for the link between the check and the
+   * open. Readers report it as unreadable ("move it aside and re-run the analysis").
+   */
   async liveDir(link: GenerationLink = PACKET_DIR): Promise<string | null> {
     const live = path.join(this.dir, link);
     try {
@@ -167,6 +177,7 @@ class StateDir {
         await this.verifyDir(dir);
         return dir;
       }
+      if (link === RESULTS_DIR) return null;
       await this.verifyDir(live);
       return live;
     } catch {
@@ -653,6 +664,8 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
       previous.state === 'ok' ? previous.findings : [],
       result.accepted,
       index,
+      MAX_RESULTS_BYTES,
+      previousManifest.state === 'ok' ? previousManifest.value.rubrics : [],
     );
     const manifest = buildManifest({
       index,

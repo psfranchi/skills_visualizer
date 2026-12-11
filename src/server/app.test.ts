@@ -789,13 +789,23 @@ describe('triage and status (H4)', () => {
       separate++;
       return [];
     };
-    services.results = async () => ({ manifest: manifest ?? null, findings });
+    if (!manifest) throw new Error('withTriage sets a manifest');
+    services.results = async () => ({ state: 'ok', manifest, findings });
     const status = StatusResponseSchema.parse(await (await get(app, '/api/status')).json());
     expect(status.state).toBe('stale');
     expect(status.findings.total).toBe(1);
     const served = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
     expect(served.findings).toHaveLength(1);
     expect(separate).toBe(0);
+  });
+
+  it('unreadable results give status `unreadable` and serve no findings (never half a pair)', async () => {
+    const { app, services } = await withTriage();
+    services.results = async () => ({ state: 'unreadable' });
+    const status = StatusResponseSchema.parse(await (await get(app, '/api/status')).json());
+    expect(status).toMatchObject({ state: 'unreadable', upToDate: false, findings: { total: 0 } });
+    const served = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(served.findings).toEqual([]);
   });
 
   it('GET /api/status is `never` without an analysis', async () => {

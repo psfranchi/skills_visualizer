@@ -20,6 +20,7 @@ import { MemoryFileSource } from '../../core';
 import {
   acquireStateLock,
   acquireSubmitLock,
+  ensureStateDir,
   loadShippedRubrics,
   MAX_STATE_FILE_BYTES,
   MAX_TRIAGE_FILE_BYTES,
@@ -378,6 +379,15 @@ describe('submitFindings', () => {
     const manifest = path.join(state(), live, 'manifest.json');
     await rm(manifest);
     await writeFile(manifest, '{not json', { mode: 0o600 });
+    expect(await readResults(root)).toEqual({ state: 'unreadable' });
+  });
+
+  it('a plain (non-generation) results directory is unreadable, never read', async () => {
+    await ensureStateDir(root);
+    expect(await readResults(root)).toEqual({ state: 'absent' });
+    await mkdir(path.join(state(), 'results'), { mode: 0o700 });
+    await writeFile(path.join(state(), 'results', 'manifest.json'), '{}', { mode: 0o600 });
+    await writeFile(path.join(state(), 'results', 'accepted.json'), '{}', { mode: 0o600 });
     expect(await readResults(root)).toEqual({ state: 'unreadable' });
   });
 
