@@ -12,6 +12,7 @@
     "src/scanner/**/*.ts",
     "src/layout/**/*.ts",
     "src/source-editing/**/*.ts",
+    "src/analysis/**/*.ts",
     "src/web/**/*.ts",
     "src/web/**/*.tsx",
     "src/server/app.ts",
@@ -23,7 +24,8 @@
     "src/core/**/*.test.ts",
     "src/scanner/**/*.test.ts",
     "src/layout/**/*.test.ts",
-    "src/source-editing/**/*.test.ts"
+    "src/source-editing/**/*.test.ts",
+    "src/analysis/**/*.test.ts"
   ],
   "references": []
 }

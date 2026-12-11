@@ -97,7 +97,7 @@
       }
     },
     {
-      "includes": ["src/scanner/**"],
+      "includes": ["src/scanner/**", "src/analysis/**"],
       "linter": {
         "rules": {
           "suspicious": {
