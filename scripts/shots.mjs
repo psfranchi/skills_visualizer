@@ -10,6 +10,10 @@
  * the far zoom level, every directory collapsed, and a close zoom (cards) with the legend collapsed;
  * UI3: the context stack for Claude / Codex / Cursor at the root and in a nested directory, the
  * client matrix, and a close zoom on multi-client rings.
+ * H4: for `fixture:conflicts-basic`, findings are seeded through the real analyze prepare / submit
+ * path (one cited file edited afterwards, so it is stale) and it adds the AI annotation layer,
+ * the finding inspector with a highlighted span, a stale finding, the client lens, and the
+ * context stack with AI arcs. `--only h4` takes just those.
  *
  * Chromium: absolute `CHROMIUM_PATH`, else `/snap/bin/chromium` (verified executable). When
  * none is found the script prints a note and exits 0, so it never fails a machine without a
@@ -34,10 +38,11 @@ const NESTED_DIRS = { 'conflicts-basic': 'packages/api', repo: 'src/web' };
 const CLIENTS = ['claude', 'codex', 'cursor'];
 
 function parseArgs(argv) {
-  const options = { build: true, out: path.join(REPO, 'shots'), targets: [] };
+  const options = { build: true, out: path.join(REPO, 'shots'), targets: [], only: null };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--no-build') options.build = false;
+    else if (arg === '--only') options.only = argv[++i] ?? null;
     else if (arg === '--out') options.out = path.resolve(argv[++i] ?? 'shots');
     else options.targets.push(arg);
   }
@@ -120,8 +125,48 @@ function slug(target) {
 async function resolveTarget(target) {
   if (!target.startsWith('fixture:')) return { root: path.resolve(REPO, target), cleanup: null };
   const { materializeFixture } = await import('../src/test-support/fixtures.ts');
-  const root = await materializeFixture(target.slice('fixture:'.length));
-  return { root, cleanup: () => rm(root, { recursive: true, force: true }) };
+  const name = target.slice('fixture:'.length);
+  const root = await materializeFixture(name);
+  let seeded = false;
+  if (name === 'conflicts-basic') {
+    const { seedFindings } = await import('../src/test-support/seed-findings.ts');
+    await seedFindings(root, { stale: true });
+    seeded = true;
+  }
+  return { root, seeded, cleanup: () => rm(root, { recursive: true, force: true }) };
+}
+
+/** H4 shots: annotations on, finding inspector (highlighted span), stale, lens, context arcs. */
+async function shootFindings(page, server, shot) {
+  await openHash(page, server, 'annotations=on', '.graph-canvas g.annotation');
+  await page.waitForTimeout(SETTLE_MS);
+  await shot('-h4-annotations');
+  // Selecting in the panel fits the cited nodes; the inspector shows the highlighted span.
+  await page.locator('.findings-panel [role=option]', { hasText: 'always use npm' }).click();
+  await page.waitForSelector('.finding-inspector .source mark');
+  await page.waitForTimeout(SETTLE_MS);
+  await page
+    .locator('.finding-inspector h3', { hasText: 'Citations' })
+    .evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await page.mouse.move(0, 0);
+  await shot('-h4-finding');
+  await page.locator('.findings-panel [role=option]', { hasText: 'packages/api' }).click();
+  await page.waitForSelector('.finding-inspector .finding-stale');
+  await page.waitForTimeout(SETTLE_MS);
+  await page
+    .locator('.finding-inspector .source')
+    .evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  await shot('-h4-stale');
+  await openHash(page, server, 'annotations=on&lens=codex', '.graph-canvas g.node.lens-out');
+  await page.waitForTimeout(SETTLE_MS);
+  await shot('-h4-lens');
+  await openHash(
+    page,
+    server,
+    'annotations=on&view=context&cl=cursor',
+    '.context-view .stack .finding-arc',
+  );
+  await shot('-h4-context');
 }
 
 /**
@@ -176,7 +221,7 @@ async function openHash(page, server, hash, ready) {
 async function shootTarget(browser, target, stateDir, options, written) {
   const steps = [];
   try {
-    const { root, cleanup } = await resolveTarget(target);
+    const { root, seeded, cleanup } = await resolveTarget(target);
     if (cleanup) steps.push(cleanup);
     const server = await startServer({ root, port: 0, stateDir });
     secrets.add(server.token);
@@ -191,6 +236,8 @@ async function shootTarget(browser, target, stateDir, options, written) {
         await page.screenshot({ path: file });
         written.push(file);
       };
+      if (seeded) await shootFindings(page, server, shot);
+      if (options.only === 'h4') continue;
       await freshPage(page, server);
       await shot('');
 
