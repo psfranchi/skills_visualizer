@@ -59,6 +59,14 @@ export interface VisibleGraph {
   edgeIds: ReadonlySet<string>;
 }
 
+/**
+ * Layout cache key: the visible node and edge ids (order-independent). Filters that change
+ * no ids (search, focus, severities) keep the key, so the layout is reused.
+ */
+export function structureKey(visible: VisibleGraph): string {
+  return `${[...visible.nodeIds].sort().join('\n')}\u0000${[...visible.edgeIds].sort().join('\n')}`;
+}
+
 /** Only these kinds may be hidden with inferred edges; config nodes always show. */
 const INFERRED_HIDEABLE_KINDS: ReadonlySet<NodeKind> = new Set(['file', 'script']);
 
@@ -147,53 +155,6 @@ export function focusNeighborhood(
     if (e.target === selectedId) ids.add(e.source);
   }
   return ids;
-}
-
-/**
- * Cheap BFS toward the nearest `instruction` node over visible edges.
- * Returns the path from selected → … → instruction, or null when none.
- */
-export function pathToNearestInstruction(
-  graph: AgentGraph,
-  selectedId: string | null,
-  visibleEdgeIds: ReadonlySet<string>,
-): string[] | null {
-  if (selectedId === null) return null;
-  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  if (byId.get(selectedId)?.kind === 'instruction') return [selectedId];
-
-  const adjacency = new Map<string, string[]>();
-  for (const e of graph.edges) {
-    if (!visibleEdgeIds.has(e.id)) continue;
-    const a = adjacency.get(e.source) ?? [];
-    a.push(e.target);
-    adjacency.set(e.source, a);
-    const b = adjacency.get(e.target) ?? [];
-    b.push(e.source);
-    adjacency.set(e.target, b);
-  }
-
-  const parent = new Map<string, string | null>([[selectedId, null]]);
-  const queue = [selectedId];
-  for (let i = 0; i < queue.length; i++) {
-    const current = queue[i];
-    if (current === undefined) break;
-    for (const next of adjacency.get(current) ?? []) {
-      if (parent.has(next)) continue;
-      parent.set(next, current);
-      if (byId.get(next)?.kind === 'instruction') {
-        const path: string[] = [next];
-        let step: string | null | undefined = current;
-        while (step) {
-          path.push(step);
-          step = parent.get(step) ?? null;
-        }
-        return path.reverse();
-      }
-      queue.push(next);
-    }
-  }
-  return null;
 }
 
 /** Nodes for the list: visible, matching the search, sorted by kind order then name. */

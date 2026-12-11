@@ -9,12 +9,12 @@ import {
   inferredOnlyNodeIds,
   listedNodes,
   nodeSeverities,
-  pathToNearestInstruction,
   safeHref,
   searchMatches,
   sourceDisplay,
   splitHighlight,
   stepSelection,
+  structureKey,
   visibleGraph,
 } from './model';
 
@@ -218,29 +218,6 @@ describe('focusNeighborhood', () => {
   });
 });
 
-describe('pathToNearestInstruction', () => {
-  it('finds a short path over visible edges', () => {
-    const withInstruction: AgentGraph = {
-      ...graph,
-      nodes: [...graph.nodes, node('instruction:root', 'instruction', 'AGENTS.md', 'AGENTS.md')],
-      edges: [
-        ...graph.edges,
-        {
-          id: 'e4',
-          source: 'instruction:root',
-          target: 'directory:docs',
-          relation: 'applies-to',
-          evidence: 'derived',
-          explanation: 'scope',
-          supportedOperations: [],
-        },
-      ],
-    };
-    const path = pathToNearestInstruction(withInstruction, 'file:docs/x.md', new Set(['e3', 'e4']));
-    expect(path).toEqual(['file:docs/x.md', 'directory:docs', 'instruction:root']);
-  });
-});
-
 describe('safeHref', () => {
   it.each([
     ['https://example.com/a?b', 'https://example.com/a?b'],
@@ -303,5 +280,35 @@ describe('sourceDisplay', () => {
     expect(sourceDisplay({ text: '{}', hash: 'b'.repeat(64), redacted: true }, focus)).toEqual({
       kind: 'stale',
     });
+  });
+});
+
+describe('structureKey', () => {
+  const small: AgentGraph = {
+    schemaVersion: 1,
+    nodes: [node('a', 'skill', 'a'), node('b', 'file', 'b')],
+    edges: [edge('ab', 'a', 'b', 'explicit'), edge('ba', 'b', 'a', 'inferred')],
+    diagnostics: [],
+  } as unknown as AgentGraph;
+
+  it('ignores id order', () => {
+    expect(structureKey({ nodeIds: new Set(['a', 'b']), edgeIds: new Set(['x', 'y']) })).toBe(
+      structureKey({ nodeIds: new Set(['b', 'a']), edgeIds: new Set(['y', 'x']) }),
+    );
+  });
+
+  it('is unchanged by search, focus and severity filters (no relayout)', () => {
+    const base = defaultFilters();
+    const key = structureKey(visibleGraph(small, base));
+    expect(structureKey(visibleGraph(small, { ...base, search: 'zzz' }))).toBe(key);
+    expect(structureKey(visibleGraph(small, { ...base, focusSelection: false }))).toBe(key);
+    expect(structureKey(visibleGraph(small, { ...base, severities: new Set() }))).toBe(key);
+  });
+
+  it('changes when the visible structure changes', () => {
+    const base = defaultFilters();
+    const key = structureKey(visibleGraph(small, base));
+    expect(structureKey(visibleGraph(small, { ...base, showInferred: true }))).not.toBe(key);
+    expect(structureKey(visibleGraph(small, { ...base, kinds: new Set(['skill']) }))).not.toBe(key);
   });
 });

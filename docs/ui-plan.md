@@ -56,7 +56,7 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 | **UI2** Structure | Directory clusters (collapsible), semantic zoom, minimap, hover cards, URL state, command palette | UI1 |
 | **UI3** Context stack + client matrix | The two client-aware views, from `/api/context`; multi-client engine rings in the graph | H2.5 |
 | **UI4** Findings | Conflict arcs, severity halos, finding inspector, client lens, stale overlay (merges with H4) | H3, H5 |
-| **UI5** Scale + export | Canvas renderer, incremental layout, export | UI2 |
+| **UI5** Scale + export | Canvas renderer, incremental layout, export; CI runs `pnpm shots` and uploads artifacts | UI2 |
 
 **Accept (per phase):**
 - `pnpm check` green, with pure view-model helpers unit-tested.
@@ -64,4 +64,14 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 - No new runtime dependencies without a note (D3 sub-modules are fine).
 - The reviewer gets the screenshots in the brief.
 
-**Visual verification:** add a small Playwright screenshot script (`pnpm shots`) that captures each view for a fixture. CI uploads the images as artifacts, so reviewers and the owner see the UI without running it.
+**Visual verification:** add a small Playwright screenshot script (`pnpm shots`) that captures each view for a fixture (done in UI1; screenshots are committed to the PR under `docs/screenshots/<phase>/`). **Deferred to UI5 (Scale + export):** CI runs `pnpm shots` and uploads the images as artifacts, so reviewers and the owner see the UI without running it. UI1–UI4 do not change CI for this.
+
+## UI1 notes (2026-12-11)
+
+- **Palettes** (validated with the `dataviz` skill validator; values in `src/web/theme.ts`, mirrored as CSS tokens and kept in sync by `theme.test.ts`): engines use categorical slots 1-3 (Cursor blue, Claude orange, Codex aqua; all-pairs CVD ΔE ≥ 12.6 in both modes, light orange/aqua under 3:1 so engine identity always ships with its name); `shared` is neutral gray. Severity is a one-hue ordinal red ramp (info → error), each badge also carries a glyph (`i` / `!` / `×`). Selection and load-path flow use a violet accent that is not an engine colour.
+- **Shapes** live inside the existing layout boxes (layout unchanged); compact kinds (subagent, file, script) draw a mark with the label beside it. The engine ring wraps compact marks and is a small badge inside the larger shapes; UI3 can split it into arc segments.
+- **Rule borders:** solid always, dashed glob, double (inner outline) agent-decides, dotted manual. Inspector badges reuse the same border styles for activation and evidence.
+- **Legend** is docked under the canvas (collapsible, remembered) so it never covers nodes.
+- **Screenshots:** `pnpm shots` (playwright-core + system Chromium, `CHROMIUM_PATH`), output in `shots/` (gitignored). The browser only reaches the local server (other origins aborted, service workers blocked) and gets the token as a cookie. CI artifact upload is deferred to UI5.
+- **Highlighted path** (review round 1): "path to nearest instruction" follows only directed load edges (explicit / derived markdown links, @mentions, contains, glob and scope edges; never inferred or AI annotations), walked from the selection toward the instruction, and drawn as an animated overlay that keeps the edge's own dash and width. The inspector's "Path to nearest instruction" line uses the same helper, so both always agree.
+- **Known limitation:** on this repo dagre stacks the many unconnected skills/agents into one tall column, so the fitted overview is small; directory clusters (UI2) fix this.

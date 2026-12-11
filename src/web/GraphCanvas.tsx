@@ -1,22 +1,46 @@
 import { select, type ZoomBehavior, zoom, zoomIdentity } from 'd3';
 import { useEffect, useRef } from 'react';
-import { EVIDENCE } from '../core';
+import { fitTransform, needsPan } from './graph-nav';
 import { layoutBounds, type RenderCallbacks, type RenderInput, renderGraph } from './graph-render';
+import { EDGE_LABEL_ZOOM, motionDuration } from './theme';
 
 interface GraphCanvasProps extends RenderInput, RenderCallbacks {
   /** Changing this value fits the graph into view. */
   fitToken: number;
 }
 
-const FIT_PADDING = 40;
+function motion(): number {
+  return motionDuration(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
 
 /** React owns the `<svg>` and marker defs; D3 owns the inner `<g>` (joins, zoom, drag). */
 export function GraphCanvas({ fitToken, onSelect, onPin, ...input }: GraphCanvasProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const rootRef = useRef<SVGGElement>(null);
   const zoomRef = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null);
-  const callbacks = useRef<RenderCallbacks>({ onSelect, onPin });
-  callbacks.current = { onSelect, onPin };
+  /** Keyboard focus on a node that is off screen (or clipped) pans it into view. */
+  const onFocusNode = (_id: string, center: { x: number; y: number }, element: SVGGElement) => {
+    const svg = svgRef.current;
+    const behavior = zoomRef.current;
+    if (!svg || !behavior) return;
+    const frame = svg.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    const local = {
+      left: box.left - frame.left,
+      top: box.top - frame.top,
+      right: box.right - frame.left,
+      bottom: box.bottom - frame.top,
+    };
+    if (!needsPan(local, frame.width, frame.height)) return;
+    const duration = motion();
+    if (duration > 0) {
+      select(svg).transition().duration(duration).call(behavior.translateTo, center.x, center.y);
+    } else {
+      select(svg).call(behavior.translateTo, center.x, center.y);
+    }
+  };
+  const callbacks = useRef<RenderCallbacks>({ onSelect, onPin, onFocusNode });
+  callbacks.current = { onSelect, onPin, onFocusNode };
 
   useEffect(() => {
     const svg = svgRef.current;
@@ -25,7 +49,9 @@ export function GraphCanvas({ fitToken, onSelect, onPin, ...input }: GraphCanvas
     const behavior = zoom<SVGSVGElement, unknown>()
       .scaleExtent([0.05, 4])
       .on('zoom', (event) => {
-        select(root).attr('transform', event.transform.toString());
+        select(root)
+          .attr('transform', event.transform.toString())
+          .classed('zoom-close', event.transform.k >= EDGE_LABEL_ZOOM);
       });
     select(svg).call(behavior).on('dblclick.zoom', null);
     zoomRef.current = behavior;
@@ -46,53 +72,38 @@ export function GraphCanvas({ fitToken, onSelect, onPin, ...input }: GraphCanvas
     const bounds = layoutBounds(layout);
     if (!svg || !behavior || !bounds) return;
     const { width, height } = svg.getBoundingClientRect();
-    const scale = Math.min(
-      2,
-      (width - FIT_PADDING * 2) / Math.max(bounds.w, 1),
-      (height - FIT_PADDING * 2) / Math.max(bounds.h, 1),
-    );
-    const transform = zoomIdentity
-      .translate(width / 2, height / 2)
-      .scale(Math.max(scale, 0.05))
-      .translate(-(bounds.x + bounds.w / 2), -(bounds.y + bounds.h / 2));
-    select(svg).call(behavior.transform, transform);
+    const fit = fitTransform(bounds, width, height);
+    const transform = zoomIdentity.translate(fit.x, fit.y).scale(fit.k);
+    const duration = motion();
+    if (duration > 0)
+      select(svg).transition().duration(duration).call(behavior.transform, transform);
+    else select(svg).call(behavior.transform, transform);
   }, [fitToken]);
 
   return (
-    <svg ref={svgRef} className="graph-canvas" role="img" aria-label="Agent configuration graph">
+    // biome-ignore lint/a11y/useSemanticElements: an <svg> cannot be a <fieldset>; role=group (not img) keeps the node buttons exposed.
+    <svg
+      ref={svgRef}
+      className="graph-canvas"
+      role="group"
+      aria-roledescription="graph"
+      aria-label="Agent configuration graph. Tab to the graph, arrow keys move between nodes, Enter selects."
+    >
       <defs>
-        <filter id="node-depth" x="-30%" y="-30%" width="160%" height="160%">
-          <feDropShadow
-            dx="0"
-            dy="1"
-            stdDeviation="1.25"
-            floodColor="#1a2332"
-            floodOpacity="0.16"
-          />
-        </filter>
-        <filter id="node-focus" x="-40%" y="-40%" width="180%" height="180%">
-          <feDropShadow dx="0" dy="0" stdDeviation="2.5" floodColor="#0f766e" floodOpacity="0.35" />
-          <feDropShadow
-            dx="0"
-            dy="1"
-            stdDeviation="1.25"
-            floodColor="#1a2332"
-            floodOpacity="0.12"
-          />
-        </filter>
-        {EVIDENCE.map((evidence) => (
+        {(['arrow', 'arrow-incident', 'arrow-flow'] as const).map((id) => (
           <marker
-            key={evidence}
-            id={`arrow-${evidence}`}
-            className={`arrow evidence-${evidence}`}
+            key={id}
+            id={id}
+            className={id}
             viewBox="0 0 10 10"
-            refX="10"
+            refX="9"
             refY="5"
-            markerWidth="7"
-            markerHeight="7"
+            markerWidth="6"
+            markerHeight="6"
+            markerUnits="userSpaceOnUse"
             orient="auto-start-reverse"
           >
-            <path d="M 0 0 L 10 5 L 0 10 z" />
+            <path d="M 0 0.5 L 10 5 L 0 9.5 z" />
           </marker>
         ))}
       </defs>

@@ -1,5 +1,6 @@
 import { NODE_KINDS, type NodeKind, SEVERITIES, type Severity } from '../core';
 import { ENGINE_FILTERS, ENGINE_LABELS, type EngineFilter, type Filters } from './model';
+import { nextThemePreference, THEME_LABELS, type ThemePreference } from './theme';
 
 interface ToolbarProps {
   title: string;
@@ -12,6 +13,8 @@ interface ToolbarProps {
   onFit(): void;
   onResetLayout(): void;
   onRescan(): void;
+  theme: ThemePreference;
+  onCycleTheme(): void;
 }
 
 function toggle<T>(set: ReadonlySet<T>, value: T): Set<T> {
@@ -41,6 +44,8 @@ export function Toolbar({
   onFit,
   onResetLayout,
   onRescan,
+  theme,
+  onCycleTheme,
 }: ToolbarProps) {
   const kinds = NODE_KINDS.filter((kind) => (kindCounts.get(kind) ?? 0) > 0);
   const engineOn = (engine: EngineFilter) =>
@@ -68,6 +73,7 @@ export function Toolbar({
         </label>
         {ENGINE_FILTERS.map((engine) => (
           <label key={engine} className={`chip engine-${engine}`}>
+            <span className={`engine-swatch engine-${engine}`} aria-hidden="true" />
             <input
               type="checkbox"
               checked={engineOn(engine)}
@@ -130,6 +136,14 @@ export function Toolbar({
         </button>
         <button type="button" onClick={onRescan} disabled={busy}>
           {busy ? 'Scanning…' : 'Rescan'}
+        </button>
+        <button
+          type="button"
+          className="theme-toggle"
+          onClick={onCycleTheme}
+          title={`${THEME_LABELS[theme]} (click for ${THEME_LABELS[nextThemePreference(theme)].toLowerCase()})`}
+        >
+          {THEME_LABELS[theme]}
         </button>
       </div>
     </header>

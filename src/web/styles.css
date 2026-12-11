@@ -1,29 +1,110 @@
+/*
+ * Design tokens. Every colour in the viewer (panels, SVG shapes, edges, markers) comes from
+ * these custom properties. `data-theme` on <html> is stamped by `use-theme.ts` (system /
+ * light / dark, persisted in localStorage). Engine and severity values are the validated
+ * palettes in `theme.ts` (dataviz skill validator); `theme.test.ts` keeps both in sync.
+ */
 :root {
-  --bg: #e8eef4;
-  --bg-mid: #dce6ef;
-  --bg-glow: #c5ddd8;
-  --panel: rgb(247 250 252 / 0.92);
-  --panel-solid: #f4f7fa;
-  --border: #c5d0dc;
-  --border-strong: #9aabbc;
-  --text: #1a2332;
-  --muted: #5a6b7d;
-  --accent: #0f766e;
-  --accent-soft: #ccfbf1;
-  --accent-hover: #0d9488;
-  --explicit: #0e7490;
-  --derived: #64748b;
-  --inferred: #d97706;
-  --annotation: #be123c;
-  --info: #0369a1;
-  --warning: #b45309;
-  --error: #b91c1c;
-  --font-sans: "Segoe UI", system-ui, -apple-system, sans-serif;
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface: #ffffff;
+  --surface-raised: #f4f4f4;
+  --text: #191919;
+  --muted: #666666;
+  --border: rgb(11 11 11 / 0.1);
+  --border-strong: #c2c2c2;
+  --grid: #e7e7e7;
+  --accent: #6a4ce2;
+  --accent-hover: #5638cf;
+  --accent-soft: rgb(106 76 226 / 0.1);
+  --accent-ring: rgb(106 76 226 / 0.28);
+  --on-accent: #ffffff;
+  --shadow: rgb(11 11 11 / 0.08);
+  --code-bg: rgb(11 11 11 / 0.05);
+  --mark: #fbe3a0;
+  --banner-bg: #fdecec;
+  --banner-border: #f4c4c4;
+  /* Status text inks (inspector, banners): >= 4.5:1 on the surface. */
+  --text-info: #1757ac;
+  --text-warning: #8a5a00;
+  --text-error: #b42828;
+  /* Graph */
+  --canvas: var(--page);
+  --canvas-dot: #dcdcdc;
+  --node-fill: #ffffff;
+  --node-fill-container: #f1f1f1;
+  --node-stroke: #8f8f8f;
+  --node-detail: #8a8a8a;
+  --node-halo: var(--canvas);
+  --edge: #7d7d7d;
+  --edge-active: var(--accent);
+  /* Engines: categorical slots 1-3 (validated all-pairs, light surface). */
+  --engine-cursor: #257de0;
+  --engine-claude: #f47230;
+  --engine-codex: #00b894;
+  --engine-shared: #a3a3a3;
+  /* Severity: one-hue ordinal ramp (validated, light end >= 2:1). */
+  --severity-info: #ee8f87;
+  --severity-warning: #dc4a43;
+  --severity-error: #a3191f;
+  --severity-ink-info: #191919;
+  --severity-ink-warning: #0b0b0b;
+  --severity-ink-error: #ffffff;
+  --motion: 300ms;
+  --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, monospace;
   font-family: var(--font-sans);
   font-size: 14px;
   color: var(--text);
-  background-color: var(--bg);
+  background-color: var(--page);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0b0b0b;
+  --surface: #191919;
+  --surface-raised: #232323;
+  --text: #efefef;
+  --muted: #9c9c9c;
+  --border: rgb(255 255 255 / 0.1);
+  --border-strong: #474747;
+  --grid: #303030;
+  --accent: #9887ef;
+  --accent-hover: #b3a6f4;
+  --accent-soft: rgb(152 135 239 / 0.16);
+  --accent-ring: rgb(152 135 239 / 0.35);
+  --on-accent: #0b0b0b;
+  --shadow: rgb(0 0 0 / 0.5);
+  --code-bg: rgb(255 255 255 / 0.07);
+  --mark: #5a4710;
+  --banner-bg: #3a1717;
+  --banner-border: #6b2a2a;
+  --text-info: #84b9f3;
+  --text-warning: #fbb315;
+  --text-error: #f28b82;
+  --canvas: var(--page);
+  --canvas-dot: #262626;
+  --node-fill: #1e1e1e;
+  --node-fill-container: #151515;
+  --node-stroke: #6e6e6e;
+  --node-detail: #8f8f8f;
+  --edge: #8a8a8a;
+  --engine-cursor: #338ced;
+  --engine-claude: #e76624;
+  --engine-codex: #00a888;
+  --engine-shared: #6a6a6a;
+  --severity-info: #b03a36;
+  --severity-warning: #e5554e;
+  --severity-error: #f7a39b;
+  --severity-ink-info: #ffffff;
+  --severity-ink-warning: #0b0b0b;
+  --severity-ink-error: #0b0b0b;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion: 0ms;
+  }
 }
 
 * {
@@ -33,25 +114,7 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(ellipse 110% 70% at 8% -10%, var(--bg-glow) 0%, transparent 55%),
-    radial-gradient(ellipse 70% 50% at 100% 110%, #b8c9d9 0%, transparent 50%),
-    linear-gradient(165deg, var(--bg) 0%, var(--bg-mid) 100%);
-  background-attachment: fixed;
-}
-
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  opacity: 0.45;
-  background-image:
-    linear-gradient(rgb(26 35 50 / 0.035) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(26 35 50 / 0.035) 1px, transparent 1px);
-  background-size: 28px 28px;
-  mask-image: radial-gradient(ellipse 80% 70% at 50% 40%, #000 20%, transparent 75%);
+  background: var(--page);
 }
 
 #root {
@@ -79,15 +142,15 @@ body::before {
 }
 
 .error {
-  color: var(--error);
+  color: var(--text-error);
 }
 
 .banner {
   grid-area: banner;
   margin: 0;
   padding: 6px 12px;
-  background: #fef2f2;
-  border-bottom: 1px solid #fecaca;
+  background: var(--banner-bg);
+  border-bottom: 1px solid var(--banner-border);
 }
 
 .muted {
@@ -108,9 +171,8 @@ body::before {
   align-items: center;
   gap: 8px 12px;
   padding: 10px 14px;
-  background: var(--panel);
+  background: var(--surface);
   border-bottom: 1px solid var(--border);
-  backdrop-filter: blur(8px);
 }
 
 .toolbar-title {
@@ -124,27 +186,28 @@ body::before {
 .toolbar-search {
   min-width: 200px;
   padding: 5px 10px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
-  background: var(--panel-solid);
+  background: var(--surface);
+  color: var(--text);
   font: inherit;
 }
 
 .toolbar-search:focus {
   outline: none;
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgb(15 118 110 / 0.2);
+  box-shadow: 0 0 0 2px var(--accent-ring);
 }
 
 .toolbar-group {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 4px 8px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 2px 6px 4px;
+  padding: 2px 8px 4px;
   margin: 0;
-  background: rgb(255 255 255 / 0.35);
+  background: var(--surface-raised);
 }
 
 .toolbar-group legend {
@@ -157,9 +220,14 @@ body::before {
 .chip {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   font-size: 12px;
   white-space: nowrap;
+}
+
+.chip input {
+  accent-color: var(--accent);
+  margin: 0 1px 0 0;
 }
 
 .toolbar-actions {
@@ -171,9 +239,9 @@ body::before {
 button {
   font: inherit;
   padding: 5px 11px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   border-radius: 6px;
-  background: var(--panel-solid);
+  background: var(--surface);
   color: var(--text);
   cursor: pointer;
   transition:
@@ -208,6 +276,10 @@ button.link.small {
   font-size: 12px;
 }
 
+.theme-toggle {
+  min-width: 112px;
+}
+
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -219,9 +291,8 @@ button.link.small {
   display: flex;
   flex-direction: column;
   min-height: 0;
-  background: var(--panel);
+  background: var(--surface);
   border-right: 1px solid var(--border);
-  backdrop-filter: blur(8px);
 }
 
 .node-list h2,
@@ -254,7 +325,7 @@ button.link.small {
 }
 
 .node-list [role="option"]:hover {
-  background: rgb(15 118 110 / 0.08);
+  background: var(--accent-soft);
 }
 
 .node-list [role="option"].selected {
@@ -270,161 +341,92 @@ button.link.small {
   font-weight: 500;
 }
 
-.kind-badge {
+.kind-badge,
+.engine-badge,
+.activation-badge,
+.edge-kind-badge,
+.evidence-badge {
   font-size: 10px;
   font-weight: 500;
-  padding: 1px 6px;
+  padding: 0 6px;
+  line-height: 16px;
   border-radius: 4px;
-  background: var(--kind-badge, #e2e8f0);
-  color: var(--kind-fg, var(--text));
+  background: var(--surface-raised);
+  color: var(--text);
+  border: 1px solid var(--border);
   white-space: nowrap;
   letter-spacing: 0.02em;
 }
 
+/* Engine identity: categorical colour + the engine's name (never colour alone). */
+.engine-cursor {
+  --engine-mark: var(--engine-cursor);
+}
+
+.engine-claude {
+  --engine-mark: var(--engine-claude);
+}
+
+.engine-codex {
+  --engine-mark: var(--engine-codex);
+}
+
+.engine-shared {
+  --engine-mark: var(--engine-shared);
+}
+
 .engine-badge {
-  font-size: 10px;
-  font-weight: 500;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--engine-badge, #e2e8f0);
-  color: var(--engine-fg, #334155);
-  white-space: nowrap;
-}
-
-.engine-badge.engine-cursor,
-.engine-swatch.engine-cursor,
-.chip.engine-cursor {
-  --engine-badge: #dbeafe;
-  --engine-fg: #1e3a8a;
-  --engine-mark: #2563eb;
-}
-
-.engine-badge.engine-claude,
-.engine-swatch.engine-claude,
-.chip.engine-claude {
-  --engine-badge: #ffedd5;
-  --engine-fg: #9a3412;
-  --engine-mark: #ea580c;
-}
-
-.engine-badge.engine-codex,
-.engine-swatch.engine-codex,
-.chip.engine-codex {
-  --engine-badge: #dcfce7;
-  --engine-fg: #166534;
-  --engine-mark: #16a34a;
-}
-
-.engine-badge.engine-shared,
-.engine-swatch.engine-shared {
-  --engine-badge: #e8eef4;
-  --engine-fg: #475569;
-  --engine-mark: #64748b;
+  box-shadow: inset 3px 0 0 var(--engine-mark, var(--engine-shared));
+  padding-left: 8px;
 }
 
 .engine-swatch {
   display: inline-block;
   width: 10px;
   height: 10px;
-  border-radius: 2px;
-  background: var(--engine-mark, #94a3b8);
+  border-radius: 50%;
+  border: 2.5px solid var(--engine-mark, var(--engine-shared));
 }
 
+/* Rule activation: badge border mirrors the rule shield border on the canvas. */
 .activation-badge {
-  font-size: 10px;
-  font-weight: 500;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--activation-badge, #e2e8f0);
-  color: var(--activation-fg, #334155);
-  white-space: nowrap;
-}
-
-.activation-badge.activation-always-apply {
-  --activation-badge: #bbf7d0;
-  --activation-fg: #14532d;
+  border: 1.5px solid var(--muted);
 }
 
 .activation-badge.activation-apply-to-specific-files {
-  --activation-badge: #bae6fd;
-  --activation-fg: #0c4a6e;
+  border-style: dashed;
 }
 
 .activation-badge.activation-apply-intelligently {
-  --activation-badge: #fde68a;
-  --activation-fg: #78350f;
+  border-style: double;
+  border-width: 3px;
 }
 
 .activation-badge.activation-apply-manually {
-  --activation-badge: #e2e8f0;
-  --activation-fg: #334155;
+  border-style: dotted;
 }
 
-.edge-kind-badge {
-  font-size: 10px;
-  font-weight: 500;
-  padding: 0 5px;
-  border-radius: 4px;
-  background: #e8eef4;
-  color: #334155;
-  white-space: nowrap;
+/* Evidence: badge border mirrors the edge dash on the canvas. */
+.evidence-badge {
+  border: 1.5px solid var(--edge);
+}
+
+.evidence-badge.evidence-derived {
+  border-style: dashed;
+}
+
+.evidence-badge.evidence-inferred {
+  border-style: dotted;
+}
+
+.evidence-badge.evidence-annotation {
+  border-style: double;
+  border-width: 3px;
 }
 
 .instruction-path {
   font-size: 12px;
   line-height: 1.4;
-}
-
-/* Per-kind colors — cool slate + teal family; no purple skill wash. */
-.kind-instruction {
-  --kind-fill: #ecfdf8;
-  --kind-badge: #99f6e4;
-  --kind-fg: #115e59;
-  --kind-chip: #5eead4;
-}
-
-.kind-rule {
-  --kind-fill: #f0f7fc;
-  --kind-badge: #bfdbfe;
-  --kind-fg: #1e3a5f;
-  --kind-chip: #93c5fd;
-}
-
-.kind-skill {
-  --kind-fill: #f0fdfa;
-  --kind-badge: #a5f3fc;
-  --kind-fg: #155e75;
-  --kind-chip: #67e8f9;
-}
-
-.kind-agent {
-  --kind-fill: #fffbeb;
-  --kind-badge: #fde68a;
-  --kind-fg: #713f12;
-  --kind-chip: #fcd34d;
-}
-
-.kind-mcp-config,
-.kind-mcp-server {
-  --kind-fill: #f0f9ff;
-  --kind-badge: #bae6fd;
-  --kind-fg: #0c4a6e;
-  --kind-chip: #7dd3fc;
-}
-
-.kind-directory {
-  --kind-fill: #f8fafc;
-  --kind-badge: #e2e8f0;
-  --kind-fg: #475569;
-  --kind-chip: #cbd5e1;
-}
-
-.kind-file,
-.kind-script {
-  --kind-fill: #f1f5f9;
-  --kind-badge: #dbe3ec;
-  --kind-fg: #334155;
-  --kind-chip: #94a3b8;
 }
 
 .severity-dot {
@@ -435,28 +437,154 @@ button.link.small {
 }
 
 .severity-dot.severity-info {
-  background: var(--info);
+  background: var(--severity-info);
 }
 
 .severity-dot.severity-warning {
-  background: var(--warning);
+  background: var(--severity-warning);
 }
 
 .severity-dot.severity-error {
-  background: var(--error);
+  background: var(--severity-error);
+}
+
+/* Legend: docked under the graph (never covers nodes). */
+.legend {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+}
+
+.legend summary {
+  cursor: pointer;
+  padding: 4px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.legend-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 22px;
+  padding: 0 12px 8px;
+}
+
+.legend-group {
+  min-width: 0;
+}
+
+.legend h2 {
+  font-size: 10px;
+  margin: 2px 0 1px;
+}
+
+.legend ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.legend li {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  white-space: nowrap;
+}
+
+.legend-shape,
+.legend-ring,
+.legend-edge,
+.legend-severity {
+  flex: none;
+}
+
+.legend-shape .shape {
+  fill: var(--node-fill);
+  stroke: var(--node-stroke);
+  stroke-width: 1.25;
+}
+
+.legend-shape .shape-inner {
+  fill: none;
+  stroke: var(--node-stroke);
+}
+
+.legend-shape .detail {
+  fill: var(--node-detail);
+}
+
+.legend-shape.kind-directory .shape {
+  fill: var(--node-fill-container);
+  stroke-dasharray: 4 2;
+}
+
+.legend-shape.kind-file .shape,
+.legend-shape.kind-script .shape {
+  fill: var(--node-stroke);
+  stroke: none;
+}
+
+.legend-shape.border-dashed .shape {
+  stroke-dasharray: 4 2.5;
+}
+
+.legend-shape.border-dotted .shape {
+  stroke-dasharray: 1.2 2.4;
+  stroke-linecap: round;
+  stroke-width: 1.6;
+}
+
+.legend-ring circle {
+  fill: none;
+  stroke: var(--engine-mark);
+  stroke-width: 2.5;
+}
+
+.legend-note {
+  margin: 2px 10px 2px;
+  font-size: 10.5px;
+  line-height: 1.35;
+}
+
+.legend-severity circle {
+  fill: var(--sev);
+  stroke: none;
+}
+
+.legend-severity text {
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 700;
+  fill: var(--sev-ink);
 }
 
 /* Canvas */
 .canvas {
   grid-area: canvas;
   position: relative;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
   min-height: 0;
+  background-color: var(--canvas);
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1.2px);
+  background-size: 22px 22px;
 }
 
 .graph-canvas {
+  flex: 1;
   width: 100%;
-  height: 100%;
+  min-height: 0;
   display: block;
   cursor: grab;
 }
@@ -465,192 +593,288 @@ button.link.small {
   cursor: grabbing;
 }
 
+@keyframes graph-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.graph-canvas .node,
+.graph-canvas .edge {
+  animation: graph-fade-in var(--motion) ease-out;
+  transition: opacity var(--motion) ease;
+}
+
 .graph-canvas .node {
   cursor: pointer;
+  outline: none;
 }
 
-.graph-canvas .node .node-body {
-  fill: var(--kind-fill, var(--panel-solid));
-  stroke: var(--border-strong);
+.graph-canvas .node .node-hit {
+  fill: transparent;
+  stroke: none;
+}
+
+.graph-canvas .node .shape {
+  fill: var(--node-fill);
+  stroke: var(--node-stroke);
   stroke-width: 1.25;
-  filter: url(#node-depth);
+  stroke-linejoin: round;
 }
 
-.graph-canvas .node.selected .node-body {
-  stroke: var(--accent);
+.graph-canvas .node .shape-inner {
+  fill: none;
+  stroke: var(--node-stroke);
+  stroke-width: 1;
+  pointer-events: none;
+}
+
+.graph-canvas .node .detail {
+  fill: var(--node-detail);
+  stroke: none;
+  pointer-events: none;
+}
+
+.graph-canvas .kind-directory .shape {
+  fill: var(--node-fill-container);
+  stroke-dasharray: 5 3;
+}
+
+.graph-canvas .kind-file .shape,
+.graph-canvas .kind-script .shape {
+  fill: var(--node-stroke);
+  stroke: none;
+}
+
+.graph-canvas .kind-agent .shape {
+  stroke-width: 1.5;
+}
+
+.graph-canvas .kind-agent .shape,
+.graph-canvas .kind-mcp-server .shape,
+.graph-canvas .kind-mcp-config .shape {
+  fill: var(--node-fill);
+}
+
+/* Rule shield border = activation mode. */
+.graph-canvas .border-dashed .shape {
+  stroke-dasharray: 6 3.5;
+}
+
+.graph-canvas .border-dotted .shape {
+  stroke-dasharray: 1.5 3;
+  stroke-linecap: round;
+  stroke-width: 1.75;
+}
+
+/* Engine ring (single adapter engine in UI1). */
+.graph-canvas .node .engine-ring {
+  fill: none;
+  stroke: var(--engine-mark, var(--engine-shared));
+  stroke-width: 3;
+  pointer-events: none;
+}
+
+.graph-canvas .kind-agent .engine-ring {
   stroke-width: 2.5;
-  filter: url(#node-focus);
 }
 
-.graph-canvas .node.dimmed {
-  opacity: 0.22;
+.graph-canvas .kind-file .engine-ring,
+.graph-canvas .kind-script .engine-ring {
+  stroke-width: 2;
 }
 
 .graph-canvas .node .label {
   font-family: var(--font-sans);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   fill: var(--text);
   pointer-events: none;
 }
 
-.graph-canvas .node .kind-chip-bg {
-  fill: var(--kind-chip, #e2e8f0);
-  stroke: none;
+.graph-canvas .node .caption {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  fill: var(--muted);
   pointer-events: none;
 }
 
-.graph-canvas .node .kind-chip {
-  font-family: var(--font-mono);
-  font-size: 8px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  fill: var(--kind-fg, var(--text));
-  pointer-events: none;
+/* Compact marks (subagent, file, script) carry their label on the canvas: halo it. */
+.graph-canvas .kind-agent .label,
+.graph-canvas .kind-file .label,
+.graph-canvas .kind-script .label {
+  paint-order: stroke;
+  stroke: var(--node-halo);
+  stroke-width: 3px;
+  stroke-linejoin: round;
 }
 
-.graph-canvas .node .engine-stripe {
-  fill: var(--engine-mark, #94a3b8);
-  stroke: none;
-  pointer-events: none;
+.graph-canvas .node:hover .shape {
+  stroke: var(--text);
 }
 
-.graph-canvas .node .activation-mark {
-  fill: var(--activation-mark, #0f766e);
-  stroke: none;
-  pointer-events: none;
+.graph-canvas .node.selected .shape,
+.graph-canvas .node:focus-visible .shape {
+  stroke: var(--accent);
+  stroke-width: 2.5;
 }
 
-.graph-canvas .node.engine-cursor {
-  --engine-mark: #2563eb;
+.graph-canvas .node:focus-visible .node-hit {
+  stroke: var(--accent-ring);
+  stroke-width: 2;
+  stroke-dasharray: 3 3;
 }
 
-.graph-canvas .node.engine-claude {
-  --engine-mark: #ea580c;
+.graph-canvas .kind-file.selected .shape,
+.graph-canvas .kind-script.selected .shape {
+  fill: var(--accent);
 }
 
-.graph-canvas .node.engine-codex {
-  --engine-mark: #16a34a;
+.graph-canvas .node.selected .label {
+  fill: var(--accent);
 }
 
-.graph-canvas .node.engine-shared {
-  --engine-mark: #64748b;
-}
-
-.graph-canvas .node.activation-always-apply {
-  --activation-mark: #16a34a;
-}
-
-.graph-canvas .node.activation-apply-to-specific-files {
-  --activation-mark: #0284c7;
-}
-
-.graph-canvas .node.activation-apply-intelligently {
-  --activation-mark: #d97706;
-}
-
-.graph-canvas .node.activation-apply-manually {
-  --activation-mark: #64748b;
+.graph-canvas .node.dimmed {
+  opacity: 0.2;
 }
 
 .graph-canvas .severity-none {
   display: none;
 }
 
-.graph-canvas .severity-info {
-  fill: var(--info);
+.graph-canvas .severity text {
+  font-family: var(--font-sans);
+  font-size: 9px;
+  font-weight: 700;
+  pointer-events: none;
 }
 
-.graph-canvas .severity-warning {
-  fill: var(--warning);
-}
-
-.graph-canvas .severity-error {
-  fill: var(--error);
-}
-
-/* Per-evidence colors */
-.evidence-explicit {
-  --evidence: var(--explicit);
-}
-
-.evidence-derived {
-  --evidence: var(--derived);
-}
-
-.evidence-inferred {
-  --evidence: var(--inferred);
-}
-
-.evidence-annotation {
-  --evidence: var(--annotation);
-}
-
-.edge {
-  fill: none;
-  stroke: var(--evidence, var(--muted));
+.graph-canvas .severity circle {
+  stroke: var(--node-fill);
   stroke-width: 1.5;
 }
 
-.edge.dimmed {
-  opacity: 0.12;
+.severity-info {
+  --sev: var(--severity-info);
+  --sev-ink: var(--severity-ink-info);
 }
 
-.edge.incident {
+.severity-warning {
+  --sev: var(--severity-warning);
+  --sev-ink: var(--severity-ink-warning);
+}
+
+.severity-error {
+  --sev: var(--severity-error);
+  --sev-ink: var(--severity-ink-error);
+}
+
+.graph-canvas .severity circle {
+  fill: var(--sev);
+}
+
+.graph-canvas .severity text {
+  fill: var(--sev-ink);
+}
+
+/* Edges: dash = evidence, width/opacity = confidence (attributes from theme.ts). */
+.edge-line {
+  fill: none;
+  stroke: var(--edge);
+  opacity: var(--edge-opacity, 0.9);
+  stroke-linecap: round;
+}
+
+.edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  pointer-events: stroke;
+}
+
+.edge.dimmed .edge-line {
+  opacity: 0.1;
+}
+
+.edge.incident .edge-line {
+  stroke: var(--text);
+  opacity: 0.85;
+}
+
+.edge:hover .edge-line {
+  stroke: var(--text);
+  opacity: 1;
+}
+
+/*
+ * Path to the nearest instruction: an accent overlay on top of the edge, so the edge keeps its
+ * evidence dash and confidence width / opacity. Dashes travel from the selected node toward the
+ * instruction (against the arrow), the inspector's reading order.
+ */
+@keyframes edge-flow {
+  to {
+    stroke-dashoffset: 24;
+  }
+}
+
+.edge-flow {
+  display: none;
+  fill: none;
+  stroke: var(--edge-active);
   stroke-width: 2.5;
+  stroke-dasharray: 4 8;
+  stroke-linecap: round;
+  pointer-events: none;
 }
 
-.edge.evidence-derived {
-  stroke-dasharray: 6 3;
+.edge.flow .edge-flow,
+.legend-edge.flow .edge-flow {
+  display: inline;
+  animation: edge-flow 0.9s linear infinite;
 }
 
-.edge.evidence-inferred {
-  stroke: var(--inferred);
-  stroke-width: 2.25;
-  stroke-dasharray: 6 3.5;
-}
-
-.edge.evidence-annotation {
-  stroke-dasharray: 8 3 2 3;
+@media (prefers-reduced-motion: reduce) {
+  .edge.flow .edge-flow,
+  .legend-edge.flow .edge-flow {
+    animation: none;
+  }
 }
 
 .arrow path {
-  fill: var(--evidence, var(--muted));
-  stroke: none;
+  fill: var(--edge);
 }
 
-/* Legend */
-.legend {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  background: rgb(247 250 252 / 0.94);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0 10px 8px 0;
-  font-size: 12px;
-  box-shadow: 0 2px 10px rgb(26 35 50 / 0.08);
-  backdrop-filter: blur(6px);
+.arrow-incident path {
+  fill: var(--text);
 }
 
-.legend ul {
-  list-style: none;
-  margin: 0;
-  padding: 0 12px;
+.arrow-flow path {
+  fill: var(--edge-active);
 }
 
-.legend li {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.edge-label {
+  display: none;
+  pointer-events: none;
 }
 
-.legend-note {
-  margin: 6px 12px 4px;
-  font-size: 11px;
-  line-height: 1.35;
-  max-width: 220px;
+.graph-canvas .edge-label text {
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 500;
+  fill: var(--muted);
+  paint-order: stroke;
+  stroke: var(--canvas);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+.edge:hover .edge-label,
+.zoom-close .edge:not(.dimmed) .edge-label {
+  display: inline;
+}
+
+.edge:hover .edge-label text {
+  fill: var(--text);
 }
 
 /* Inspector */
@@ -658,10 +882,9 @@ button.link.small {
   grid-area: inspector;
   overflow: auto;
   padding: 0 14px 16px;
-  background: var(--panel);
+  background: var(--surface);
   border-left: 1px solid var(--border);
   min-height: 0;
-  backdrop-filter: blur(8px);
 }
 
 .inspector h2 {
@@ -731,32 +954,23 @@ button.link.small {
 }
 
 .diagnostics .severity-info strong {
-  color: var(--info);
+  color: var(--text-info);
 }
 
 .diagnostics .severity-warning strong {
-  color: var(--warning);
+  color: var(--text-warning);
 }
 
 .diagnostics .severity-error strong {
-  color: var(--error);
+  color: var(--text-error);
 }
 
 .edges li.focused {
-  background: rgb(15 118 110 / 0.08);
+  background: var(--accent-soft);
   margin: 0 -6px;
   padding-left: 6px;
   padding-right: 6px;
   border-radius: 4px;
-}
-
-.evidence-badge {
-  font-size: 10px;
-  font-weight: 500;
-  padding: 0 5px;
-  border-radius: 4px;
-  color: white;
-  background: var(--evidence, var(--muted));
 }
 
 .relation {
@@ -799,7 +1013,7 @@ button.link.small {
   border: none;
   border-radius: 0;
   padding: 4px 10px;
-  background: var(--panel-solid);
+  background: var(--surface-raised);
   font-size: 12px;
 }
 
@@ -821,7 +1035,7 @@ button.link.small {
   padding: 8px;
   font-family: var(--font-mono);
   font-size: 12px;
-  background: var(--panel-solid);
+  background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: 6px;
   white-space: pre-wrap;
@@ -829,7 +1043,8 @@ button.link.small {
 }
 
 .source mark {
-  background: #fde68a;
+  background: var(--mark);
+  color: inherit;
 }
 
 .md-preview {
@@ -839,7 +1054,7 @@ button.link.small {
   padding: 10px 12px;
   font-size: 13px;
   line-height: 1.45;
-  background: var(--panel-solid);
+  background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: 6px;
 }
@@ -869,7 +1084,7 @@ button.link.small {
 .md-preview code {
   font-family: var(--font-mono);
   font-size: 0.9em;
-  background: rgb(26 35 50 / 0.06);
+  background: var(--code-bg);
   padding: 0 3px;
   border-radius: 3px;
 }
@@ -877,7 +1092,7 @@ button.link.small {
 .md-preview pre {
   overflow: auto;
   padding: 8px;
-  background: rgb(26 35 50 / 0.06);
+  background: var(--code-bg);
   border-radius: 4px;
 }
 
@@ -908,7 +1123,7 @@ button.link.small {
   min-height: 220px;
   border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--panel-solid);
+  background: var(--surface-raised);
   overflow: hidden;
 }
 
@@ -959,7 +1174,7 @@ button.link.small {
   overflow: auto;
   font-family: var(--font-mono);
   font-size: 11px;
-  background: var(--panel-solid);
+  background: var(--surface-raised);
   border: 1px solid var(--border);
   border-radius: 6px;
   padding: 8px;
@@ -978,4 +1193,13 @@ button.link.small {
   .skill-editor-split {
     grid-template-columns: 1fr;
   }
+}
+
+.cm-host .cm-cursor {
+  border-left-color: var(--text);
+}
+
+.cm-host .cm-selectionBackground,
+.cm-host .cm-focused .cm-selectionBackground {
+  background: var(--accent-ring);
 }
