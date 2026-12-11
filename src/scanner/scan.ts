@@ -11,6 +11,7 @@ import {
 } from '../core';
 import type { ClientAdapter } from './adapter';
 import { multiEngineAdapter } from './adapters/multi';
+import { conflictDiagnostics, type TextEntry } from './conflicts';
 
 /** Lists, classifies, parses, and builds the graph. Reads only; never writes or executes. */
 export async function scan(
@@ -23,6 +24,7 @@ export async function scan(
   diagnostics.push(...classified.diagnostics);
 
   const fragments: GraphFragment[] = [];
+  const texts: TextEntry[] = [];
   for (const discovered of classified.discovered) {
     const bytes = await source.read(discovered.path);
     if (!bytes) {
@@ -44,16 +46,27 @@ export async function scan(
       });
       continue;
     }
-    fragments.push(
-      adapter.parse(discovered, {
+    const contentHash = await sha256Hex(bytes);
+    const fragment = adapter.parse(discovered, {
+      path: discovered.path,
+      text: decoded.text,
+      bom: decoded.bom,
+      contentHash,
+    });
+    fragments.push(fragment);
+    const [node] = fragment.nodes;
+    if (node && discovered.kind !== 'mcp-config') {
+      texts.push({
+        node,
         path: discovered.path,
         text: decoded.text,
-        bom: decoded.bom,
-        contentHash: await sha256Hex(bytes),
-      }),
-    );
+        bytes: bytes.length,
+        contentHash,
+      });
+    }
   }
   diagnostics.push(...(adapter.finalize?.(fragments) ?? []));
+  diagnostics.push(...conflictDiagnostics(texts));
   const enriched = adapter.enrich?.(fragments, files);
   if (enriched) fragments.push(enriched);
 

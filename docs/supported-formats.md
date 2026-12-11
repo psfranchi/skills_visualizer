@@ -59,6 +59,21 @@ Every graph node carries an **`engine`** attribute: `cursor` | `claude` | `codex
 - **UI:** toolbar engine chips (All / Cursor / Claude / Codex); node badges and graph stroke tint by engine; legend lists engines.
 - **Edit policy:** unchanged — any discovered editable `SKILL.md` via `adapter.editable()`, hash-checked apply.
 
+## Conflict checks (H1, deterministic)
+
+Zero-token diagnostics computed from file text after parsing (`src/scanner/conflicts.ts`, pure). They state facts about the text (duplication, size, overlap); they never judge meaning — e.g. "always use npm" vs "never use npm" is **not** flagged here (host-AI phase). "Instruction-like" = `instruction` nodes (`AGENTS.md`, `CLAUDE.md`) plus Cursor rules with `alwaysApply: true`. Pair diagnostics sit on the later path (sorted) and name the other file. Matching is case-insensitive on Unicode letter/digit words; frontmatter is ignored for text comparison.
+
+| Code | Severity | Fires when | Span |
+| --- | --- | --- | --- |
+| `duplicate-instruction` | warning | Two instruction-like files are byte-identical (same SHA-256). | — |
+| `near-duplicate-instruction` | warning | Two instruction-like files (not byte-identical, each ≥ 10 shingles) have 5-word shingle Jaccard **≥ 0.6**. | First shared shingle |
+| `similar-skill-descriptions` | warning | Two skills with **different names** have `description` token-set Jaccard **≥ 0.6** (common stopwords dropped, ≥ 3 tokens each) — activation may be ambiguous. Same-name skills are `skill-shadowed` instead. | `description:` key |
+| `rule-duplicates-agents-md` | warning | An always-apply rule shares **≥ 2** body lines of **≥ 40** characters (after trimming list/heading markers, collapsing whitespace, lowercasing) with an `AGENTS.md` whose directory contains the rule's scope. Skipped when the pair is already a (near-)duplicate. | First shared line in the rule |
+| `codex-project-doc-cap` | warning | The repo `AGENTS.md` chain from the root down to a directory first exceeds **32 768 bytes** (Codex `project_doc_max_bytes` default). Raw file bytes, joining blank lines not counted. | — |
+| `glob-no-match` (P1, existing) | warning | A rule `globs` / skill `paths` pattern matches no discovered file. | — |
+
+**Codex cap source:** [Codex AGENTS.md docs](https://learn.chatgpt.com/docs/agent-configuration/agents-md) (checked 2026-12-11): Codex includes at most one file per directory from the project root to the working directory and "stops adding files once the combined size reaches the limit defined by `project_doc_max_bytes` (32 KiB by default)". Not modelled: a user-configured limit (`~/.codex/config.toml` is not read), `AGENTS.override.md` and `project_doc_fallback_filenames` (not discovered), the global `~/.codex/AGENTS.md`, and whether the crossing file is truncated or dropped (the docs do not say).
+
 ## Not read (all engines)
 
 User-level config (`~/.cursor`, `~/.claude`, `~/.codex`), hooks, commands, `.gitignore` (fixed ignore list: `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, `.venv`, `vendor`, `.agentic` — agentic_base installer state such as `.agentic/backup/`).
