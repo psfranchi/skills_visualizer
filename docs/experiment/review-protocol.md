@@ -17,7 +17,7 @@ Status: v1, 2026-12-11 (owner direction). This repo is a product **and** an expe
 | Build | **Author A**: Opus for design-heavy phases; Sonnet allowed for routine or mechanical work (it is cheaper and keeps a stronger reviewer available) | PR + `Built-by: <engine>/<model>` in the body |
 | R1 deep review | **Strongest model ≠ A's family**: Codex (high reasoning) when usable (rule 5). Otherwise: A = Sonnet → Opus; A = Opus → Opus in a **fresh context with the adversarial brief**, plus a Sonnet second opinion (logged as `same-family`) | Whole PR diff + plan acceptance criteria. Security pass by the same deep model when the PR touches hooks, config, the server, secret paths, auth or the CLI that runs on user repos |
 | Fix | **A** | Critical/High always; Medium when cheap; each rejected finding gets a written reason in the PR |
-| R2 fix check | **Cheaper model ≠ A** (Sonnet, or Codex at low reasoning) | Only the fix delta + the R1 finding list: FIXED / NOT FIXED / DISPUTED per item, plus regressions in the delta |
+| R2 fix check | **Cheaper model ≠ A** (Sonnet, or Codex at medium reasoning) | Only the fix delta + the R1 finding list: FIXED / NOT FIXED / DISPUTED per item, plus regressions in the delta |
 | Escalation | Back to the **R1 deep reviewer** for R3 | When R2 says NOT FIXED or DISPUTED on a Critical/High, or the fix delta is large (> 200 changed lines) |
 | Adversarial extra | A **second** different model | Only when R1 found **zero** Critical/High on a risky PR (> 400 changed lines, new public contract, or security paths). Brief: "assume there is a bug; find it or write the failing test you would add" |
 | Verify | Verifier (any model) | Acceptance criteria, `pnpm check`, `pnpm build`, no AI trailers, secrets |
