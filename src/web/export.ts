@@ -131,16 +131,80 @@ export function safeStyleValue(value: string): boolean {
   return (value.match(/url\(/gi)?.length ?? 0) === urls.length;
 }
 
+/** Properties an exported `style` attribute may declare (everything {@link inlineStyle} writes). */
+export const STYLE_ALLOWED_PROPS: ReadonlySet<string> = new Set<string>(TEXT_STYLE_PROPS);
+
+/**
+ * Characters a declared value may use: words, numbers, colours, lists, functions, quoted font
+ * names and the `/` of colour alpha. No backslash escapes, no `;`, `{`, `}`, `<`, `>`, `@`, `:`.
+ */
+const STYLE_VALUE = /^[\w\s#.,%()/'"+-]*$/;
+
+/** True when `prop: value` may appear in an exported `style` attribute. */
+export function safeDeclaration(prop: string, value: string): boolean {
+  return (
+    STYLE_ALLOWED_PROPS.has(prop) &&
+    value !== '' &&
+    STYLE_VALUE.test(value) &&
+    safeStyleValue(value)
+  );
+}
+
+/**
+ * A `style` attribute reduced to allowlisted declarations ({@link safeDeclaration}); anything
+ * that does not parse as `prop: value` is dropped. Empty when nothing is left.
+ */
+export function sanitizeStyle(style: string): string {
+  const out: string[] = [];
+  for (const part of style.split(';')) {
+    const colon = part.indexOf(':');
+    if (colon < 0) continue;
+    const prop = part.slice(0, colon).trim().toLowerCase();
+    const value = part.slice(colon + 1).trim();
+    if (safeDeclaration(prop, value)) out.push(`${prop}:${value}`);
+  }
+  return out.join(';');
+}
+
 /** Inline `style` text for the computed values of `props` (defaults left out). */
 export function inlineStyle(props: readonly string[], get: (prop: string) => string): string {
   const parts: string[] = [];
   for (const prop of props) {
     const value = get(prop).trim();
     if (value === '' || DEFAULTS[prop]?.includes(value)) continue;
-    if (!safeStyleValue(value)) continue;
+    if (!safeDeclaration(prop, value)) continue;
     parts.push(`${prop}:${value}`);
   }
   return parts.join(';');
+}
+
+const gray = (r: number, g: number, b: number) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+const num = (v: string) => Number.parseFloat(v);
+const round = (v: number, digits: number) => Number(v.toFixed(digits));
+
+/**
+ * A computed colour value with every `rgb()` / `rgba()` / `color(srgb …)` turned into its
+ * `filter: grayscale(1)` equivalent (the filter's luminance matrix), alpha kept. The client
+ * lens greys nodes with that filter; exports bake it into the colours, so any SVG viewer shows
+ * it. Other text (`none`, `url(#…)`, keywords) is left as it is.
+ */
+export function grayscaleCss(value: string): string {
+  return value
+    .replace(/rgba?\(([^)]*)\)/gi, (match, body: string) => {
+      const parts = body.split(/[\s,/]+/).filter(Boolean);
+      const [r, g, b, a] = parts;
+      if (r === undefined || g === undefined || b === undefined) return match;
+      if ([r, g, b].some((p) => p.endsWith('%'))) return match;
+      const y = Math.round(gray(num(r), num(g), num(b)));
+      return a === undefined ? `rgb(${y}, ${y}, ${y})` : `rgba(${y}, ${y}, ${y}, ${a})`;
+    })
+    .replace(/color\(\s*srgb\s+([^)]*)\)/gi, (match, body: string) => {
+      const [rgb, alpha] = body.split('/');
+      const [r, g, b] = (rgb ?? '').trim().split(/\s+/);
+      if (r === undefined || g === undefined || b === undefined) return match;
+      const y = round(gray(num(r), num(g), num(b)), 4);
+      return `color(srgb ${y} ${y} ${y}${alpha === undefined ? '' : ` / ${alpha.trim()}`})`;
+    });
 }
 
 /** Minimal element interface the sanitizer walks (the DOM, or a test double). */
@@ -149,6 +213,7 @@ export interface SanitizeNode {
   readonly attributes: ArrayLike<{ name: string; value: string }>;
   readonly children: ArrayLike<SanitizeNode>;
   removeAttribute(name: string): void;
+  setAttribute(name: string, value: string): void;
   remove(): void;
 }
 
@@ -156,7 +221,8 @@ export interface SanitizeNode {
  * Removes everything an exported SVG must not carry, in place: elements outside
  * {@link SVG_ALLOWED_ELEMENTS} (script, foreignObject, image, use, a, animation, style, …) with
  * their subtrees; attributes outside {@link SVG_ALLOWED_ATTRIBUTES} (event handlers, href,
- * tabindex, aria, data); attribute values with a non-local `url(...)` or script-ish tokens.
+ * tabindex, aria, data); attribute values with a non-local `url(...)` or script-ish tokens;
+ * `style` declarations outside {@link STYLE_ALLOWED_PROPS} or with unsafe values.
  * Returns the number of removals.
  */
 export function sanitizeSvgTree(root: SanitizeNode): number {
@@ -171,6 +237,14 @@ export function sanitizeSvgTree(root: SanitizeNode): number {
       visit(child);
     }
     for (const { name, value } of Array.from(el.attributes)) {
+      if (name === 'style') {
+        const clean = sanitizeStyle(value);
+        if (clean === value) continue;
+        el.removeAttribute(name);
+        removed++;
+        if (clean !== '') el.setAttribute(name, clean);
+        continue;
+      }
       const allowed = SVG_ALLOWED_ATTRIBUTES.has(name) && safeStyleValue(value);
       if (!allowed) {
         el.removeAttribute(name);

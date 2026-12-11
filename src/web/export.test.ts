@@ -8,13 +8,16 @@ import {
   exportFrame,
   formatBytes,
   graphJson,
+  grayscaleCss,
   inlineStyle,
   PNG_MAX_AREA,
   PNG_MAX_SIDE,
   pngScale,
   pngSize,
   type SanitizeNode,
+  safeDeclaration,
   safeStyleValue,
+  sanitizeStyle,
   sanitizeSvgTree,
   svgTextProblems,
   withIntrinsicSize,
@@ -44,6 +47,10 @@ class El implements SanitizeNode {
   }
   removeAttribute(name: string) {
     this.attrs = this.attrs.filter((a) => a.name !== name);
+  }
+  setAttribute(name: string, value: string) {
+    this.removeAttribute(name);
+    this.attrs.push({ name, value });
   }
   remove() {
     if (this.parent) this.parent.kids = this.parent.kids.filter((k) => k !== this);
@@ -160,6 +167,52 @@ describe('pngScale', () => {
     expect(20_000 * big).toBeLessThanOrEqual(PNG_MAX_SIDE + 1e-6);
     const huge = pngScale(12_000, 12_000);
     expect(12_000 * huge * 12_000 * huge).toBeLessThanOrEqual(PNG_MAX_AREA + 1);
+  });
+});
+
+describe('sanitizeStyle', () => {
+  it('keeps allowlisted declarations with plain values', () => {
+    expect(
+      sanitizeStyle(
+        'fill:rgb(1, 2, 3);stroke:color(srgb 0.1 0.2 0.3 / 0.5);font-family:"Inter", system-ui',
+      ),
+    ).toBe('fill:rgb(1, 2, 3);stroke:color(srgb 0.1 0.2 0.3 / 0.5);font-family:"Inter", system-ui');
+    expect(sanitizeStyle('fill:url(#hatch)')).toBe('fill:url(#hatch)');
+  });
+
+  it('drops other properties, escapes, remote urls and unparsable parts', () => {
+    expect(sanitizeStyle('background-image:url(#a);fill:red')).toBe('fill:red');
+    expect(sanitizeStyle('fill:u\\72l(https://x.test/a)')).toBe('');
+    expect(sanitizeStyle('fill:url(https://x.test/a)')).toBe('');
+    expect(sanitizeStyle('filter:url(#f);stroke:blue')).toBe('stroke:blue');
+    expect(sanitizeStyle('fill:red}body{color:red')).toBe('');
+    expect(sanitizeStyle('garbage;opacity:0.5;')).toBe('opacity:0.5');
+    expect(safeDeclaration('fill', '')).toBe(false);
+  });
+
+  it('is applied to style attributes by the tree sanitizer', () => {
+    const rect = new El('rect', { style: 'fill:red;behavior:url(x.htc);stroke:url(//x.test)' });
+    sanitizeSvgTree(new El('svg', {}, [rect]));
+    expect(rect.attrs).toEqual([{ name: 'style', value: 'fill:red' }]);
+    const empty = new El('rect', { style: 'cursor:pointer' });
+    sanitizeSvgTree(new El('svg', {}, [empty]));
+    expect(empty.attrs).toEqual([]);
+  });
+});
+
+describe('grayscaleCss', () => {
+  it('turns colours into their grayscale(1) equivalent, alpha kept', () => {
+    expect(grayscaleCss('rgb(255, 0, 0)')).toBe('rgb(54, 54, 54)');
+    expect(grayscaleCss('rgba(0, 255, 0, 0.5)')).toBe('rgba(182, 182, 182, 0.5)');
+    expect(grayscaleCss('rgb(10 20 30 / 0.4)')).toBe('rgba(19, 19, 19, 0.4)');
+    expect(grayscaleCss('color(srgb 1 0 0 / 0.25)')).toBe(
+      'color(srgb 0.2126 0.2126 0.2126 / 0.25)',
+    );
+  });
+
+  it('leaves non-colour values alone', () => {
+    expect(grayscaleCss('none')).toBe('none');
+    expect(grayscaleCss('url(#hatch)')).toBe('url(#hatch)');
   });
 });
 

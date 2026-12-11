@@ -1,5 +1,6 @@
 import {
   exportFrame,
+  grayscaleCss,
   inlineStyle,
   pngSize,
   type Rect,
@@ -31,32 +32,41 @@ export interface SvgExport {
   height: number;
 }
 
-/** Inline computed styles and drop what is not displayed. */
+/** The client lens greys nodes with `filter: grayscale(1)` (see `styles.css`). */
+const GRAYSCALE = /grayscale\(\s*(1|100%)?\s*\)/;
+
+/**
+ * Inline computed styles and drop what is not displayed. Colours under a greyscale filter
+ * (lens-out nodes) are baked grey, since the filter itself is not exported.
+ */
 function bakeStyles(svg: SVGSVGElement): void {
   const hidden: Element[] = [];
-  const walk = (el: Element, inDefs: boolean) => {
+  const walk = (el: Element, inDefs: boolean, grey: boolean) => {
     for (const child of Array.from(el.children)) {
       const name = child.localName;
       const defsLike = inDefs || name === 'defs' || name === 'marker' || name === 'pattern';
+      const cs = getComputedStyle(child);
       if (!KEEP_HIDDEN.has(name) && !inDefs) {
-        const cs = getComputedStyle(child);
         if (cs.display === 'none' || cs.visibility === 'hidden') {
           hidden.push(child);
           continue;
         }
       }
+      const greyHere = grey || (!defsLike && GRAYSCALE.test(cs.filter));
       if (name !== 'title' && name !== 'desc') {
-        const cs = getComputedStyle(child);
         const props =
           name === 'g' ? ['opacity'] : TEXT.has(name) ? TEXT_STYLE_PROPS : SHAPE_STYLE_PROPS;
-        const style = inlineStyle(props, (p) => cs.getPropertyValue(p));
+        const style = inlineStyle(props, (p) => {
+          const value = cs.getPropertyValue(p);
+          return greyHere && (p === 'fill' || p === 'stroke') ? grayscaleCss(value) : value;
+        });
         if (style) child.setAttribute('style', style);
         else child.removeAttribute('style');
       }
-      walk(child, defsLike);
+      walk(child, defsLike, greyHere);
     }
   };
-  walk(svg, false);
+  walk(svg, false, false);
   for (const el of hidden) el.remove();
 }
 

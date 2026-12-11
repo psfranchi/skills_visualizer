@@ -1186,6 +1186,46 @@ async function runExports(page, server) {
     (await page.locator('dialog.export-dialog[open]').count()) === 0,
   );
 
+  // The lens greys nodes with a CSS filter; the export bakes that grey into the colours.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=svg#lens=codex`);
+  await page.waitForSelector('.graph-canvas g.node.lens-out');
+  await page.waitForTimeout(SETTLE_MS);
+  await captureDownloads(page);
+  const lensSvg = await exportVia(page, 'export as svg');
+  const lens = await page.evaluate((text) => {
+    const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    const rgb = (v) => {
+      const m = /rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(v ?? '');
+      if (m) return [Number(m[1]), Number(m[2]), Number(m[3])];
+      const c = /color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/.exec(v ?? '');
+      return c ? [Number(c[1]) * 255, Number(c[2]) * 255, Number(c[3]) * 255] : null;
+    };
+    const colours = (root) =>
+      [...root.querySelectorAll('[style]')].flatMap((el) => {
+        const style = el.getAttribute('style') ?? '';
+        return ['fill', 'stroke'].flatMap((p) => {
+          const m = new RegExp(`(?:^|;)${p}:([^;]+)`).exec(style);
+          const c = m ? rgb(m[1]) : null;
+          return c ? [c] : [];
+        });
+      });
+    const grey = (c) => Math.max(...c) - Math.min(...c) <= 1.5;
+    const out = [...doc.querySelectorAll('g.node.lens-out')].flatMap(colours);
+    const kept = [...doc.querySelectorAll('g.node:not(.lens-out)')].flatMap(colours);
+    return {
+      lensOut: doc.querySelectorAll('g.node.lens-out').length,
+      outColours: out.length,
+      allGrey: out.every(grey),
+      keptColour: kept.some((c) => !grey(c)),
+    };
+  }, lensSvg.text ?? '');
+  check(
+    'a lens export bakes the grey of lens-out nodes into their colours',
+    lens.lensOut > 0 && lens.outColours > 0 && lens.allGrey && lens.keptColour,
+    JSON.stringify(lens),
+  );
+
   // With annotations shown, the checkbox adds the shown findings and the edges derived from them.
   await page.goto('about:blank');
   await page.goto(`${server.url}?render=svg#annotations=on`);
