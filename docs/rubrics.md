@@ -74,22 +74,31 @@ Every field is one line. Error messages carry line numbers and only grammar-chec
 ## Versions and hashes
 
 - `ref.hash` = sha256 of the rubric file bytes. For an overridden rubric it is the sha256 of the **effective content**: the shipped text with each replaced rule re-rendered from the override's parsed fields plus its path. The override file's prose, comments and frontmatter (title, sources, `verifiedAt`) are not part of it, so editing only those does not change `packetId`.
-- The packet's `rubrics[]` (id, client, version, hash) are part of the `packetId` input, so any rubric edit gives a new packet.
+- The packet's `rubrics[]` (id, client, version, hash) are part of the `packetId` input, so any change to a rubric's effective content gives a new packet: an edit to a shipped rubric file, or to an applied override's rule fields or path. Edits that leave the effective content unchanged (an override's prose, comments or frontmatter) keep the same `packetId`.
 - `analyze submit` loads the rubrics under its lock and refuses the whole run (`rubrics-changed`, "run analyze prepare again") when they no longer match the packet's.
-- A finding re-reported under another hash of a cited rubric replaces the stored wording and host agreement; with the same hashes the first author's text and the agreement are kept.
-- `/api/findings` serves a rule's text only for the rubric hash the finding was validated under (`rules[].hash`); otherwise the inspector says the rule changed since.
+- A finding re-reported after a cited rubric's content changed (the stored hash differs from the current packet's hash for that rubric version) replaces the stored wording and host agreement. Otherwise, including reports that cite different sets of unchanged rubrics, and stored hashes that are unknown, the first author's text and the agreement are kept.
+- `/api/findings` serves a rule's text only for the rubric hash the finding was validated under (`rules[].hash`); otherwise the inspector says the rule changed since, or, when the finding records no hash for that rubric, that the original rule text is unavailable.
 - Each accepted finding stores the hashes of the rubrics it cites (`rubricHashes`). `status`, `/api/status` and `/api/findings` mark it `stale-rubric` when the version it cites is no longer used, or when that rubric's hash changed at the same version. `status` lists the rubric under `rubricChanged` (`version`, `content`, `added`, `removed`).
 - **Bump `version`** when rules are added or removed, or a statement or check changes meaning. Findings citing the old version then point at a version that no longer exists. Pure wording fixes can keep the version; the hash change still marks findings `stale-rubric`, which is the safe default.
 
 ## Overrides (`config.rubricOverrides`)
 
-A repo can replace shipped rules in `.skills-visualizer/config.json` (the one committed file in the state directory):
+A repo can propose replacements for shipped rules in `.skills-visualizer/config.json` (the one committed file in the state directory):
 
 ```json
 { "schemaVersion": 1, "rubricOverrides": ["team/rubrics/cross-client.rubric.md"] }
 ```
 
-An override file uses the rubric format above, and works like this:
+**Overrides are opt-in and off by default.** A committed file can list them but can never turn them on: they apply only when the user running the tool asks for it, with `analyze prepare --allow-rubric-overrides` or the env var `SKILLS_VISUALIZER_ALLOW_RUBRIC_OVERRIDES=1` (exactly `1`). Without the opt-in:
+
+- no override file is read; `prepare` uses the shipped rules only (the `packetId` is the shipped one) and prints one stderr line: how many overrides were not applied and how to enable them;
+- `status` (text and `--json` `rubricOverrides: { configured, applied: false }`), `rubrics list` (text line and `--json` `overrideState`) and `/api/status` (`rubricOverrides`) mark them **not applied (opt-in)**.
+
+`status`, `rubrics list` and `skills-visualizer dev` / `serve` follow the env var (they have no flag). `analyze submit` needs no opt-in: it reads the override files only to check a packet that was prepared with them (its rubric hashes differ from the shipped ones), and refuses the run (`rubrics-changed`) unless they still match. A packet prepared with `--allow-rubric-overrides` but judged by `status` or the viewer without the env var shows its findings as `stale-rubric`; set the env var there too.
+
+When opted in, an override file:
+
+It uses the rubric format above, and works like this:
 
 - **Match:** its frontmatter `id`, `client` and `version` must equal a shipped rubric's.
 - **Replace:** each of its rules replaces the shipped rule with the same id. It cannot add new rules.
