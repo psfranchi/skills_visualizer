@@ -16,7 +16,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import {
-  link,
   lstat,
   mkdir,
   open,
@@ -442,12 +441,66 @@ function busy(name = LOCK_NAME): Error {
   );
 }
 
+/** How long a `.break` lock may stay before it counts as left over by a crashed breaker. */
+const STALE_BREAK_MS = 30 * 1000;
+
+/** Removes `lock` when it is stale; throws `busy` when it is held (or another breaker runs). */
+async function breakStaleLock(state: StateDir, lock: string, name: string): Promise<void> {
+  const breaker = `${lock}.break`;
+  try {
+    await state.createFile(breaker, `pid:${process.pid}\n`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw busy(name);
+    try {
+      const stat = await lstat(breaker);
+      if (Date.now() - stat.mtimeMs >= STALE_BREAK_MS) await rm(breaker, { force: true });
+    } catch {
+      // gone meanwhile
+    }
+    throw busy(name);
+  }
+  try {
+    let stat: Awaited<ReturnType<typeof lstat>>;
+    try {
+      stat = await lstat(lock);
+    } catch {
+      return; // released meanwhile: retry the create
+    }
+    if (!stat.isFile() || !isStale(stat.mtimeMs, await state.readSmallFile(lock))) {
+      throw busy(name);
+    }
+    await rm(lock, { force: true });
+  } finally {
+    await rm(breaker, { force: true });
+  }
+}
+
+/** True when the lock text names a process on this machine that is still running. */
+function holderAlive(text: string | null): boolean {
+  const pid = Number(/^pid:(\d+) /.exec(text ?? '')?.[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+/** A lock older than `STALE_LOCK_MS` whose holder process is gone (crashed run). */
+function isStale(mtimeMs: number, text: string | null): boolean {
+  return Date.now() - mtimeMs >= STALE_LOCK_MS && !holderAlive(text);
+}
+
 /**
- * Takes the submit lock: a file created with O_EXCL holding a random token. A lock older than
- * `STALE_LOCK_MS` (crashed run) is taken over by renaming it to a unique name — only one taker's
- * rename can succeed — and rechecking that the moved file is still stale (if a fresh lock was
- * moved by mistake it is put back). While held, the lock's mtime is refreshed every minute.
- * Release removes the lock only when it still holds this token.
+ * Takes a state lock (the submit lock, the triage lock): a file created with O_EXCL holding
+ * `pid:<pid> <random token>`. A stale lock (old mtime and its holder process gone) is broken
+ * only under a second O_EXCL lock (`<name>.break`), after re-reading it: breakers are one at a
+ * time and a dead holder cannot release, so the lock removed is exactly the stale one seen and
+ * never a fresh lock another taker just created (no move-aside / put-back window). After the
+ * create, the lock is read back and must hold this token. While held, the lock's mtime is
+ * refreshed every minute. Release removes the lock only when it still holds this token.
+ * Shared by `analyze submit` (H3) and triage (H4).
  */
 async function acquireLock(
   state: StateDir,
@@ -455,39 +508,17 @@ async function acquireLock(
 ): Promise<() => Promise<void>> {
   const lock = path.join(state.dir, name);
   const token = randomUUID();
-  const owned = async () => (await state.readSmallFile(lock))?.trim() === token;
+  const owned = async () => (await state.readSmallFile(lock))?.trim().endsWith(` ${token}`);
   for (let attempt = 0; ; attempt++) {
     try {
-      await state.createFile(lock, `${token}\n`);
+      await state.createFile(lock, `pid:${process.pid} ${token}\n`);
+      if (!(await owned())) throw busy(name);
       break;
     } catch (error) {
+      if (error instanceof StateBusyError) throw error;
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw busy(name);
     }
-    let stat: Awaited<ReturnType<typeof lstat>>;
-    try {
-      stat = await lstat(lock);
-    } catch {
-      continue; // released meanwhile
-    }
-    if (!stat.isFile() || Date.now() - stat.mtimeMs < STALE_LOCK_MS) throw busy(name);
-    const aside = path.join(state.dir, `${name}.stale-${randomUUID()}`);
-    try {
-      await rename(lock, aside);
-    } catch {
-      throw busy(name); // another taker moved it first
-    }
-    const moved = await lstat(aside);
-    if (Date.now() - moved.mtimeMs < STALE_LOCK_MS) {
-      // A fresh lock replaced the stale one before our rename: put it back and give up.
-      try {
-        await link(aside, lock);
-      } catch {
-        // a newer lock exists; leave it
-      }
-      await rm(aside, { force: true });
-      throw busy(name);
-    }
-    await rm(aside, { force: true });
+    await breakStaleLock(state, lock, name);
   }
   const timer = setInterval(() => {
     void (async () => {
@@ -743,9 +774,18 @@ export async function updateTriage(
   const run = previous
     .catch(() => {})
     .then(async () => {
-      await ensureStateDir(realRoot);
-      const state = await StateDir.open(realRoot, true);
-      if (!state) throw new Error('could not open the state directory');
+      // A state directory that fails verification (symlink, not private, …) is reported like an
+      // unreadable store (409), never as a server error.
+      let state: StateDir | null;
+      try {
+        await ensureStateDir(realRoot);
+        state = await StateDir.open(realRoot, true);
+      } catch {
+        state = null;
+      }
+      if (!state) {
+        throw new TriageUnreadableError('the state directory is unusable; refusing to write');
+      }
       const release = await acquireTriageLock(state, options.lockWaitMs ?? TRIAGE_LOCK_WAIT_MS);
       try {
         const read = await readTriage(realRoot);
@@ -761,7 +801,14 @@ export async function updateTriage(
           ),
         );
         const text = `${JSON.stringify(next)}\n`;
-        if (new TextEncoder().encode(text).byteLength > MAX_TRIAGE_FILE_BYTES) {
+        const bytes = new TextEncoder().encode(text).byteLength;
+        // Over the write cap only when growing: a store already above it (still under the read
+        // cap) can always be shrunk by clearing notes or reopening.
+        const previousBytes =
+          read.state === 'ok'
+            ? new TextEncoder().encode(`${JSON.stringify(read.triage)}\n`).byteLength
+            : 0;
+        if (bytes > MAX_TRIAGE_FILE_BYTES && bytes >= previousBytes) {
           throw new TriageTooLargeError(
             'triage.json would exceed its size limit; shorten or clear notes first',
           );

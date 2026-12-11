@@ -31,6 +31,7 @@ import {
   type SubmitOptions,
   submitFindings,
   TriageTooLargeError,
+  TriageUnreadableError,
   updateTriage,
   writePacket,
 } from './analysis-store';
@@ -217,6 +218,34 @@ describe('submitFindings', () => {
     const read = await readTriage(root);
     expect(read.state === 'ok' && read.triage.entries.length).toBe(entries.length + 1);
     expect(MAX_TRIAGE_FILE_BYTES).toBeLessThan(MAX_STATE_FILE_BYTES);
+
+    // A store already above the write cap (still readable) can be shrunk, never grown.
+    const over = [
+      ...entries,
+      ...entries.slice(0, 40).map((e) => ({ ...e, findingId: `e${e.findingId.slice(1)}` })),
+    ];
+    await writeFile(file, `${JSON.stringify({ schemaVersion: 1, entries: over })}\n`);
+    expect((await readFile(file)).byteLength).toBeGreaterThan(MAX_TRIAGE_FILE_BYTES);
+    await expect(
+      updateTriage(root, { findingId: 'd'.repeat(64), action: 'dismiss' }),
+    ).rejects.toBeInstanceOf(TriageTooLargeError);
+    const target = over[0]?.findingId ?? '';
+    await updateTriage(root, { findingId: target, action: 'note', note: '' });
+    const shrunk = await readTriage(root);
+    expect(shrunk.state === 'ok' && shrunk.triage.entries.some((e) => e.findingId === target)).toBe(
+      false,
+    );
+  });
+
+  it('reports a rejected state directory as unreadable (never a server error)', async () => {
+    const elsewhere = await mkdtemp(path.join(tmpdir(), 'sv-elsewhere-'));
+    await rm(state(), { recursive: true, force: true });
+    execFileSync('ln', ['-s', elsewhere, state()]);
+    await expect(
+      updateTriage(root, { findingId: 'a'.repeat(64), action: 'dismiss' }),
+    ).rejects.toBeInstanceOf(TriageUnreadableError);
+    expect((await readTriage(root)).state).toBe('unreadable');
+    await rm(elsewhere, { recursive: true, force: true });
   });
 
   it('waits for the file lock another process holds, then gives up with StateBusyError', async () => {
@@ -389,6 +418,28 @@ describe('submitFindings', () => {
     // A fresh foreign lock blocks.
     await expect(acquireSubmitLock(root)).rejects.toThrow('another `analyze submit` is running');
     await rm(lock);
+  });
+
+  it('breaks a stale lock once under concurrent takers, and never one whose holder is alive', async () => {
+    await writePacket(root, await packetFor(AGENTS));
+    const lock = path.join(state(), '.submit.lock');
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    // Held by a live process (this one): old, but not stale.
+    await writeFile(lock, `pid:${process.pid} live\n`, { mode: 0o600 });
+    await utimes(lock, old, old);
+    await expect(acquireSubmitLock(root)).rejects.toThrow('another `analyze submit` is running');
+    // A crashed holder: many takers race, exactly one gets the lock.
+    await writeFile(lock, 'pid:999999999 crashed\n', { mode: 0o600 });
+    await utimes(lock, old, old);
+    const results = await Promise.allSettled(
+      Array.from({ length: 8 }, () => acquireSubmitLock(root)),
+    );
+    const won = results.filter((r) => r.status === 'fulfilled');
+    expect(won).toHaveLength(1);
+    expect(await readFile(lock, 'utf8')).toMatch(new RegExp(`^pid:${process.pid} `));
+    expect((await readdir(state())).filter((n) => n.includes('.break'))).toEqual([]);
+    await (won[0] as PromiseFulfilledResult<() => Promise<void>>).value();
+    expect(await readdir(state())).not.toContain('.submit.lock');
   });
 
   it('refuses to run while another submit holds the lock', async () => {
