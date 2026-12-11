@@ -12,7 +12,7 @@ route-on-shape
   → STOP — report — SUGGEST reviewer / security / verifier
 ```
 
-Orchestrator never edits app code (always spawn builder) and never commit/push/amend. See `.cursor/rules/15-orchestrator.mdc`.
+Orchestrator never edits app code (always spawn builder) and never commit/push/amend. See `AGENTS.md` (Orchestrator rules; this repo's autonomous overrides are under Project notes).
 
 ## When to explore
 

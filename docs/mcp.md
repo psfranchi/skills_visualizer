@@ -1,6 +1,6 @@
 # MCP / integrations
 
-Optional reach-outside-repo tools for Cursor agents. This template does **not** ship a project `.cursor/mcp.json` with servers baked in — enable only what your team needs.
+Optional reach-outside-repo tools for agents (Claude Code, Cursor, Codex). This template does **not** ship a project MCP config (`.mcp.json`, `.cursor/mcp.json`) with servers baked in — enable only what your team needs.
 
 ## Principles
 

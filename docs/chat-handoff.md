@@ -4,6 +4,9 @@ Purpose: a fresh start for a new chat or new agent. It captures what was decided
 
 Last updated from repo tip `a11ec65` (`fix(layout): keep self-loops and multi-edges out of dagre.layout`).
 
+
+> **Update 2026-12-11 — agentic_base 0.8.1.** Governance moved to the multi-client layout: roles, skills, hooks and rules now live in `.agents/` (source) and are rendered to `.claude/`, `.cursor/`, `.codex/` by `scripts/agentic_sync.py`; install options are in `.agents/config.json` (`workflow: full`, `push_guard: off`, destructive/rewrite guards on, attribution off). The old `.cursor/rules/00-core|10-sdlc|15-orchestrator.mdc` are replaced by `AGENTS.md` + `.cursor/rules/00-contract.mdc`; the custom `.cursor/hooks/block-dangerous-git.py` (origin-only, non-force push) is retired, and "origin only, never force-push" is now a rule in `AGENTS.md` → Project notes. References below to the old paths are historical.
+
 ---
 
 ## 1. What the product is

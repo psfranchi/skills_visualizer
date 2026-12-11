@@ -16,7 +16,7 @@ describe('smoke: scanning this repository', async () => {
       'skill:.cursor/skills/stack-commands',
       'skill:.cursor/skills/explore-codebase',
       'agent:.cursor/agents/builder.md',
-      'rule:.cursor/rules/00-core.mdc',
+      'rule:.cursor/rules/00-contract.mdc',
       'rule:.cursor/rules/90-stack.mdc',
     ]) {
       expect(ids, id).toContain(id);
