@@ -1,9 +1,10 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { contextInputs, effectiveContext } from '../analysis/context-stack';
 import { estimateTokens, MIN_BUDGET_TOKENS, preparePacket } from '../analysis/packet';
-import { MAX_LIST_ENTRIES } from '../analysis/schema';
+import { CLIENTS, type Client, MAX_LIST_ENTRIES } from '../analysis/schema';
 import { TOOL_VERSION } from '../analysis/version';
-import { AgentGraphSchema, publicGraph } from '../core';
+import { AgentGraphSchema, dirname, normalizeRepoPath, publicGraph, type RepoPath } from '../core';
 import { scan } from '../scanner';
 import {
   loadShippedRubrics,
@@ -14,14 +15,15 @@ import {
 } from '../server/node/analysis-store';
 import { LocalFileSource } from '../server/node/local-file-source';
 
-const COMMANDS = ['scan', 'dev', 'serve', 'analyze'] as const;
+const COMMANDS = ['scan', 'dev', 'serve', 'analyze', 'context'] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage:
   skills-visualizer scan <dir> [--out <file>]
   skills-visualizer dev [dir] [--port <n>]
   skills-visualizer serve [dir] [--port <n>]
-  skills-visualizer analyze prepare [dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only]`;
+  skills-visualizer analyze prepare [dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only]
+  skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]`;
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -130,6 +132,66 @@ export function parseAnalyzePrepareArgs(args: readonly string[]): AnalyzePrepare
   }
   if (dir !== undefined) parsed.dir = dir;
   return parsed;
+}
+
+export interface ContextArgs {
+  dir: string;
+  client: Client;
+  /** Normalized repo-relative path (`.` = root); a file means its directory. */
+  at: RepoPath;
+}
+
+/** `[dir] --client <claude|codex|cursor> [--at <path>] [--json]`; dir and --at default to `.`. */
+export function parseContextArgs(args: readonly string[]): ContextArgs | null {
+  let dir: string | undefined;
+  let client: Client | undefined;
+  let at: RepoPath = '.' as RepoPath;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? '';
+    const [flag, inline] = arg.startsWith('--') ? arg.split(/=(.*)/s, 2) : [arg, undefined];
+    if (flag === '--client' || flag === '--at') {
+      const value = inline ?? args[++i];
+      if (value === undefined || value === '') return null;
+      if (flag === '--client') {
+        client = CLIENTS.find((c) => c === value);
+        if (!client) return null;
+      } else {
+        try {
+          at = normalizeRepoPath(value);
+        } catch {
+          return null;
+        }
+      }
+    } else if (flag === '--json' && inline === undefined) {
+      // Output is always JSON; accepted for symmetry with other commands.
+    } else if (arg !== '' && dir === undefined && !arg.startsWith('--')) {
+      dir = arg;
+    } else {
+      return null;
+    }
+  }
+  return client ? { dir: dir ?? '.', client, at } : null;
+}
+
+/** `context`: the ordered effective stack (H2.5) for one client at one path; JSON on stdout. */
+async function runContext(args: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseContextArgs(args);
+  if (!parsed) {
+    io.stderr(USAGE);
+    return 2;
+  }
+  const source = await LocalFileSource.open(path.resolve(io.cwd, parsed.dir));
+  const graph = await scan(source);
+  const inputs = await contextInputs(graph, source);
+  const dir = inputs.files.has(parsed.at) ? dirname(parsed.at) : parsed.at;
+  const response = await effectiveContext(inputs, { client: parsed.client, dir });
+  io.stdout(`${JSON.stringify(response, null, 2)}\n`);
+  const unverified = response.layers.filter((l) => !l.verified).length;
+  io.stderr(
+    `context: ${parsed.client} at ${dir}: ${response.layers.length} layer(s), ${unverified} unverified` +
+      (response.order.verified ? '' : '; order not documented'),
+  );
+  return 0;
 }
 
 /** `analyze prepare`: scan, build the packet, write it under `.skills-visualizer/`, print a JSON summary. */
@@ -249,6 +311,7 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
   try {
     if (command === 'scan') return await runScan(argv.slice(1), io);
     if (command === 'analyze') return await runAnalyze(argv.slice(1), io);
+    if (command === 'context') return await runContext(argv.slice(1), io);
     return await runServer(command, argv.slice(1), io);
   } catch (error) {
     io.stderr(
