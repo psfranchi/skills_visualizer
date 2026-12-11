@@ -4,6 +4,9 @@ import {
   CODEX_PROJECT_DOC_MAX_BYTES,
   conflictDiagnostics,
   jaccard,
+  MAX_DIAGNOSTICS_PER_CODE,
+  MAX_PAIRS_PER_CHECK,
+  MAX_TEXT_COMPARE_BYTES,
   type TextEntry,
 } from './conflicts';
 
@@ -100,24 +103,21 @@ describe('duplicate / near-duplicate instructions', () => {
 });
 
 describe('similar-skill-descriptions', () => {
-  const skill = (path: string, name: string, description: string) =>
+  const skill = (path: string, name: string, description: string, root = '.cursor') =>
     entry('skill', path, `---\nname: ${name}\ndescription: ${description}\n---\nBody`, {
       name,
       description,
+      root,
     });
+  const RELEASE =
+    'Draft release notes from merged pull requests and commit history for the next version.';
+  const CHANGELOG =
+    'Draft changelog entries from merged pull requests and commit history for the next release.';
 
   it('flags overlapping descriptions of differently named skills at the description key', () => {
     const [d, ...rest] = conflictDiagnostics([
-      skill(
-        'a/SKILL.md',
-        'release-notes',
-        'Draft release notes from merged pull requests and commit history for the next version.',
-      ),
-      skill(
-        'b/SKILL.md',
-        'changelog-writer',
-        'Draft changelog entries from merged pull requests and commit history for the next release.',
-      ),
+      skill('a/SKILL.md', 'release-notes', RELEASE),
+      skill('b/SKILL.md', 'changelog-writer', CHANGELOG),
     ]);
     expect(rest).toEqual([]);
     expect(d).toMatchObject({
@@ -126,6 +126,49 @@ describe('similar-skill-descriptions', () => {
       span: { line: 3, column: 1 },
     });
     expect(d?.message).toContain('0.67');
+    expect(d?.message).toContain('both load in cursor');
+  });
+
+  it('warns only when one client loads both roots; otherwise info-level textual overlap', () => {
+    const pair = (rootA: string, rootB: string) =>
+      conflictDiagnostics([
+        skill('a/SKILL.md', 'release-notes', RELEASE, rootA),
+        skill('b/SKILL.md', 'changelog-writer', CHANGELOG, rootB),
+      ]).map((d) => `${d.code} ${d.severity}`);
+    expect(pair('.cursor', '.agents')).toEqual(['similar-skill-descriptions warning']);
+    expect(pair('.agents', '.codex')).toEqual(['similar-skill-descriptions warning']);
+    expect(pair('.cursor', '.claude')).toEqual(['similar-skill-descriptions-cross-client info']);
+    expect(pair('.claude', '.codex')).toEqual(['similar-skill-descriptions-cross-client info']);
+  });
+
+  it('puts the span on the parsed description key, quoted or indented', () => {
+    for (const fm of [
+      `name: b\n"description": ${CHANGELOG}`,
+      `  name: b\n  description: ${CHANGELOG}`,
+      `name: b\nnotes: "description: not this"\ndescription: ${CHANGELOG}`,
+    ]) {
+      const text = `---\n${fm}\n---\nBody`;
+      const b = entry('skill', 'b/SKILL.md', text, {
+        name: 'changelog-writer',
+        description: CHANGELOG,
+        root: '.cursor',
+      });
+      const [d] = conflictDiagnostics([skill('a/SKILL.md', 'release-notes', RELEASE), b]);
+      const keyAt = text.lastIndexOf('description');
+      const expected = text[keyAt - 1] === '"' ? keyAt - 1 : keyAt;
+      expect(d?.span?.offset, fm).toBe(expected);
+    }
+  });
+
+  it('compares NFC and NFD descriptions as equal tokens', () => {
+    const nfc = 'Résumé café naïveté façade rendering helper.'.normalize('NFC');
+    const nfd = nfc.normalize('NFD');
+    expect(nfc).not.toBe(nfd);
+    const [d] = conflictDiagnostics([
+      skill('a/SKILL.md', 'one', nfc),
+      skill('b/SKILL.md', 'two', nfd),
+    ]);
+    expect(d?.message).toContain('Jaccard 1.00');
   });
 
   it('skips same-name skills (shadowing) and dissimilar or too-short descriptions', () => {
@@ -168,15 +211,64 @@ describe('rule-duplicates-agents-md', () => {
     expect(d?.span?.offset).toBe(r.text.indexOf('* Keep'));
   });
 
-  it('ignores one shared line, non-always rules, and AGENTS.md outside the rule scope', () => {
+  it('compares a root rule with nested AGENTS.md too, and words it as textual overlap', () => {
+    const r = rule([
+      'Keep functions small and name them after what they return.',
+      'Run the full check suite before every commit and keep it green.',
+    ]);
+    const found = conflictDiagnostics([entry('instruction', 'apps/x/AGENTS.md', agents), r]);
+    expect(found.map((d) => `${d.code} ${d.path}`)).toEqual([
+      'rule-duplicates-agents-md .cursor/rules/style.mdc',
+    ]);
+    expect(found[0]?.message).toContain('shares 2 line(s) with apps/x/AGENTS.md');
+    expect(found[0]?.message).not.toContain('always in context');
+  });
+
+  it('keeps body text after empty frontmatter followed by a --- divider', () => {
+    const text = [
+      '---',
+      '---',
+      'Keep functions small and name them after what they return.',
+      '---',
+      'Run the full check suite before every commit and keep it green.',
+    ].join('\n');
+    const r = entry('rule', '.cursor/rules/style.mdc', text, { alwaysApply: true });
+    const [d] = conflictDiagnostics([entry('instruction', 'AGENTS.md', agents), r]);
+    expect(d?.message).toContain('shares 2 line(s)');
+    expect(d?.span?.offset).toBe(text.indexOf('Keep'));
+  });
+
+  it('matches NFC and NFD lines', () => {
+    const lines = [
+      'Préfère les fonctions courtes et nomme-les selon leur résultat.',
+      'Exécute toute la suite de vérifications avant chaque commit.',
+    ];
+    const nfd = rule(lines.map((l) => l.normalize('NFD')));
+    const nfcAgents = entry(
+      'instruction',
+      'AGENTS.md',
+      [...lines.map((l) => l.normalize('NFC')), PROSE, PROSE.replace('API', 'CLI')].join('\n'),
+    );
+    expect(codes([nfcAgents, nfd])).toEqual(['rule-duplicates-agents-md .cursor/rules/style.mdc']);
+    // The same text pair is a near duplicate when nothing else differs (NFC shingles).
+    expect(codes([entry('instruction', 'AGENTS.md', lines.join('\n')), nfd])).toEqual([
+      'near-duplicate-instruction AGENTS.md',
+    ]);
+  });
+
+  it('ignores one shared line, non-always rules, and AGENTS.md in a sibling scope', () => {
     const lines = [
       'Run the full check suite before every commit and keep it green.',
       'Keep functions small and name them after what they return.',
     ];
     expect(codes([entry('instruction', 'AGENTS.md', agents), rule(lines.slice(0, 1))])).toEqual([]);
     expect(codes([entry('instruction', 'AGENTS.md', agents), rule(lines, false)])).toEqual([]);
+    const scoped = entry('rule', 'apps/y/.cursor/rules/style.mdc', rule(lines).text, {
+      alwaysApply: true,
+      scope: 'apps/y',
+    });
     expect(
-      codes([entry('instruction', 'apps/x/AGENTS.md', agents), rule(lines)]).filter((c) =>
+      codes([entry('instruction', 'apps/x/AGENTS.md', agents), scoped]).filter((c) =>
         c.startsWith('rule-duplicates'),
       ),
     ).toEqual([]);
@@ -207,6 +299,109 @@ describe('codex-project-doc-cap', () => {
         big('CLAUDE.md', CODEX_PROJECT_DOC_MAX_BYTES * 2),
       ]),
     ).toEqual(['codex-project-doc-cap AGENTS.md']);
+  });
+});
+
+describe('codex-project-doc-cap with AGENTS.override.md', () => {
+  const big = (path: string, bytes: number) =>
+    entry('instruction', path, 'x'.repeat(bytes), {}, { contentHash: path });
+  const half = CODEX_PROJECT_DOC_MAX_BYTES / 2;
+  const run = (entries: TextEntry[], overrides: { path: string; bytes: number }[]) =>
+    conflictDiagnostics(entries, {
+      codexOverrides: overrides.map((o) => ({ ...o, path: o.path as RepoPath })),
+    }).map((d) => `${d.code} ${d.path}`);
+
+  it('uses the override instead of AGENTS.md in the same directory (byte boundary)', () => {
+    // a/AGENTS.md alone would cross the cap; the override replaces it and lands exactly on it.
+    const entries = [big('AGENTS.md', half), big('a/AGENTS.md', half + 1)];
+    expect(run(entries, [])).toEqual(['codex-project-doc-cap a/AGENTS.md']);
+    expect(run(entries, [{ path: 'a/AGENTS.override.md', bytes: half }])).toEqual([]);
+    expect(run(entries, [{ path: 'a/AGENTS.override.md', bytes: half + 1 }])).toEqual([
+      'codex-project-doc-cap a/AGENTS.override.md',
+    ]);
+  });
+
+  it('counts the override for descendants, skips empty overrides, and names it in the message', () => {
+    const entries = [big('AGENTS.md', half), big('a/b/AGENTS.md', 1)];
+    expect(run(entries, [{ path: 'a/AGENTS.override.md', bytes: half - 1 }])).toEqual([]);
+    const found = conflictDiagnostics(entries, {
+      codexOverrides: [{ path: 'a/AGENTS.override.md' as RepoPath, bytes: half }],
+    });
+    expect(found.map((d) => `${d.code} ${d.path}`)).toEqual([
+      'codex-project-doc-cap a/b/AGENTS.md',
+    ]);
+    expect(found[0]?.message).toContain('a/AGENTS.override.md');
+    expect(found[0]?.message).toContain('replaces AGENTS.md');
+    // Empty override: Codex skips empty files and falls back to AGENTS.md.
+    expect(
+      run(
+        [big('AGENTS.md', half), big('a/AGENTS.md', half + 1)],
+        [{ path: 'a/AGENTS.override.md', bytes: 0 }],
+      ),
+    ).toEqual(['codex-project-doc-cap a/AGENTS.md']);
+  });
+});
+
+describe('work limits', () => {
+  it('skips files over the text-compare size limit for near duplicates', () => {
+    const long = `${PROSE} `.repeat(Math.ceil(MAX_TEXT_COMPARE_BYTES / PROSE.length) + 1);
+    expect(
+      codes([
+        entry('instruction', 'a/AGENTS.md', long),
+        entry('instruction', 'b/AGENTS.md', `${long}extra words here`),
+      ]).filter((c) => c.startsWith('near-duplicate')),
+    ).toEqual([]);
+  });
+
+  it('caps a large generated catalog deterministically', () => {
+    const SKILLS = 3000;
+    const DOCS = 1500;
+    const items: TextEntry[] = [];
+    for (let i = 0; i < SKILLS; i++) {
+      const name = `skill-${String(i).padStart(5, '0')}`;
+      const description = `Draft release notes from merged pull requests for package ${i}.`;
+      items.push(
+        entry('skill', `.agents/skills/${name}/SKILL.md`, `---\nname: ${name}\n---\n`, {
+          name,
+          description,
+          root: '.agents',
+        }),
+      );
+    }
+    for (let i = 0; i < DOCS; i++) {
+      const dir = `pkg/${String(i).padStart(5, '0')}`;
+      items.push(entry('instruction', `${dir}/AGENTS.md`, `${PROSE} Package ${i}.`));
+      items.push(
+        entry('rule', `${dir}/.cursor/rules/r.mdc`, `---\nalwaysApply: true\n---\n${PROSE}`, {
+          alwaysApply: true,
+          scope: '.',
+        }),
+      );
+    }
+    const started = Date.now();
+    const result = conflictDiagnostics(items);
+    expect(Date.now() - started).toBeLessThan(15_000);
+
+    const byCode = new Map<string, number>();
+    for (const d of result) byCode.set(d.code, (byCode.get(d.code) ?? 0) + 1);
+    expect(byCode.get('similar-skill-descriptions')).toBe(MAX_DIAGNOSTICS_PER_CODE);
+    expect(byCode.get('near-duplicate-instruction')).toBe(MAX_DIAGNOSTICS_PER_CODE);
+    expect(byCode.get('duplicate-instruction')).toBe(MAX_DIAGNOSTICS_PER_CODE);
+    const capped = result.filter((d) => d.code === 'conflict-checks-capped').map((d) => d.message);
+    const pairs = (check: string, total: number) =>
+      `${check}: compared the first ${MAX_PAIRS_PER_CHECK} of up to ${total} candidate pairs (sorted by path); later pairs were not checked.`;
+    const shown = (code: string, more: number) =>
+      `${code}: showing the first ${MAX_DIAGNOSTICS_PER_CODE} diagnostics; ${more} more were suppressed.`;
+    expect(capped).toEqual([
+      // 1500 AGENTS.md + the one rule that is not an exact duplicate of another rule.
+      pairs('near-duplicate-instruction', ((DOCS + 1) * DOCS) / 2),
+      pairs('similar-skill-descriptions', (SKILLS * (SKILLS - 1)) / 2),
+      pairs('rule-duplicates-agents-md', DOCS * DOCS),
+      shown('duplicate-instruction', DOCS - 1 - MAX_DIAGNOSTICS_PER_CODE),
+      shown('near-duplicate-instruction', MAX_PAIRS_PER_CHECK - MAX_DIAGNOSTICS_PER_CODE),
+      shown('similar-skill-descriptions', MAX_PAIRS_PER_CHECK - MAX_DIAGNOSTICS_PER_CODE),
+    ]);
+    expect(conflictDiagnostics([...items].reverse())).toEqual(result);
   });
 });
 

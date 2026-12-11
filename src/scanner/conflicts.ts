@@ -6,12 +6,14 @@ import {
   type GraphDiagnostic,
   isWithin,
   type RepoPath,
+  ROOT_DIR,
   type Span,
 } from '../core';
+import { frontmatterKeyOffset, parseMarkdown } from './markdown';
 
 /**
  * H1 deterministic conflict checks (zero model tokens). Pure: works on decoded file text only.
- * Thresholds are documented in docs/supported-formats.md ("Conflict checks").
+ * Thresholds and limits are documented in docs/supported-formats.md ("Conflict checks").
  */
 
 /** One parsed config file with its decoded text. */
@@ -23,6 +25,16 @@ export interface TextEntry {
   /** Raw file size in bytes. */
   bytes: number;
   contentHash: string;
+}
+
+/** A Codex `AGENTS.override.md` (not a graph node; only its size matters). */
+export interface CodexOverride {
+  path: RepoPath;
+  bytes: number;
+}
+
+export interface ConflictOptions {
+  codexOverrides?: readonly CodexOverride[];
 }
 
 /** Word 5-gram shingles; near-duplicate when Jaccard ≥ this. */
@@ -42,9 +54,23 @@ export const MIN_SHARED_LINES = 2;
 
 /** Codex `project_doc_max_bytes` default (combined AGENTS.md chain, root → cwd). */
 export const CODEX_PROJECT_DOC_MAX_BYTES = 32 * 1024;
+export const CODEX_OVERRIDE_FILENAME = 'AGENTS.override.md';
 
-const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
-const WORD = /[\p{L}\p{N}]+/gu;
+/** Work bounds (deterministic: pairs are visited in sorted path order). */
+export const MAX_PAIRS_PER_CHECK = 10_000;
+export const MAX_DIAGNOSTICS_PER_CODE = 100;
+/** Files larger than this are skipped by text comparisons (exact duplicates still use hashes). */
+export const MAX_TEXT_COMPARE_BYTES = 32 * 1024;
+
+/** Clients that load skills from each discovery root (per docs/supported-formats.md). */
+const SKILL_ROOT_CLIENTS: Readonly<Record<string, readonly string[]>> = {
+  '.cursor': ['cursor'],
+  '.agents': ['cursor', 'codex'],
+  '.claude': ['claude'],
+  '.codex': ['codex'],
+};
+
+const WORD = /[\p{L}\p{N}][\p{L}\p{M}\p{N}]*/gu;
 
 const STOPWORDS = new Set(
   (
@@ -57,6 +83,10 @@ function compare(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+function token(word: string): string {
+  return word.normalize('NFC').toLowerCase();
+}
+
 function isAlwaysApplyRule(node: AgentNode): boolean {
   return node.kind === 'rule' && node.attributes.alwaysApply === true;
 }
@@ -65,9 +95,24 @@ function isInstructionLike(node: AgentNode): boolean {
   return node.kind === 'instruction' || isAlwaysApplyRule(node);
 }
 
+function isAgentsMd(entry: TextEntry): boolean {
+  return entry.node.kind === 'instruction' && basename(entry.path) === 'AGENTS.md';
+}
+
+function comparable(entry: TextEntry): boolean {
+  return entry.bytes <= MAX_TEXT_COMPARE_BYTES;
+}
+
+/** Frontmatter range from the Markdown parser (same rules as the adapters), if any. */
+function frontmatterRange(text: string): { start: number; end: number } | undefined {
+  if (!text.startsWith('---')) return undefined;
+  const fm = parseMarkdown(text).frontmatter;
+  return fm.status === 'none' ? undefined : fm.range;
+}
+
 /** Offset where the body starts (after frontmatter, if any). */
 function bodyStart(text: string): number {
-  return FRONTMATTER.exec(text)?.[0].length ?? 0;
+  return frontmatterRange(text)?.end ?? 0;
 }
 
 type Word = { word: string; offset: number };
@@ -75,7 +120,7 @@ type Word = { word: string; offset: number };
 function words(text: string, from: number): Word[] {
   const out: Word[] = [];
   for (const match of text.slice(from).matchAll(WORD)) {
-    out.push({ word: match[0].toLowerCase(), offset: from + (match.index ?? 0) });
+    out.push({ word: token(match[0]), offset: from + (match.index ?? 0) });
   }
   return out;
 }
@@ -131,12 +176,71 @@ function diagnostic(
   };
 }
 
+/**
+ * Collects diagnostics under the per-code cap and the per-check pair budget, and reports what was
+ * cut in `conflict-checks-capped` summaries.
+ */
+class Collector {
+  readonly diagnostics: GraphDiagnostic[] = [];
+  private readonly emitted = new Map<string, number>();
+  private readonly suppressed = new Map<string, number>();
+  private readonly pairCaps: { check: string; total: number }[] = [];
+
+  add(d: GraphDiagnostic): void {
+    const count = this.emitted.get(d.code) ?? 0;
+    if (count >= MAX_DIAGNOSTICS_PER_CODE) {
+      this.suppressed.set(d.code, (this.suppressed.get(d.code) ?? 0) + 1);
+      return;
+    }
+    this.emitted.set(d.code, count + 1);
+    this.diagnostics.push(d);
+  }
+
+  /** Pair budget for one check; `next()` is false once MAX_PAIRS_PER_CHECK pairs were compared. */
+  pairs(check: string, total: number): { next(): boolean } {
+    let compared = 0;
+    let recorded = false;
+    return {
+      next: () => {
+        if (compared < MAX_PAIRS_PER_CHECK) {
+          compared++;
+          return true;
+        }
+        if (!recorded) {
+          recorded = true;
+          this.pairCaps.push({ check, total });
+        }
+        return false;
+      },
+    };
+  }
+
+  finish(): GraphDiagnostic[] {
+    const out = this.diagnostics;
+    for (const { check, total } of this.pairCaps) {
+      out.push({
+        code: 'conflict-checks-capped',
+        message: `${check}: compared the first ${MAX_PAIRS_PER_CHECK} of up to ${total} candidate pairs (sorted by path); later pairs were not checked.`,
+        severity: 'info',
+      });
+    }
+    for (const [code, count] of [...this.suppressed].sort(([a], [b]) => compare(a, b))) {
+      out.push({
+        code: 'conflict-checks-capped',
+        message: `${code}: showing the first ${MAX_DIAGNOSTICS_PER_CODE} diagnostics; ${count} more were suppressed.`,
+        severity: 'info',
+      });
+    }
+    return out;
+  }
+}
+
+function pairCount(n: number): number {
+  return (n * (n - 1)) / 2;
+}
+
 /** Exact (`duplicate-instruction`) and 5-gram near duplicates (`near-duplicate-instruction`). */
-function duplicateInstructions(entries: readonly TextEntry[]): {
-  diagnostics: GraphDiagnostic[];
-  pairs: Set<string>;
-} {
-  const diagnostics: GraphDiagnostic[] = [];
+function duplicateInstructions(entries: readonly TextEntry[], out: Collector): Set<string> {
   const pairs = new Set<string>();
   const items = entries.filter((e) => isInstructionLike(e.node));
   const firstByHash = new Map<string, TextEntry>();
@@ -149,7 +253,7 @@ function duplicateInstructions(entries: readonly TextEntry[]): {
     }
     exact.add(entry.path);
     pairs.add(`${original.path}\u0000${entry.path}`);
-    diagnostics.push(
+    out.add(
       diagnostic(
         entry,
         'duplicate-instruction',
@@ -160,15 +264,17 @@ function duplicateInstructions(entries: readonly TextEntry[]): {
   }
 
   const shingled = items
-    .filter((e) => !exact.has(e.path))
+    .filter((e) => !exact.has(e.path) && comparable(e))
     .map((entry) => ({ entry, map: shingles(entry.text) }))
     .filter((s) => s.map.size >= MIN_SHINGLES)
     .map((s) => ({ ...s, set: keySet(s.map) }));
+  const budget = out.pairs('near-duplicate-instruction', pairCount(shingled.length));
   for (let i = 0; i < shingled.length; i++) {
     for (let j = i + 1; j < shingled.length; j++) {
       const a = shingled[i];
       const b = shingled[j];
       if (!a || !b || a.entry.contentHash === b.entry.contentHash) continue;
+      if (!budget.next()) return pairs;
       const score = jaccard(a.set, b.set);
       if (score < NEAR_DUPLICATE_JACCARD) continue;
       pairs.add(`${a.entry.path}\u0000${b.entry.path}`);
@@ -176,7 +282,7 @@ function duplicateInstructions(entries: readonly TextEntry[]): {
       for (const [key, offset] of b.map) {
         if (a.set.has(key) && (first === undefined || offset < first)) first = offset;
       }
-      diagnostics.push(
+      out.add(
         diagnostic(
           b.entry,
           'near-duplicate-instruction',
@@ -187,48 +293,72 @@ function duplicateInstructions(entries: readonly TextEntry[]): {
       );
     }
   }
-  return { diagnostics, pairs };
+  return pairs;
 }
 
 function descriptionTokens(description: string): Set<string> {
-  return new Set((description.toLowerCase().match(WORD) ?? []).filter((w) => !STOPWORDS.has(w)));
+  return new Set((description.match(WORD) ?? []).map(token).filter((w) => !STOPWORDS.has(w)));
 }
 
-/** `similar-skill-descriptions`: skills an agent may struggle to choose between. */
-function similarSkillDescriptions(entries: readonly TextEntry[]): GraphDiagnostic[] {
-  const diagnostics: GraphDiagnostic[] = [];
+function skillClients(node: AgentNode): readonly string[] {
+  return SKILL_ROOT_CLIENTS[String(node.attributes.root ?? '')] ?? [];
+}
+
+function descriptionOffset(entry: TextEntry): number | undefined {
+  const range = frontmatterRange(entry.text);
+  return range ? frontmatterKeyOffset(entry.text, range, 'description') : undefined;
+}
+
+/**
+ * `similar-skill-descriptions` (warning): skills one client loads together and may struggle to
+ * choose between. `similar-skill-descriptions-cross-client` (info): same textual overlap, but no
+ * client loads both, so activation is not ambiguous.
+ */
+function similarSkillDescriptions(entries: readonly TextEntry[], out: Collector): void {
   const skills = entries
     .filter((e) => e.node.kind === 'skill' && typeof e.node.attributes.description === 'string')
     .map((entry) => ({
       entry,
+      clients: skillClients(entry.node),
       tokens: descriptionTokens(String(entry.node.attributes.description)),
     }))
     .filter((s) => s.tokens.size >= MIN_DESCRIPTION_TOKENS);
+  const budget = out.pairs('similar-skill-descriptions', pairCount(skills.length));
   for (let i = 0; i < skills.length; i++) {
     for (let j = i + 1; j < skills.length; j++) {
       const a = skills[i];
       const b = skills[j];
       // Same name is already reported as skill-shadowed.
       if (!a || !b || a.entry.node.name === b.entry.node.name) continue;
+      if (!budget.next()) return;
       const score = jaccard(a.tokens, b.tokens);
       if (score < SKILL_DESCRIPTION_JACCARD) continue;
-      const key = /^description[ \t]*:/m.exec(b.entry.text.slice(0, bodyStart(b.entry.text)));
-      diagnostics.push(
-        diagnostic(
-          b.entry,
-          'similar-skill-descriptions',
-          `Description of skill "${b.entry.node.name}" overlaps skill "${a.entry.node.name}" (${a.entry.path}): token Jaccard ${score.toFixed(2)} ≥ ${SKILL_DESCRIPTION_JACCARD}; activation may be ambiguous.`,
-          'warning',
-          key?.index,
-        ),
+      const shared = a.clients.filter((c) => b.clients.includes(c));
+      const overlap = `Description of skill "${b.entry.node.name}" overlaps skill "${a.entry.node.name}" (${a.entry.path}): token Jaccard ${score.toFixed(2)} ≥ ${SKILL_DESCRIPTION_JACCARD}`;
+      out.add(
+        shared.length > 0
+          ? diagnostic(
+              b.entry,
+              'similar-skill-descriptions',
+              `${overlap}; both load in ${shared.join(', ')}, so activation may be ambiguous.`,
+              'warning',
+              descriptionOffset(b.entry),
+            )
+          : diagnostic(
+              b.entry,
+              'similar-skill-descriptions-cross-client',
+              `${overlap}; textual overlap only — no client loads both (${a.clients.join(', ') || 'unknown'} vs ${b.clients.join(', ') || 'unknown'}).`,
+              'info',
+              descriptionOffset(b.entry),
+            ),
       );
     }
   }
-  return diagnostics;
 }
 
 function normalizeLine(line: string): string {
   return line
+    .normalize('NFC')
     .trim()
     .replace(/^(?:[-*+>]|#{1,6}|\d+[.)])\s+/, '')
     .replace(/\s+/g, ' ')
@@ -249,76 +379,110 @@ function longLines(text: string): Map<string, number> {
   return out;
 }
 
-/** `rule-duplicates-agents-md`: always-apply rule repeating lines of an AGENTS.md that also applies. */
+/**
+ * `rule-duplicates-agents-md`: always-apply rule sharing lines with an AGENTS.md whose directory
+ * overlaps the rule's scope (either contains the other). Reports textual overlap only.
+ */
 function rulesDuplicatingAgentsMd(
   entries: readonly TextEntry[],
   skipPairs: ReadonlySet<string>,
-): GraphDiagnostic[] {
-  const diagnostics: GraphDiagnostic[] = [];
+  out: Collector,
+): void {
   const agents = entries
-    .filter((e) => e.node.kind === 'instruction' && basename(e.path) === 'AGENTS.md')
-    .map((entry) => ({ entry, lines: longLines(entry.text) }));
-  for (const rule of entries.filter((e) => isAlwaysApplyRule(e.node))) {
+    .filter((e) => isAgentsMd(e) && comparable(e))
+    .map((entry) => ({ entry, dir: dirname(entry.path), lines: longLines(entry.text) }));
+  const rules = entries.filter((e) => isAlwaysApplyRule(e.node) && comparable(e));
+  const budget = out.pairs('rule-duplicates-agents-md', rules.length * agents.length);
+  for (const rule of rules) {
     const ruleLines = longLines(rule.text);
-    const scope = String(rule.node.attributes.scope ?? '.') as RepoPath;
+    const scope = String(rule.node.attributes.scope ?? ROOT_DIR) as RepoPath;
     for (const agent of agents) {
-      if (!isWithin(scope, dirname(agent.entry.path))) continue;
+      if (!isWithin(scope, agent.dir) && !isWithin(agent.dir, scope)) continue;
       const [x, y] = [agent.entry.path, rule.path].sort(compare);
       if (skipPairs.has(`${x}\u0000${y}`)) continue;
-      const shared = [...ruleLines].filter(([line]) => agent.lines.has(line));
-      if (shared.length < MIN_SHARED_LINES) continue;
-      const first = Math.min(...shared.map(([, offset]) => offset));
-      diagnostics.push(
+      if (!budget.next()) return;
+      let shared = 0;
+      let first: number | undefined;
+      for (const [line, offset] of ruleLines) {
+        if (!agent.lines.has(line)) continue;
+        shared++;
+        if (first === undefined || offset < first) first = offset;
+      }
+      if (shared < MIN_SHARED_LINES) continue;
+      out.add(
         diagnostic(
           rule,
           'rule-duplicates-agents-md',
-          `Always-apply rule repeats ${shared.length} line(s) of ${agent.entry.path} (lines ≥ ${MIN_SHARED_LINE_CHARS} chars after normalizing); both are always in context.`,
+          `Always-apply rule shares ${shared} line(s) with ${agent.entry.path} (lines ≥ ${MIN_SHARED_LINE_CHARS} chars after normalizing); their scopes overlap, so the same text is kept twice and can drift.`,
           'warning',
           first,
         ),
       );
     }
   }
-  return diagnostics;
 }
 
 /**
- * `codex-project-doc-cap`: Codex concatenates AGENTS.md from the project root down to the working
- * directory and stops adding files once the combined size reaches `project_doc_max_bytes`
- * (32 KiB by default). Flags the AGENTS.md whose chain first crosses the default cap.
+ * `codex-project-doc-cap`: in each directory from the project root down to the working directory
+ * Codex uses the first non-empty of `AGENTS.override.md`, `AGENTS.md` (at most one file per
+ * directory) and stops adding files once the combined size reaches `project_doc_max_bytes`
+ * (32 KiB by default). Flags the file whose chain first crosses the default cap.
  */
-function codexProjectDocCap(entries: readonly TextEntry[]): GraphDiagnostic[] {
-  const docs = entries
-    .filter((e) => e.node.kind === 'instruction' && basename(e.path) === 'AGENTS.md')
-    .sort((a, b) => compare(a.path, b.path));
-  const diagnostics: GraphDiagnostic[] = [];
-  for (const doc of docs) {
-    const dir = dirname(doc.path);
-    const ancestors = docs.filter((d) => d !== doc && isWithin(dir, dirname(d.path)));
-    const before = ancestors.reduce((sum, d) => sum + d.bytes, 0);
+function codexProjectDocCap(
+  entries: readonly TextEntry[],
+  overrides: readonly CodexOverride[],
+  out: Collector,
+): void {
+  type Doc = { path: RepoPath; bytes: number; entry?: TextEntry };
+  const byDir = new Map<RepoPath, Doc>();
+  for (const entry of entries) {
+    if (isAgentsMd(entry) && entry.bytes > 0) {
+      byDir.set(dirname(entry.path), { path: entry.path, bytes: entry.bytes, entry });
+    }
+  }
+  for (const override of [...overrides].sort((a, b) => compare(a.path, b.path))) {
+    if (basename(override.path) !== CODEX_OVERRIDE_FILENAME || override.bytes === 0) continue;
+    byDir.set(dirname(override.path), { path: override.path, bytes: override.bytes });
+  }
+  for (const dir of [...byDir.keys()].sort(compare)) {
+    const doc = byDir.get(dir);
+    if (!doc) continue;
+    const ancestors: Doc[] = [];
+    for (let d = dir; d !== ROOT_DIR; ) {
+      d = dirname(d);
+      const ancestor = byDir.get(d);
+      if (ancestor) ancestors.unshift(ancestor);
+    }
+    let before = 0;
+    for (const a of ancestors) before += a.bytes;
     const total = before + doc.bytes;
     if (total <= CODEX_PROJECT_DOC_MAX_BYTES || before > CODEX_PROJECT_DOC_MAX_BYTES) continue;
     const chain = ancestors.length > 0 ? ` (with ${ancestors.map((d) => d.path).join(', ')})` : '';
-    diagnostics.push(
-      diagnostic(
-        doc,
-        'codex-project-doc-cap',
-        `Codex project docs reach ${total} bytes here${chain}, over the default project_doc_max_bytes of ${CODEX_PROJECT_DOC_MAX_BYTES}; Codex stops adding instructions at the cap.`,
-        'warning',
-      ),
+    const hasOverride = [...ancestors, doc].some(
+      (d) => basename(d.path) === CODEX_OVERRIDE_FILENAME,
+    );
+    const note = hasOverride
+      ? ` ${CODEX_OVERRIDE_FILENAME} replaces AGENTS.md in its directory.`
+      : '';
+    const message = `Codex project docs reach ${total} bytes here${chain}, over the default project_doc_max_bytes of ${CODEX_PROJECT_DOC_MAX_BYTES}; Codex stops adding instructions at the cap.${note}`;
+    out.add(
+      doc.entry
+        ? diagnostic(doc.entry, 'codex-project-doc-cap', message, 'warning')
+        : { code: 'codex-project-doc-cap', message, severity: 'warning', path: doc.path },
     );
   }
-  return diagnostics;
 }
 
 /** All H1 checks. Input order does not matter; output is sorted later by `buildGraph`. */
-export function conflictDiagnostics(input: readonly TextEntry[]): GraphDiagnostic[] {
+export function conflictDiagnostics(
+  input: readonly TextEntry[],
+  options: ConflictOptions = {},
+): GraphDiagnostic[] {
   const entries = [...input].sort((a, b) => compare(a.path, b.path));
-  const duplicates = duplicateInstructions(entries);
-  return [
-    ...duplicates.diagnostics,
-    ...similarSkillDescriptions(entries),
-    ...rulesDuplicatingAgentsMd(entries, duplicates.pairs),
-    ...codexProjectDocCap(entries),
-  ];
+  const out = new Collector();
+  const duplicatePairs = duplicateInstructions(entries, out);
+  similarSkillDescriptions(entries, out);
+  rulesDuplicatingAgentsMd(entries, duplicatePairs, out);
+  codexProjectDocCap(entries, options.codexOverrides ?? [], out);
+  return out.finish();
 }

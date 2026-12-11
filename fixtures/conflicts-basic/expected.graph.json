@@ -229,7 +229,7 @@
         }
       },
       "diagnostics": [
-        "similar-skill-descriptions"
+        "similar-skill-descriptions-cross-client"
       ]
     }
   ],
@@ -288,7 +288,7 @@
   "diagnostics": [
     {
       "code": "rule-duplicates-agents-md",
-      "message": "Always-apply rule repeats 3 line(s) of AGENTS.md (lines ≥ 40 chars after normalizing); both are always in context.",
+      "message": "Always-apply rule shares 3 line(s) with AGENTS.md (lines ≥ 40 chars after normalizing); their scopes overlap, so the same text is kept twice and can drift.",
       "severity": "warning",
       "path": ".cursor/rules/house-style.mdc",
       "nodeId": "rule:.cursor/rules/house-style.mdc",
@@ -306,9 +306,9 @@
       "path": ".cursor/rules/python-only.mdc"
     },
     {
-      "code": "similar-skill-descriptions",
-      "message": "Description of skill \"release-notes\" overlaps skill \"changelog-writer\" (.claude/skills/changelog-writer/SKILL.md): token Jaccard 0.67 ≥ 0.6; activation may be ambiguous.",
-      "severity": "warning",
+      "code": "similar-skill-descriptions-cross-client",
+      "message": "Description of skill \"release-notes\" overlaps skill \"changelog-writer\" (.claude/skills/changelog-writer/SKILL.md): token Jaccard 0.67 ≥ 0.6; textual overlap only — no client loads both (claude vs cursor).",
+      "severity": "info",
       "path": ".cursor/skills/release-notes/SKILL.md",
       "nodeId": "skill:.cursor/skills/release-notes",
       "span": {

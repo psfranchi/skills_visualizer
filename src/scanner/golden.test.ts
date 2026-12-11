@@ -151,7 +151,7 @@ describe('conflicts-basic (H1 deterministic checks)', () => {
     expect(graph.diagnostics.map((d) => `${d.code} ${d.path}`)).toEqual([
       'rule-duplicates-agents-md .cursor/rules/house-style.mdc',
       'glob-no-match .cursor/rules/python-only.mdc',
-      'similar-skill-descriptions .cursor/skills/release-notes/SKILL.md',
+      'similar-skill-descriptions-cross-client .cursor/skills/release-notes/SKILL.md',
       'duplicate-instruction packages/api/CLAUDE.md',
       'near-duplicate-instruction packages/web/AGENTS.md',
     ]);

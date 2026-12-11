@@ -1,5 +1,6 @@
 import {
   type AgentGraph,
+  basename,
   buildGraph,
   decodeUtf8Strict,
   type FileSource,
@@ -11,7 +12,17 @@ import {
 } from '../core';
 import type { ClientAdapter } from './adapter';
 import { multiEngineAdapter } from './adapters/multi';
-import { conflictDiagnostics, type TextEntry } from './conflicts';
+import {
+  CODEX_OVERRIDE_FILENAME,
+  type CodexOverride,
+  conflictDiagnostics,
+  type TextEntry,
+} from './conflicts';
+
+/** Appends without spreading (spread arguments overflow the call stack on huge arrays). */
+function append<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item);
+}
 
 /** Lists, classifies, parses, and builds the graph. Reads only; never writes or executes. */
 export async function scan(
@@ -21,7 +32,7 @@ export async function scan(
   const files = await source.list();
   const diagnostics: GraphDiagnostic[] = [...((await source.diagnostics?.()) ?? [])];
   const classified = adapter.classify(files);
-  diagnostics.push(...classified.diagnostics);
+  append(diagnostics, classified.diagnostics);
 
   const fragments: GraphFragment[] = [];
   const texts: TextEntry[] = [];
@@ -65,8 +76,14 @@ export async function scan(
       });
     }
   }
-  diagnostics.push(...(adapter.finalize?.(fragments) ?? []));
-  diagnostics.push(...conflictDiagnostics(texts));
+  append(diagnostics, adapter.finalize?.(fragments) ?? []);
+  const codexOverrides: CodexOverride[] = [];
+  for (const path of files) {
+    if (basename(path) !== CODEX_OVERRIDE_FILENAME) continue;
+    const bytes = await source.read(path);
+    if (bytes) codexOverrides.push({ path, bytes: bytes.length });
+  }
+  append(diagnostics, conflictDiagnostics(texts, { codexOverrides }));
   const enriched = adapter.enrich?.(fragments, files);
   if (enriched) fragments.push(enriched);
 
