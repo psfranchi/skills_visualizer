@@ -166,7 +166,16 @@ New zero-token diagnostics: duplicate/near-duplicate instruction files, Codex pr
 - **Determinism:** `packetId` = sha256 of schema version, tool version, budget, max pairs, rubric refs, the `--changed-only` baseline, and the scanned graph's nodes/edges/diagnostics (not the source id, so the checkout path does not matter). The fence nonce is derived from `packetId` (24 hex), so it is stable for the same bytes and cannot be predicted by file content that would have to contain it.
 - **`--changed-only`:** reads `manifest.json` (written by H3); new/changed files plus the partners of their pairs are packed, pairs between two unchanged files are dropped, other files are `omitted` ("unchanged since the last analysis"). Without a manifest it packs everything and says so on stderr.
 - **Rubric:** a minimal `rubrics/cross-client.rubric.md` (loading facts only from `docs/supported-formats.md`) and `rubric.ts` (frontmatter + hash only); H6 adds rule parsing and per-client rubrics.
-- **CLI:** `analyze prepare` always prints the JSON summary (`--json` accepted, no-op; the summary adds a `dir` field with the packet folder); writes go through `src/server/node/analysis-store.ts` (atomic, 0600; refuses a symlinked `.skills-visualizer/` or `packet/`), which also creates the nested `.gitignore`.
+- **CLI:** `analyze prepare` always prints the JSON summary (`--json` accepted, no-op). The summary adds `dir`, `indexTokensEst` (counted in `tokensTotal`) and `pairsCapped`.
+- **R1 hardening (PR #10):**
+  - `graph.json` is an allowlisted analysis graph (ids, kinds, names, engine, path, hash; edges; diagnostic codes/paths/lines). It has no attributes, frontmatter or diagnostic messages, and repo strings are redacted. It lives in `packet/graph.json` so one generation holds graph, index and parts.
+  - Part 0 lists diagnostic codes only.
+  - Secret-bearing paths are denied before any scanner read (never read, zero hash). Scan, hashes and packing share one byte snapshot.
+  - Paths or node ids that look like credentials are aliased (`redacted-path/<hash>`) and omitted.
+  - Body redaction masks complete quoted values, URL query values and YAML block/nested values under secret keys. URL scanning is linear.
+- **Store:** `src/server/node/analysis-store.ts` publishes one staged generation by rename swap. It re-verifies private, non-symlinked directories under the repo before each write, rename and delete, and creates files with O_EXCL|O_NOFOLLOW. Residual risk: Node has no `openat`, so a race between check and use remains.
+- **`--changed-only` baseline:** only files packed in parts listed in `partsCovered` (when the previous index has the same `packetId`). The baseline is discarded when the applicable rubric refs changed. The manifest is read only as a regular file ≤ 16 MiB with no symlink.
+- **Host reads part 0, not `index.json`** (deviation from §6 step 2): part 0 carries the inventory and pairs within the budget, while `index.json` is for tools and can exceed a part.
 
 ### H2.5 — Effective context per client (Improvement B)
 `context-stack.ts`: per client and directory, the ordered list of instruction/rule/skill nodes that apply (Claude: CLAUDE.md hierarchy + `@imports` + `.claude/rules` paths; Codex: AGENTS.md root→cwd + override; Cursor: rule modes + nested AGENTS.md) — only from verified docs, `verified:false` otherwise. `context` CLI, `/api/context`, `stacks` in the packet, `same-stack` pair reason.
