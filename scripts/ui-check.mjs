@@ -1039,6 +1039,50 @@ async function runCanvas(page, server) {
     `${header} -> ${collapsedMode} ${afterCollapse} -> ${expandedMode} ${afterExpand}`,
   );
 
+  // Filters that hide every item move focus to a labelled stand-in, never to the page body;
+  // showing items again moves it back to the graph's tab stop.
+  for (const mode of ['svg', 'canvas']) {
+    await page.goto('about:blank');
+    await page.goto(`${server.url}?render=${mode}`);
+    await page.waitForSelector('.graph-canvas g.node');
+    await settle();
+    await page.keyboard.press('Shift');
+    await page.locator('.graph-canvas g.node').first().focus();
+    await page.evaluate(() => {
+      window.location.hash = 'kind=-';
+    });
+    await page.waitForFunction(
+      () => document.querySelectorAll('.graph-canvas g.node').length === 0,
+    );
+    await settle(400);
+    const emptyFocus = await page.evaluate(() => {
+      const el = document.activeElement;
+      return {
+        stand: el?.classList.contains('empty-focus') ?? false,
+        label: el?.getAttribute('aria-label'),
+        tab: el?.getAttribute('tabindex'),
+      };
+    });
+    await page.evaluate(() => {
+      window.location.hash = '';
+    });
+    await page.waitForSelector('.graph-canvas g.node');
+    await settle(400);
+    const back = await page.evaluate(
+      () =>
+        document.activeElement?.matches('.graph-canvas g.node, .graph-canvas g.cluster-header') ??
+        false,
+    );
+    check(
+      `${mode}: hiding every item keeps focus in the graph (labelled stand-in), and it returns`,
+      emptyFocus.stand &&
+        emptyFocus.label === 'Graph, no visible items' &&
+        emptyFocus.tab === '0' &&
+        back,
+      JSON.stringify({ ...emptyFocus, back }),
+    );
+  }
+
   // Touch: a one-finger drag on a drawn node moves and pins it (D3 hands the drag a TouchEvent,
   // resolved by its identifier); touch is emulated through CDP for this part only.
   const cdp = await page.context().newCDPSession(page);

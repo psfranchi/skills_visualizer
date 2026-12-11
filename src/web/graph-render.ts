@@ -320,14 +320,50 @@ export function renderGraph(
   input: RenderInput,
   callbacks: { current: RenderCallbacks },
 ): void {
+  const doc = root.ownerDocument;
+  const before = doc.activeElement;
+  /** Item that had keyboard focus before this render (null: the empty-graph stand-in). */
+  const focused =
+    before && root.contains(before)
+      ? before.classList.contains(EMPTY_FOCUS_CLASS)
+        ? null
+        : (roving.get(root)?.focused ?? null)
+      : undefined;
+  drawGraph(root, input, callbacks);
+  if (focused === undefined) return;
+  // Keyboard focus was in the graph. When its element went away (renderer switch, filters,
+  // collapse) or is leaving (an exiting node), focus the item's new element, else the tab stop
+  // (the selection, else the first item), else the empty-graph stand-in: never the page body.
+  // This runs after the nodes are positioned, so the focus pan sees the right bounds.
+  const state = roving.get(root);
+  const active = doc.activeElement;
+  const stillThere =
+    active !== null &&
+    root.contains(active) &&
+    (focused === null
+      ? active.classList.contains(EMPTY_FOCUS_CLASS)
+      : state?.elements.get(focused) === active);
+  if (stillThere) return;
+  const target = rovingTabStop(state?.order ?? [], focused, input.selectedId);
+  const el =
+    (target === null ? undefined : state?.elements.get(target)) ??
+    root.querySelector<SVGGElement>(`g.${EMPTY_FOCUS_CLASS}`);
+  el?.focus({ preventScroll: true });
+}
+
+/** Class of the focusable stand-in drawn while no item is visible. */
+export const EMPTY_FOCUS_CLASS = 'empty-focus';
+export const EMPTY_FOCUS_LABEL = 'Graph, no visible items';
+
+function drawGraph(
+  root: SVGGElement,
+  input: RenderInput,
+  callbacks: { current: RenderCallbacks },
+): void {
   const mode = input.renderer ?? 'svg';
-  /** Item that had keyboard focus when the renderer switched (focus moves to its replacement). */
-  let refocus: string | null | undefined;
   if (renderers.get(root) !== mode) {
     // Switching renderer: full nodes and proxies have different children, so start clean.
     if (renderers.has(root)) {
-      const active = root.ownerDocument.activeElement;
-      if (active && root.contains(active)) refocus = roving.get(root)?.focused ?? null;
       select(root).selectAll('*').interrupt('layout').interrupt('exit');
       select(root).selectAll(':scope > *').remove();
     }
@@ -520,16 +556,19 @@ export function renderGraph(
   state.order = order;
   state.elements = elements;
   roving.set(root, state);
-  const stop = rovingTabStop(order, state.focused, input.selectedId);
-  updateTabStops(state, stop);
-  if (refocus !== undefined) {
-    // The focused item was replaced: focus its new element, or the tab stop when filtering
-    // removed it (the selection, else the first item), so keyboard users keep their place.
-    const target = rovingTabStop(order, refocus, input.selectedId);
-    const el = target === null ? undefined : elements.get(target);
-    if (el) el.focus({ preventScroll: true });
-    else root.ownerSVGElement?.focus({ preventScroll: true });
-  }
+  updateTabStops(state, rovingTabStop(order, state.focused, input.selectedId));
+  // With nothing visible the graph keeps one tab stop that says so (and takes focus there).
+  let empty = rootSel.select<SVGGElement>(`g.${EMPTY_FOCUS_CLASS}`);
+  if (order.length === 0) {
+    if (empty.empty()) {
+      empty = rootSel
+        .append('g')
+        .attr('class', EMPTY_FOCUS_CLASS)
+        .attr('tabindex', 0)
+        .attr('role', 'img')
+        .attr('aria-label', EMPTY_FOCUS_LABEL);
+    }
+  } else empty.remove();
   if (canvas) {
     nodeSel.each(function (d) {
       moveAttr(this, 'transform', `translate(${d.box.x},${d.box.y})`, 0, always);
