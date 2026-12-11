@@ -17,6 +17,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #20 | UI2 structure (clusters, semantic zoom, minimap, URL state, palette) | claude/opus | R1 reviewer+security codex/gpt-6 high + 5 screenshots · cross · 1H/11M/3L · 138k tok · CHANGES; R2 codex medium · 79k · MERGE-OK, 2 not fixed → escalated; R3 codex medium · 62k · all fixed, 3M/2L new → #21 · MERGE-OK | — | 2026-12-11 by agent | #21 |
 | #22 | H3 submit, validate, merge findings | claude/opus | R1 reviewer+security claude/opus fresh-context + claude/sonnet second opinion (Codex below floor) · same-family fallback · 1H/6M/7L/1N · $1.18 + $0.45 · CHANGES; R2 claude/sonnet · $0.27 · all fixed, 1M/3L new → #24 · MERGE-OK | — | 2026-12-11 by agent | #23 #24 |
 | #25 | UI3 context stack, client matrix, multi-client rings | claude/opus | R1 reviewer+security claude/opus fresh-context + claude/sonnet, both with screenshots (Codex quota unavailable) · same-family fallback · 1H/7M/5L · $1.51 + $0.35 · CHANGES; R2 claude/sonnet + screenshots · $0.28 · all fixed, ring legibility partial · MERGE-OK | — | 2026-12-11 by agent | #26 |
+| #27 | H4 findings in the viewer (incl. UI4) | claude/opus | R1 codex/gpt-6 high + screenshots · cross · 1H/8M/7L · 163k; R2 codex medium · 94k · MERGE-OK, 3 not fixed → escalated; R3 codex medium · 49k · lock rewrite 2H/1M new; arbiter claude/sonnet (inspected code) $0.16 → (b) remove auto stale-lock eviction | — | 2026-12-11 by agent | #24 closed, #28 #29 |
 
 ## Notes and lessons
 
@@ -39,6 +40,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: quota floor.** Codex weekly headroom fell to 28% after ~1.2M review tokens overnight; per rule 5 the next R1 falls back to fresh-context Opus + Sonnet. ai-quota's `reason` text once disagreed with `headroom_pct` (17% vs 41%): trust the numeric field.
 - **2026-12-11: same-family fallback (#22).** Opus (fresh context) and Sonnet independently found the same High (stored findings wiped on unreadable `accepted.json`); Sonnet added 3 Mediums Opus missed (invisible-char gaps, self-declared hosts, runId-keyed limit) at ~40% of Opus's cost — the cheap second opinion is worth keeping. Also: an orchestrator wait-loop bug (`pgrep -f` matched its own command line) stalled the pipeline ~30 min; use `wait <pid>` instead.
 - **2026-12-11: reviewers saw the orchestrator's visual hunch (#25).** The orchestrator flagged a tall empty bar from the screenshots; both reviewers confirmed it and traced it to the per-stack scale (Opus rated it High). Visual review by the orchestrator plus screenshots in the brief catches UX bugs that tests don't.
+- **2026-12-11: cut the feature, not patch it again (#27).** Each lock patch bred new races (move-aside window → pid + `.break` side lock → 2H/1M new in R3). The arbiter removed automatic stale-lock eviction instead of patching it a third time: removing the heuristic was the fix. Recovery after a crash is now manual, with a message that names the lock file (#28 tracks an explicit unlock).
 
 ## Decisions (arbiter)
 
