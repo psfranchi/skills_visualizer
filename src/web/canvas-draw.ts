@@ -5,8 +5,15 @@ import { ringArc } from './client-matrix';
 import { edgeShortLabel } from './edge-labels';
 import type { ClusterView } from './graph-render';
 import { pinPath } from './graph-render';
-import { nodeCardLines } from './node-card';
-import { inverseScale, LABEL_PX, labelScale, type ZoomLevel, zoomLevel } from './semantic-zoom';
+import { issueCountText, nodeCardLines } from './node-card';
+import {
+  inverseScale,
+  LABEL_PX,
+  labelScale,
+  SUMMARY_BELOW,
+  type ZoomLevel,
+  zoomLevel,
+} from './semantic-zoom';
 import { nodeCaption, polylineMidpoint, truncateLabel } from './shapes';
 import { SEVERITY_GLYPH } from './theme';
 
@@ -88,6 +95,8 @@ export interface DrawStats {
   edges: number;
   clusters: number;
   level: ZoomLevel;
+  /** Directory summaries drawn (far zoom, below {@link SUMMARY_BELOW}). */
+  summaries: number;
 }
 
 /** Graph-space rectangle visible in the view (plus a margin for labels and cards). */
@@ -158,7 +167,7 @@ export function drawScene(
     view.dpr * view.y,
   );
   const rect = visibleRect(view);
-  const stats: DrawStats = { nodes: 0, edges: 0, clusters: 0, level };
+  const stats: DrawStats = { nodes: 0, edges: 0, clusters: 0, level, summaries: 0 };
   for (const c of scene.clusters) {
     const b = c.box;
     if (!intersects(rect, b.x - b.w / 2, b.y - b.h / 2, b.x + b.w / 2, b.y + b.h / 2)) continue;
@@ -183,7 +192,116 @@ export function drawScene(
   }
   ctx.globalAlpha = 1;
   ctx.setLineDash([]);
+  if (view.k < SUMMARY_BELOW) {
+    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    const screen = { x0: 0, y0: 0, x1: view.width, y1: view.height };
+    for (const c of summaryClusters(scene.clusters, visibleRect(view, 0))) {
+      if (drawSummary(ctx, c, view, screen, tokens)) stats.summaries++;
+    }
+  }
   return stats;
+}
+
+/**
+ * The topmost visible directory groups: the top-level clusters in view, descending while only
+ * one (expanded, with sub-clusters) is in view, so a repository under one `packages/` folder
+ * summarises its areas rather than one box.
+ */
+export function summaryClusters(clusters: readonly ClusterView[], rect: Rect): ClusterView[] {
+  const ids = new Set(clusters.map((c) => c.box.id));
+  const children = new Map<string | null, ClusterView[]>();
+  for (const c of clusters) {
+    const parent = c.parent !== null && ids.has(c.parent) ? c.parent : null;
+    const list = children.get(parent) ?? [];
+    list.push(c);
+    children.set(parent, list);
+  }
+  const inView = (list: readonly ClusterView[]) =>
+    list.filter((c) => {
+      const b = c.box;
+      return intersects(rect, b.x - b.w / 2, b.y - b.h / 2, b.x + b.w / 2, b.y + b.h / 2);
+    });
+  let visible = inView(children.get(null) ?? []);
+  for (let depth = 0; depth < 32; depth++) {
+    const only = visible.length === 1 ? visible[0] : undefined;
+    const below = only && !only.box.collapsed ? inView(children.get(only.box.id) ?? []) : [];
+    if (below.length === 0) break;
+    visible = below;
+  }
+  return visible;
+}
+
+/** Screen pixels of a directory summary (name, then count and issues). */
+const SUMMARY_PX = { name: 13, detail: 11, padX: 8, padY: 6, gap: 3, minBox: 48 };
+
+/** One readable summary pill centred on its cluster (clamped into the view); false if skipped. */
+function drawSummary(
+  ctx: CanvasRenderingContext2D,
+  c: ClusterView,
+  view: DrawView,
+  screen: Rect,
+  t: Tokens,
+): boolean {
+  const b = c.box;
+  const w = b.w * view.k;
+  const h = b.h * view.k;
+  if (w < SUMMARY_PX.minBox || h < SUMMARY_PX.minBox / 2) return false;
+  const cx0 = b.x * view.k + view.x;
+  const cy0 = b.y * view.k + view.y;
+  const issues = issueCountText(c.summary.counts);
+  const detail = `${c.summary.size} nodes${issues ? ` · ${issues}` : ''}`;
+  ctx.font = `650 ${SUMMARY_PX.name}px ${t['font-sans']}`;
+  const maxText = Math.max(24, w - SUMMARY_PX.padX * 2);
+  const name = fitText(ctx, b.label, maxText);
+  const nameW = ctx.measureText(name).width;
+  ctx.font = `500 ${SUMMARY_PX.detail}px ${t['font-sans']}`;
+  const detailText = fitText(ctx, detail, maxText);
+  const detailW = ctx.measureText(detailText).width;
+  const pw = Math.max(nameW, detailW) + SUMMARY_PX.padX * 2;
+  const ph = SUMMARY_PX.name + SUMMARY_PX.detail + SUMMARY_PX.gap + SUMMARY_PX.padY * 2;
+  // Keep the pill inside both its cluster and the view while the cluster is partly off screen.
+  const left = Math.max(cx0 - w / 2, screen.x0);
+  const right = Math.min(cx0 + w / 2, screen.x1);
+  const top = Math.max(cy0 - h / 2, screen.y0);
+  const bottom = Math.min(cy0 + h / 2, screen.y1);
+  if (right - left < pw || bottom - top < ph) return false;
+  const cx = Math.min(Math.max((left + right) / 2, left + pw / 2), right - pw / 2);
+  const cy = Math.min(Math.max((top + bottom) / 2, top + ph / 2), bottom - ph / 2);
+  const x = cx - pw / 2;
+  const y = cy - ph / 2;
+  ctx.globalAlpha = 0.94;
+  roundRect(ctx, x, y, pw, ph, 6);
+  ctx.fillStyle = t.surface;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+  ctx.lineWidth = 1;
+  const worst = c.summary.worst;
+  ctx.strokeStyle =
+    worst === 'error' || worst === 'warning' ? t[`severity-${worst}`] : t['border-strong'];
+  ctx.stroke();
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = t['cluster-title'];
+  ctx.font = `650 ${SUMMARY_PX.name}px ${t['font-sans']}`;
+  ctx.fillText(name, cx, y + SUMMARY_PX.padY);
+  ctx.fillStyle = t.muted;
+  ctx.font = `500 ${SUMMARY_PX.detail}px ${t['font-sans']}`;
+  ctx.fillText(detailText, cx, y + SUMMARY_PX.padY + SUMMARY_PX.name + SUMMARY_PX.gap);
+  return true;
+}
+
+/** `text`, cut with an ellipsis to fit `max` pixels in the current font. */
+function fitText(ctx: CanvasRenderingContext2D, text: string, max: number): string {
+  if (ctx.measureText(text).width <= max) return text;
+  let lo = 0;
+  let hi = text.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (ctx.measureText(`${text.slice(0, mid)}…`).width <= max) lo = mid;
+    else hi = mid - 1;
+  }
+  return `${text.slice(0, lo)}…`;
 }
 
 function roundRect(

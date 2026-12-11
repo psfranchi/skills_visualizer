@@ -3139,3 +3139,10 @@ fieldset.sidebar-tabs {
   min-width: 0;
   margin: 8px 8px 0;
 }
+
+/* Canvas mode, below SUMMARY_BELOW: the canvas draws one readable summary per top directory
+   group, so the (unreadably small) titles step aside unless keyboard focus is on them. */
+.graph-canvas.canvas-mode .zoom-summary .cluster-head:not(:focus-within) .cluster-title,
+.graph-canvas.canvas-mode .zoom-summary .cluster-head:not(:focus-within) .cluster-kinds {
+  opacity: 0;
+}

@@ -8,11 +8,13 @@ import {
   edgeAlpha,
   nodeAlpha,
   readTokens,
+  summaryClusters,
   type Tokens,
   visibleRect,
 } from './canvas-draw';
 import { buildScene, type SceneEdge, type SceneNode } from './canvas-scene';
 import type { RenderInput } from './graph-render';
+import { SUMMARY_BELOW } from './semantic-zoom';
 
 /** Context stub that records style assignments and text draws. */
 function recorder() {
@@ -201,5 +203,52 @@ describe('tokens and view', () => {
       x1: 250,
       y1: 100,
     });
+  });
+});
+
+describe('directory summaries (far zoom)', () => {
+  const cluster = (id: string, parent: string | null, x: number, w = 2000, collapsed = false) => ({
+    box: { id, label: id, depth: parent ? 1 : 0, collapsed, size: 9, x, y: 0, w, h: 1200 },
+    summary: {
+      size: 9,
+      issues: 0,
+      counts: {},
+      kinds: [],
+      worst: null,
+      directWorst: null,
+    },
+    parent,
+    path: id,
+  });
+  const all = { x0: -1e6, y0: -1e6, x1: 1e6, y1: 1e6 };
+
+  it('summarises the topmost groups, descending through a lone top folder', () => {
+    const tree = [
+      cluster('packages', null, 0, 9000),
+      cluster('api', 'packages', -2000),
+      cluster('web', 'packages', 2000),
+    ];
+    expect(summaryClusters(tree as never, all).map((c) => c.box.id)).toEqual(['api', 'web']);
+    const two = [cluster('a', null, -3000), cluster('b', null, 3000), cluster('a1', 'a', -3000)];
+    expect(summaryClusters(two as never, all).map((c) => c.box.id)).toEqual(['a', 'b']);
+    // A collapsed lone folder is its own summary; out-of-view groups are left out.
+    const folded = [cluster('packages', null, 0, 9000, true), cluster('api', 'packages', 0)];
+    expect(summaryClusters(folded as never, all).map((c) => c.box.id)).toEqual(['packages']);
+    const view = { x0: 1000, y0: -10, x1: 5000, y1: 10 };
+    expect(summaryClusters(two as never, view).map((c) => c.box.id)).toEqual(['b']);
+  });
+
+  it('draws readable summaries only below SUMMARY_BELOW', () => {
+    const scene = buildScene({
+      ...input,
+      clusters: [cluster('api', null, -2000), cluster('web', null, 2000)] as never,
+    });
+    const view = (k: number) => ({ k, x: 800, y: 500, width: 1600, height: 1000, dpr: 1 });
+    const far = recorder();
+    const stats = drawScene(far.ctx, scene, view(SUMMARY_BELOW * 0.8), env());
+    expect(stats.summaries).toBe(2);
+    expect(far.texts).toEqual(expect.arrayContaining(['api', 'web', '9 nodes']));
+    const near = recorder();
+    expect(drawScene(near.ctx, scene, view(SUMMARY_BELOW * 1.2), env()).summaries).toBe(0);
   });
 });

@@ -23,7 +23,7 @@ import {
 } from './graph-render';
 import { HOVER_CARD_ID } from './HoverCard';
 import { Minimap, type ViewStore, viewStore } from './Minimap';
-import { inverseScale, labelScale, ZOOM_LEVELS, zoomLevel } from './semantic-zoom';
+import { inverseScale, labelScale, SUMMARY_BELOW, ZOOM_LEVELS, zoomLevel } from './semantic-zoom';
 import { motionDuration } from './theme';
 import { boundViewport } from './url-state';
 
@@ -335,6 +335,8 @@ export function GraphCanvas({
         const level = zoomLevel(t.k);
         const g = select(root).attr('transform', t.toString());
         for (const l of ZOOM_LEVELS) g.classed(`zoom-${l}`, l === level);
+        // Canvas mode draws directory summaries below this scale (the titles step aside).
+        g.classed('zoom-summary', t.k < SUMMARY_BELOW);
         g.style('--inv-k', String(Math.min(MAX_TITLE_SCALE, inverseScale(t.k))));
         applyLabelScale(root, level === 'far' ? 1 : labelScale(t.k));
         store.set({ ...store.get(), k: t.k, x: t.x, y: t.y });
