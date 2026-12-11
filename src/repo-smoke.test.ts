@@ -15,6 +15,7 @@ describe('smoke: scanning this repository', async () => {
       'instruction:AGENTS.md',
       'instruction:CLAUDE.md',
       'skill:.agents/skills/stack-commands',
+      'skill:.agents/skills/skills-visualizer',
       'agent:.claude/agents/builder.md',
       'skill:.cursor/skills/stack-commands',
       'skill:.cursor/skills/explore-codebase',

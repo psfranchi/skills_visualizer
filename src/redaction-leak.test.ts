@@ -149,4 +149,51 @@ describe('end to end: analysis packet never carries secrets', () => {
       expect(packed).toContain('[redacted]');
     }
   });
+
+  it('keeps them out of report.md, even from a host that echoes a secret in its prose', async () => {
+    const cli = async (args: string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const io: CliIo = { stdout: (t) => out.push(t), stderr: (t) => err.push(t), cwd: repo };
+      return { code: await run(args, io), text: out.join('') + err.join('') };
+    };
+    expect((await cli(['analyze', 'prepare', '.'])).code).toBe(0);
+    const state = path.join(repo, '.skills-visualizer');
+    const index = JSON.parse(await readFile(path.join(state, 'packet', 'index.json'), 'utf8'));
+    const hash = index.inventory.find((e: { path: string }) => e.path === 'AGENTS.md').contentHash;
+    const inbox = path.join(state, 'findings', 'inbox', 'leak-1.json');
+    await writeFile(
+      inbox,
+      JSON.stringify({
+        schemaVersion: 1,
+        packetId: index.packetId,
+        runId: 'leak-1',
+        producedBy: { client: 'claude' },
+        coverage: { partsRead: index.parts.map((p: { n: number }) => p.n) },
+        findings: [
+          {
+            kind: 'dangling-intent',
+            severity: 'info',
+            title: `Setup heading with password: ${S}R1`,
+            rationale: `The host echoes export GITHUB_TOKEN=${S}R2 and curl -H "Authorization: Bearer ${S}R3".`,
+            clients: ['claude'],
+            rubricRefs: [],
+            confidence: 0.5,
+            citations: [{ path: 'AGENTS.md', contentHash: hash, quote: '# Setup', role: 'a' }],
+          },
+        ],
+      }),
+    );
+    await cli(['analyze', 'submit', inbox, '.']);
+    const report = await cli(['report', '.']);
+    const text = await readFile(path.join(state, 'report.md'), 'utf8');
+    expect(text).toContain('Skills Visualizer report');
+    // The finding was accepted and listed (redacted), not silently dropped.
+    expect(text).toContain('Setup heading');
+    for (const output of [text, report.text]) {
+      expect(output).not.toContain(LEAK_MARKER);
+      expect(output).not.toContain(S);
+      expect(output).not.toContain(repo);
+    }
+  });
 });
