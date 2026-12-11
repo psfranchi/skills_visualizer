@@ -18,6 +18,8 @@ import {
   readManifest,
   readResults,
   readTriage,
+  rubricOverrideState,
+  rubricOverridesAllowedByEnv,
   StateBusyError,
   TriageTooLargeError,
   TriageUnreadableError,
@@ -31,6 +33,11 @@ export interface LocalServicesOptions {
   stateDir?: string;
   /** Defaults to `LocalFileSource.open`; tests substitute failing or memory sources. */
   openSource?: (realRoot: string) => Promise<FileSource>;
+  /**
+   * H6: apply the repo's rubric overrides. Defaults to the opt-in env var
+   * (`SKILLS_VISUALIZER_ALLOW_RUBRIC_OVERRIDES=1`); config.json can never turn it on.
+   */
+  allowRubricOverrides?: boolean;
 }
 
 /** Local services over a directory; view state is written outside the repo; skills may be edited. */
@@ -42,10 +49,11 @@ export async function createLocalServices(
   const openSource = options.openSource ?? ((dir: string) => LocalFileSource.open(dir));
   let source = await openSource(realRoot);
   let graph: Promise<AgentGraph> | undefined;
-  // Shipped rubrics plus the repo's overrides (H6), read per request: an override edit shows
-  // up (as a rubric change) without a restart. Secret-bearing paths are denied before any read,
-  // and each read is capped.
-  const repoRubrics = () => loadRepoRubrics(realRoot, overrideReader(source));
+  // Shipped rubrics plus, only with the user's opt-in, the repo's overrides (H6), read per
+  // request: an override edit shows up (as a rubric change) without a restart. Secret-bearing
+  // paths are denied before any read, and each read is capped.
+  const allowOverrides = options.allowRubricOverrides ?? rubricOverridesAllowedByEnv(process.env);
+  const repoRubrics = () => loadRepoRubrics(realRoot, overrideReader(source), { allowOverrides });
   const store = new ViewStateStore(viewStateFile(options.stateDir ?? stateBaseDir(), realRoot));
 
   return {
@@ -102,6 +110,7 @@ export async function createLocalServices(
         rules: rubrics.flatMap(rubricRules),
       };
     },
+    rubricOverrides: async () => rubricOverrideState(await repoRubrics()),
     manifest: () => readManifest(realRoot),
     // Both files from one generation; unreadable results serve no findings and an
     // `unreadable` status (the CLI `status` exits 1).

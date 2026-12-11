@@ -9,12 +9,7 @@ import {
   preparePacket,
   SnapshotSource,
 } from '../analysis/packet';
-import {
-  type LoadedRubric,
-  type RubricRule,
-  rubricApplies,
-  rubricClients,
-} from '../analysis/rubric';
+import { type RubricRule, rubricApplies, rubricClients } from '../analysis/rubric';
 import {
   CLIENTS,
   type Client,
@@ -39,10 +34,14 @@ import {
   loadRepoRubrics,
   overrideReader,
   PACKET_DIR,
+  RUBRIC_OVERRIDES_ENV,
+  RUBRIC_OVERRIDES_FLAG,
   type RubricSet,
   readBaseline,
   readResults,
   readTriage,
+  rubricOverrideState,
+  rubricOverridesAllowedByEnv,
   STATE_DIR,
   submitFindings,
   writePacket,
@@ -57,6 +56,7 @@ const USAGE = `Usage:
   skills-visualizer dev [dir] [--port <n>]
   skills-visualizer serve [dir] [--port <n>]
   skills-visualizer analyze prepare [dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only]
+                                    [--allow-rubric-overrides]
   skills-visualizer analyze submit <file|-> [dir]
   skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]
   skills-visualizer status [dir] [--json]   (exit 0 up to date, 3 stale / unanalysed / never)
@@ -70,6 +70,8 @@ export interface CliIo {
   cwd: string;
   /** Standard input chunks (`analyze submit -`); absent means no stdin. */
   stdin?: () => AsyncIterable<Uint8Array>;
+  /** Environment (H6 rubric-override opt-in); absent means no opt-in. */
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 export function parseCommand(argv: readonly string[]): Command | null {
@@ -138,6 +140,8 @@ export interface AnalyzePrepareArgs {
   budget?: number;
   maxPairs?: number;
   changedOnly: boolean;
+  /** H6: apply the repo's rubric overrides (`--allow-rubric-overrides`; off by default). */
+  allowRubricOverrides?: boolean;
 }
 
 function parseCount(value: string | undefined, min: number, max: number): number | null {
@@ -146,7 +150,10 @@ function parseCount(value: string | undefined, min: number, max: number): number
   return n >= min && n <= max ? n : null;
 }
 
-/** `[dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only] [--json]`; dir defaults to `.`. */
+/**
+ * `[dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only] [--allow-rubric-overrides]
+ * [--json]`; dir defaults to `.`.
+ */
 export function parseAnalyzePrepareArgs(args: readonly string[]): AnalyzePrepareArgs | null {
   const parsed: AnalyzePrepareArgs = { dir: '.', changedOnly: false };
   let dir: string | undefined;
@@ -162,8 +169,12 @@ export function parseAnalyzePrepareArgs(args: readonly string[]): AnalyzePrepare
       if (n === null) return null;
       if (flag === '--budget') parsed.budget = n;
       else parsed.maxPairs = n;
-    } else if ((flag === '--changed-only' || flag === '--json') && inline === undefined) {
+    } else if (
+      (flag === '--changed-only' || flag === '--json' || flag === RUBRIC_OVERRIDES_FLAG) &&
+      inline === undefined
+    ) {
       if (flag === '--changed-only') parsed.changedOnly = true;
+      if (flag === RUBRIC_OVERRIDES_FLAG) parsed.allowRubricOverrides = true;
     } else if (arg !== '' && dir === undefined && !arg.startsWith('--')) {
       dir = arg;
     } else {
@@ -331,8 +342,12 @@ async function runAnalyzeSubmit(args: readonly string[], io: CliIo): Promise<num
   const result = await submitFindings(root, {
     json,
     read: (repoPath) => source.read(repoPath),
-    // Loaded under the submit lock (H6), so a rubric edit after prepare is caught.
-    rubrics: () => repoRubrics(root, local, io, 'analyze submit'),
+    // Loaded under the submit lock (H6), so a rubric edit after prepare is caught. The
+    // overrides are read only when the packet was prepared with them (its opt-in).
+    rubrics: async () =>
+      (await repoRubrics(root, local, io, 'analyze submit', overridesAllowed(io))).rubrics,
+    overrideRubrics: async () =>
+      (await repoRubrics(root, local, io, 'analyze submit', true)).rubrics,
     toolVersion: TOOL_VERSION,
   });
   if (!result.ok) return rejectRun(result.reason, result.detail);
@@ -366,9 +381,18 @@ async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
   if (baseline === null) {
     io.stderr('analyze prepare: no previous analysis (manifest.json); packing every file.');
   }
+  const rubricSet = await repoRubrics(
+    root,
+    source,
+    io,
+    'analyze prepare',
+    parsed.allowRubricOverrides === true || overridesAllowed(io),
+  );
+  if (rubricSet.ignored > 0)
+    io.stderr(`analyze prepare: ${ignoredOverridesNote(rubricSet.ignored)}`);
   const packet = await preparePacket(source, {
     toolVersion: TOOL_VERSION,
-    rubrics: await repoRubrics(root, source, io, 'analyze prepare'),
+    rubrics: rubricSet.rubrics,
     ...(parsed.budget === undefined ? {} : { budgetTokens: parsed.budget }),
     ...(parsed.maxPairs === undefined ? {} : { maxPairs: parsed.maxPairs }),
     ...(baseline ? { baseline } : {}),
@@ -467,6 +491,13 @@ export function formatStatus(status: StatusResponse): string {
   if (rubricsTotal > rubricsListed) {
     lines.push(`  rubric:     … and ${rubricsTotal - rubricsListed} more`);
   }
+  if (status.rubricOverrides) {
+    const { configured, applied } = status.rubricOverrides;
+    lines.push(
+      `  overrides:  ${configured} rubric override${configured === 1 ? '' : 's'} ` +
+        (applied ? 'applied (repo-authored)' : `not applied (opt-in: ${RUBRIC_OVERRIDES_ENV}=1)`),
+    );
+  }
   if (status.findings.total > 0) {
     lines.push(
       `  findings:   ${status.findings.total} stored, ${status.findings.stale} stale` +
@@ -529,8 +560,9 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
     if (triage.state === 'unreadable') {
       io.stderr(`status: ${STATE_DIR}/triage.json is unreadable; dismissed findings not counted.`);
     }
-    const rubrics = (await repoRubrics(root, source, io, 'status')).map((r) => r.ref);
-    const status = analysisStatus({
+    const rubricSet = await repoRubrics(root, source, io, 'status', overridesAllowed(io));
+    const rubrics = rubricSet.rubrics.map((r) => r.ref);
+    const status: StatusResponse = analysisStatus({
       manifest,
       graph,
       findings: servedFindings(
@@ -544,6 +576,8 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
       unpacked: await unpackedNewFiles(graph, manifest, (p) => source.read(p as RepoPath)),
       paths: await source.list(),
     });
+    const overrides = rubricOverrideState(rubricSet);
+    if (overrides.configured > 0) status.rubricOverrides = overrides;
     io.stdout(parsed.json ? `${terminalJson(status)}\n` : formatStatus(status));
     return status.upToDate ? 0 : STATUS_EXIT_STALE;
   } catch (error) {
@@ -570,19 +604,34 @@ export function rubricSetWarnings(set: RubricSet): string[] {
   return warnings;
 }
 
+/** True when the environment opts in to repo rubric overrides (H6; config.json cannot). */
+function overridesAllowed(io: CliIo): boolean {
+  return rubricOverridesAllowedByEnv(io.env ?? {});
+}
+
+/** The one line telling the user that configured overrides were not applied and how to opt in. */
+export function ignoredOverridesNote(count: number): string {
+  return (
+    `${count} rubric override${count === 1 ? '' : 's'} in ${STATE_DIR}/config.json not applied (opt-in); ` +
+    `shipped rules used. Enable with \`analyze prepare ${RUBRIC_OVERRIDES_FLAG}\` or ${RUBRIC_OVERRIDES_ENV}=1.`
+  );
+}
+
 /**
- * Shipped rubrics plus the repo's overrides (H6). Override files are read through a source that
- * denies secret-bearing paths; problems are printed on stderr and never stop the command.
+ * Shipped rubrics plus, only with the user's opt-in, the repo's overrides (H6). Override files
+ * are read through a source that denies secret-bearing paths; problems are printed on stderr
+ * and never stop the command.
  */
 async function repoRubrics(
   root: string,
   source: FileSource,
   io: CliIo,
   command: string,
-): Promise<LoadedRubric[]> {
-  const set = await loadRepoRubrics(root, overrideReader(source));
+  allowOverrides: boolean,
+): Promise<RubricSet> {
+  const set = await loadRepoRubrics(root, overrideReader(source), { allowOverrides });
   for (const warning of rubricSetWarnings(set)) io.stderr(`${command}: ${warning}`);
-  return set.rubrics;
+  return set;
 }
 
 export interface RubricsArgs {
@@ -635,8 +684,11 @@ async function runRubrics(args: readonly string[], io: CliIo): Promise<number> {
   const root = path.resolve(io.cwd, parsed.dir);
   const local = await LocalFileSource.open(root);
   const source = new SnapshotSource(local);
-  const set = await loadRepoRubrics(root, overrideReader(local));
+  const set = await loadRepoRubrics(root, overrideReader(local), {
+    allowOverrides: overridesAllowed(io),
+  });
   for (const warning of rubricSetWarnings(set)) io.stderr(`rubrics: ${warning}`);
+  const overrideState = rubricOverrideState(set);
   // Every string may come from a repo override: display form for text, escaped JSON otherwise.
   const text = (value: string) => toDisplayText(value).replace(/[\r\n]+/g, ' ');
 
@@ -658,7 +710,9 @@ async function runRubrics(args: readonly string[], io: CliIo): Promise<number> {
       overridden: r.rules.filter((rule) => rule.overriddenBy).length,
     }));
     if (parsed.json) {
-      io.stdout(`${terminalJson({ config: set.config, rubrics, overrides: set.overrides })}\n`);
+      io.stdout(
+        `${terminalJson({ config: set.config, rubrics, overrides: set.overrides, overrideState })}\n`,
+      );
       return 0;
     }
     const lines = rubrics.map(
@@ -667,6 +721,7 @@ async function runRubrics(args: readonly string[], io: CliIo): Promise<number> {
         `overridden=${r.overridden}  verifiedAt=${r.verifiedAt}  applies=${r.appliesHere ? 'yes' : 'no'}  ` +
         `hash=${r.hash.slice(0, 12)}`,
     );
+    if (!overrideState.applied) lines.push(ignoredOverridesNote(overrideState.configured));
     for (const o of set.overrides) {
       lines.push(
         `override ${JSON.stringify(text(o.path))}: ${o.applied ? `applied (${o.rules.join(', ')})` : `skipped (${o.problem ?? 'invalid'})`}`,
@@ -794,5 +849,6 @@ if (import.meta.main) {
     stderr: (text) => process.stderr.write(`${text}\n`),
     cwd: process.env.INIT_CWD ?? process.cwd(),
     stdin: () => process.stdin,
+    env: process.env,
   });
 }

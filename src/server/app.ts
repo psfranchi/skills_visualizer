@@ -99,6 +99,11 @@ export interface Services {
    * snapshots (an override edited between two reads). Preferred over the two calls above.
    */
   rubricSnapshot?(): Promise<{ versions: ShippedRubric[]; rules: RubricRuleText[] }>;
+  /**
+   * H6: how many rubric overrides config.json lists and whether they are applied (only with the
+   * user's opt-in); `/api/status` reports them as `rubricOverrides`.
+   */
+  rubricOverrides?(): Promise<{ configured: number; applied: boolean }>;
   /** The last analysis' manifest, or null (H4 `/api/status`). */
   manifest?(): Promise<Manifest | null>;
   /**
@@ -370,6 +375,8 @@ function createApiApp(services: Services, authToken: string | undefined) {
         ),
         paths: await services.source().list(),
       });
+      const overrides = await services.rubricOverrides?.();
+      if (overrides && overrides.configured > 0) body.rubricOverrides = overrides;
       return c.json(body);
     })
     .post(

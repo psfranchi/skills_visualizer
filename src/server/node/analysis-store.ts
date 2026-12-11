@@ -103,12 +103,37 @@ export async function loadShippedRubrics(dir: string = RUBRICS_DIR): Promise<Loa
 export const MAX_CONFIG_BYTES = 64 * 1024;
 
 export interface RubricSet {
-  /** Shipped rubrics with the repo's overrides applied (what prepare, submit and status use). */
+  /**
+   * The rubrics in effect: shipped, with the repo's overrides applied only when the user opted
+   * in (`allowOverrides`).
+   */
   rubrics: LoadedRubric[];
   /** `absent`: no config.json; `invalid`: unreadable or not `AnalysisConfigSchema` (no overrides). */
   config: 'absent' | 'ok' | 'invalid';
-  /** One entry per `config.rubricOverrides` path, in order. */
+  /** One entry per `config.rubricOverrides` path, in order (empty when not opted in). */
   overrides: OverrideResult[];
+  /**
+   * `config.rubricOverrides` paths not applied because the user did not opt in (never read).
+   * 0 when opted in or none are configured.
+   */
+  ignored: number;
+}
+
+/** Env var that opts in to repo rubric overrides (H6); `1` only. A committed file cannot. */
+export const RUBRIC_OVERRIDES_ENV = 'SKILLS_VISUALIZER_ALLOW_RUBRIC_OVERRIDES';
+/** `analyze prepare` flag that opts in to repo rubric overrides (H6). */
+export const RUBRIC_OVERRIDES_FLAG = '--allow-rubric-overrides';
+
+/** True when the environment opts in to repo rubric overrides (exactly `1`). */
+export function rubricOverridesAllowedByEnv(env: Readonly<Record<string, string | undefined>>) {
+  return env[RUBRIC_OVERRIDES_ENV] === '1';
+}
+
+/** Overrides configured in config.json and whether they are applied (status, list, API). */
+export function rubricOverrideState(set: RubricSet): { configured: number; applied: boolean } {
+  return set.ignored > 0
+    ? { configured: set.ignored, applied: false }
+    : { configured: set.overrides.length, applied: true };
 }
 
 /** Reads one override file with a byte cap; null when unreadable, `too-large` over the cap. */
@@ -134,7 +159,10 @@ export function overrideReader(source: FileSource): OverrideReader {
 
 /**
  * The rubrics for a repo (H6): the shipped ones plus `config.rubricOverrides` from
- * `.skills-visualizer/config.json`. Override files are untrusted repo files: unsafe,
+ * `.skills-visualizer/config.json`, applied **only** when the user opts in (`allowOverrides`,
+ * from the `analyze prepare` flag or the env var; config.json cannot opt in). Without the
+ * opt-in no override file is read: the shipped rubrics are returned and `ignored` counts the
+ * configured paths. Override files are untrusted repo files: unsafe,
  * credential-shaped or secret-bearing paths are never read (reported as an alias), and each
  * read is capped at `MAX_OVERRIDE_BYTES`. Every problem skips the override and keeps the shipped
  * rules, so a bad config never breaks the analysis.
@@ -142,12 +170,17 @@ export function overrideReader(source: FileSource): OverrideReader {
 export async function loadRepoRubrics(
   root: string,
   read: OverrideReader,
-  dir: string = RUBRICS_DIR,
+  options: { allowOverrides: boolean; dir?: string },
 ): Promise<RubricSet> {
-  const shipped = await loadShippedRubrics(dir);
+  const shipped = await loadShippedRubrics(options.dir ?? RUBRICS_DIR);
   const config = await readConfig(root);
-  if (config.state !== 'ok') return { rubrics: shipped, config: config.state, overrides: [] };
+  if (config.state !== 'ok') {
+    return { rubrics: shipped, config: config.state, overrides: [], ignored: 0 };
+  }
   const paths = config.config.rubricOverrides ?? [];
+  if (!options.allowOverrides) {
+    return { rubrics: shipped, config: 'ok', overrides: [], ignored: paths.length };
+  }
   const files = await Promise.all(
     paths.map(async (p) => ({
       path: p,
@@ -157,7 +190,7 @@ export async function loadRepoRubrics(
     })),
   );
   const { rubrics, results } = await applyRubricOverrides(shipped, files);
-  return { rubrics, config: 'ok', overrides: results };
+  return { rubrics, config: 'ok', overrides: results, ignored: 0 };
 }
 
 async function readConfig(
@@ -552,6 +585,12 @@ export interface SubmitOptions {
    * override edit after `prepare` is caught against the live packet before anything is written.
    */
   rubrics: readonly LoadedRubric[] | (() => Promise<readonly LoadedRubric[]>);
+  /**
+   * H6: the rubrics with the repo's overrides applied, loaded under the lock only when the
+   * packet's rubrics differ from `rubrics` (the packet was prepared with the opt-in). The
+   * packet must then match these exactly, or the run is rejected as `rubrics-changed`.
+   */
+  overrideRubrics?: () => Promise<readonly LoadedRubric[]>;
   toolVersion: string;
   /** Defaults to the current time. */
   now?: string;
@@ -740,16 +779,24 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
     }
 
     const index = await readPacketIndex(root);
-    const rubrics =
-      typeof options.rubrics === 'function' ? await options.rubrics() : options.rubrics;
-    // H6: the packet's rubrics (shipped + overrides) must be the ones in effect now; otherwise
-    // the host judged rules that no longer apply. Whole-run refusal, nothing written.
-    const live = new Map(rubrics.map((r) => [r.ref.id, r.ref]));
-    const drifted = index?.rubrics.some((used) => {
-      const now = live.get(used.id);
-      return !now || now.version !== used.version || now.hash !== used.hash;
-    });
-    if (index && drifted) {
+    // H6: the packet's rubrics (shipped, or with the opted-in overrides) must be the ones in
+    // effect now; otherwise the host judged rules that no longer apply. Whole-run refusal,
+    // nothing written.
+    const drifted = (live: readonly LoadedRubric[]) => {
+      const byId = new Map(live.map((r) => [r.ref.id, r.ref]));
+      return (
+        index?.rubrics.some((used) => {
+          const now = byId.get(used.id);
+          return !now || now.version !== used.version || now.hash !== used.hash;
+        }) ?? false
+      );
+    };
+    let rubrics = typeof options.rubrics === 'function' ? await options.rubrics() : options.rubrics;
+    if (drifted(rubrics) && options.overrideRubrics) {
+      const withOverrides = await options.overrideRubrics();
+      if (!drifted(withOverrides)) rubrics = withOverrides;
+    }
+    if (index && drifted(rubrics)) {
       return {
         ok: false,
         reason: 'rubrics-changed',
