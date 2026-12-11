@@ -200,7 +200,8 @@ export function GraphCanvas({
       },
     );
     canvas.dataset.drawMs = (performance.now() - started).toFixed(1);
-    if (!firstDraw.current) {
+    // The first frame counts only once something was drawn into a real viewport.
+    if (!firstDraw.current && width > 0 && height > 0 && scene.nodes.length > 0) {
       firstDraw.current = true;
       performance.mark(FIRST_DRAW_MARK);
     }
