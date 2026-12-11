@@ -348,6 +348,84 @@ export const AcceptedFindingsSchema = z.object({
   findings: z.array(AcceptedFindingSchema).max(MAX_LIST_ENTRIES),
 });
 
+/**
+ * Why `analyze submit` rejected a whole run (`run`) or one finding. Enumerated with their
+ * meaning in docs/host-ai-plan.md (H3 as built). Reason details never echo repo or host text.
+ */
+export const RUN_REJECTION_REASONS = [
+  'too-large',
+  'invalid-json',
+  'invalid-envelope',
+  'no-packet',
+  'packet-mismatch',
+  'unknown-part',
+  'resubmit-limit',
+] as const;
+export const FINDING_REJECTION_REASONS = [
+  'invalid-finding',
+  'suspicious-text',
+  'unknown-pair',
+  'unknown-rubric-ref',
+  'secret-path',
+  'unknown-path',
+  'not-packed',
+  'not-verbatim',
+  'not-read',
+  'hash-mismatch',
+  'file-unreadable',
+  'file-changed',
+  'quote-redacted',
+  'line-hint-out-of-range',
+  'quote-not-found',
+  'quote-ambiguous',
+  'quote-too-long',
+  'too-few-nodes',
+  'duplicate-in-run',
+] as const;
+
+export const FindingRejectionSchema = z.object({
+  /** Index of the finding in the submitted `findings` array. */
+  index: Count,
+  reason: z.enum(FINDING_REJECTION_REASONS),
+  /** Index of the offending citation, for citation-level reasons. */
+  citation: Count.optional(),
+  detail: z.string().max(500),
+});
+
+/**
+ * `.skills-visualizer/findings/rejected-<runId>.json`: one record per run, rewritten on each
+ * attempt (`attempt` counts submissions of this `runId`; the host may resubmit once).
+ */
+export const RunRecordSchema = z.object({
+  schemaVersion: SchemaVersion,
+  runId: SafeId,
+  packetId: Sha256,
+  attempt: z.number().int().positive(),
+  submittedAt: IsoDateTime,
+  producedBy: z.object({ client: ShortText, model: ShortText.optional() }),
+  accepted: Count,
+  rejected: z.array(FindingRejectionSchema).max(MAX_FINDINGS),
+});
+
+/** Per-node badge data for the viewer (computed at serve time from accepted findings). */
+export const NodeBadgeSchema = z.object({
+  nodeId: NodeId,
+  total: Count,
+  error: Count,
+  warning: Count,
+  info: Count,
+  /** Findings on this node whose state is not `current`. */
+  stale: Count,
+  findingIds: z.array(Sha256).max(MAX_LIST_ENTRIES),
+});
+
+/** `GET /api/findings`: accepted findings (state computed at serve time) and node badges. */
+export const FindingsResponseSchema = z.object({
+  schemaVersion: SchemaVersion,
+  findings: z.array(AcceptedFindingSchema).max(MAX_LIST_ENTRIES),
+  badges: z.array(NodeBadgeSchema).max(MAX_LIST_ENTRIES),
+});
+
 // --- Manifest, triage, config --------------------------------------------------
 
 export const ManifestSchema = z.object({
@@ -366,6 +444,12 @@ export const ManifestSchema = z.object({
         path: RepoPathStringSchema,
         contentHash: Sha256,
         inclusion: z.enum(INCLUSIONS),
+        /**
+         * Written by `analyze submit` (H3): the file at this hash was packed in a part the host
+         * read, now or in an earlier analysis (`--changed-only` omits unchanged files). When set
+         * on any file, `--changed-only` uses it instead of re-deriving coverage from the index.
+         */
+        covered: z.boolean().optional(),
       }),
     )
     .max(MAX_LIST_ENTRIES),
@@ -428,3 +512,9 @@ export type AcceptedFindings = z.infer<typeof AcceptedFindingsSchema>;
 export type Manifest = z.infer<typeof ManifestSchema>;
 export type Triage = z.infer<typeof TriageSchema>;
 export type AnalysisConfig = z.infer<typeof AnalysisConfigSchema>;
+export type RunRejectionReason = (typeof RUN_REJECTION_REASONS)[number];
+export type FindingRejectionReason = (typeof FINDING_REJECTION_REASONS)[number];
+export type FindingRejection = z.infer<typeof FindingRejectionSchema>;
+export type RunRecord = z.infer<typeof RunRecordSchema>;
+export type NodeBadge = z.infer<typeof NodeBadgeSchema>;
+export type FindingsResponse = z.infer<typeof FindingsResponseSchema>;
