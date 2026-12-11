@@ -131,6 +131,19 @@ describe('layoutClustered', () => {
     }
   });
 
+  it('does not pile up reserved room for a pin left of a lone root cluster', () => {
+    const lone = Array.from({ length: 4 }, (_, i) => node('file', `a/f${i}.md`));
+    const loneTree = buildClusterTree(lone);
+    const base = layoutClustered({ nodes: lone, edges: [] }, loneTree).clusters['cluster:a'] as Box;
+    const pinned = { 'a/f0.md': { x: base.x - base.w / 2 - 300, y: base.y } };
+    const after = layoutClustered({ nodes: lone, edges: [] }, loneTree, { pinned });
+    const box = after.clusters['cluster:a'] as Box;
+    expect(inside(after.nodes['a/f0.md'] as Box, box)).toBe(true);
+    // Grown by about the pin's distance once, not once per pass.
+    const pinW = (after.nodes['a/f0.md'] as Box).w;
+    expect(box.w).toBeLessThanOrEqual(base.w + 300 + pinW / 2 + 24);
+  });
+
   it('lays out a 5,000-node cluster without edges quickly (bounded grid search)', () => {
     const many = Array.from({ length: 5000 }, (_, i) => node('file', `big/f${i}.md`));
     const manyTree = buildClusterTree(many);

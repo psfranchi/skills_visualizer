@@ -388,6 +388,7 @@ interface Margins {
 }
 
 const NO_MARGINS: Margins = { l: 0, t: 0, r: 0, b: 0 };
+const SIDES = ['l', 't', 'r', 'b'] as const;
 /** Re-layouts that reserve room for pinned members outside their cluster. */
 const PIN_PASSES = 3;
 
@@ -572,12 +573,37 @@ export function layoutClustered(
   // where the (absolute) pins fall relative to them.
   let margins = new Map<string, Margins>();
   let result = arrange(margins);
+  // A reservation that did not shrink a side's deficit (e.g. a pin left of a cluster packed at
+  // the left edge: the box only moves right) is taken back and that side is not tried again.
+  let previous = new Map<string, Margins>();
+  const added = new Map<string, Margins>();
+  const frozen = new Set<string>();
   for (let pass = 0; pass < PIN_PASSES && result.growth.size > 0; pass++) {
     const next = new Map(margins);
+    let changed = false;
     for (const [id, g] of result.growth) {
-      const m = next.get(id) ?? NO_MARGINS;
-      next.set(id, { l: m.l + g.l, t: m.t + g.t, r: m.r + g.r, b: m.b + g.b });
+      const m = { ...(next.get(id) ?? NO_MARGINS) };
+      const a = { ...(added.get(id) ?? NO_MARGINS) };
+      const p = previous.get(id);
+      for (const side of SIDES) {
+        const key = `${id}\0${side}`;
+        if (frozen.has(key)) continue;
+        if (p && a[side] > 0 && g[side] >= p[side] - 0.5) {
+          m[side] -= a[side];
+          a[side] = 0;
+          frozen.add(key);
+          changed = true;
+        } else if (g[side] > 0.5) {
+          m[side] += g[side];
+          a[side] = g[side];
+          changed = true;
+        }
+      }
+      next.set(id, m);
+      added.set(id, a);
     }
+    if (!changed) break;
+    previous = result.growth;
     margins = next;
     result = arrange(margins);
   }
