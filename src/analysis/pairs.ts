@@ -264,12 +264,16 @@ export function rankPairs(
     const members = memberSets.get(key) ?? [];
     for (let i = 0; i < members.length; i++) {
       for (let j = i + 1; j < members.length; j++) {
+        const x = members[i] ?? '';
+        const y = members[j] ?? '';
+        // Only focus-eligible pairs (--changed-only) are charged to the budget.
+        if (focus && !focus.has(x) && !focus.has(y)) continue;
         if (structuralVisits >= MAX_PAIR_VISITS) {
           structuralCapped = true;
           break stacks;
         }
         structuralVisits++;
-        add(members[i] ?? '', members[j] ?? '', 'same-stack');
+        add(x, y, 'same-stack');
       }
     }
   }

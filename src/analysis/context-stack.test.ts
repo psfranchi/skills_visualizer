@@ -48,6 +48,7 @@ function instrumented(
     id: inner.id,
     capabilities: inner.capabilities,
     list: () => inner.list(),
+    size: (path) => inner.size?.(path) ?? Promise.resolve(null),
     read: (path) => {
       reads.push(path);
       return options.unreadable?.includes(path) ? Promise.resolve(null) : inner.read(path);
@@ -97,6 +98,20 @@ describe('effectiveContext — Claude (fixtures)', () => {
       ['CLAUDE.md', false],
     ]);
     expect(layers.every((l) => l.note)).toBe(true);
+    const diagnosed = instrumented(memory({ 'CLAUDE.md': '# Root\n' }), {
+      diagnostics: [
+        {
+          code: 'file-too-large',
+          message: 'File is larger than 1048576 bytes and was skipped.',
+          severity: 'warning',
+          path: '.claude/CLAUDE.md',
+        },
+      ],
+    });
+    const withSibling = await stackOf(diagnosed.source, 'claude');
+    expect(summary(withSibling)).toEqual([
+      ['CLAUDE.md', 'instruction', 'directory', 'always', false],
+    ]);
     const single = await stackOf(memory({ '.claude/CLAUDE.md': '# Dotted\n' }), 'claude', 'src');
     expect(summary(single)).toEqual([
       ['.claude/CLAUDE.md', 'instruction', 'directory', 'always', true],
@@ -154,6 +169,19 @@ describe('effectiveContext — Cursor (fixtures)', () => {
       ['.cursor/rules/py.mdc', 'rule', 'apply-to-specific-files', 'conditional', true],
     ]);
     expect((await stackOf(source, 'cursor', 'web')).layers).toEqual([]);
+  });
+
+  it('keeps a globs + description rule without matches, unverified (not dropped)', async () => {
+    const source = memory({
+      '.cursor/rules/py.mdc': '---\ndescription: Python help\nglobs: "**/*.py"\n---\nHints.\n',
+      'web/app.ts': '',
+    });
+    const response = await stackOf(source, 'cursor', 'web');
+    expect(summary(response)).toEqual([
+      ['.cursor/rules/py.mdc', 'rule', 'apply-to-specific-files', 'conditional', false],
+    ]);
+    expect(response.layers[0]?.note).toContain('globs, description');
+    expect(response.layers[0]?.note).toContain('match no scanned file');
   });
 
   it('matches globs against the full listing, not the capped graph edges', async () => {
@@ -284,6 +312,39 @@ describe('effectiveContext — Claude @imports (unverified)', () => {
     ).toBe(true);
   });
 
+  it('checks the listed size against the byte budget before reading', async () => {
+    const big = `# Big\n${'x'.repeat(600 * 1024)}\n`;
+    const { source, reads } = instrumented(
+      memory({ 'CLAUDE.md': '@big1.md\n@big2.md\n', 'big1.md': big, 'big2.md': big }),
+    );
+    const inputs = await contextInputs(await scan(source), source);
+    reads.length = 0;
+    const response = await effectiveContext(inputs, { client: 'claude', dir: '.' as RepoPath });
+    expect(reads).toContain('big1.md');
+    expect(reads).not.toContain('big2.md');
+    // Both are still listed (named in a file that was read); only expansion was skipped.
+    expect(response.layers.map((l) => l.path)).toEqual(['CLAUDE.md', 'big1.md', 'big2.md']);
+    expect(response.notes.some((n) => n.includes('further expansion was skipped'))).toBe(true);
+  });
+
+  it('keeps an unreadable-target note when a Markdown import fails to decode', async () => {
+    const source = new MemoryFileSource([
+      ['CLAUDE.md', '@bad.md\n'],
+      ['bad.md', new Uint8Array([0x23, 0x20, 0xff, 0xfe, 0x0a])],
+    ]);
+    const response = await stackOf(source, 'claude');
+    expect(response.layers[1]).toMatchObject({ path: 'bad.md', verified: false });
+    expect(response.layers[1]?.note).toContain('Could not be read as UTF-8 text');
+  });
+
+  it('drops an overlong node id on an import layer instead of failing', async () => {
+    const long = `${'d'.repeat(260)}/${'e'.repeat(260)}/f.md`;
+    const source = memory({ 'CLAUDE.md': `[f](${long})\n\n@${long}\n`, [long]: '# F\n' });
+    const response = await stackOf(source, 'claude');
+    expect(response.layers[1]).toMatchObject({ path: long, kind: 'import' });
+    expect(response.layers[1]?.nodeId).toBeUndefined();
+  });
+
   it('.claude/CLAUDE.md counts at its project scope; path-scoped rules are conditional', async () => {
     const source = memory({
       '.claude/CLAUDE.md': '# Project\n',
@@ -356,6 +417,19 @@ describe('effectiveContext — Codex override and size cap', () => {
       ['a/AGENTS.md', 'instruction', 'directory', 'always', false],
       ['a/b/AGENTS.md', 'instruction', 'directory', 'always', false],
     ]);
+  });
+
+  it('invalid UTF-8 AGENTS.md is not counted: unverified, and the cap is unknown below it', async () => {
+    const source = new MemoryFileSource([
+      ['AGENTS.md', new Uint8Array([0x23, 0xff, 0xfe, 0x0a])],
+      ['a/AGENTS.md', '# A\n'],
+    ]);
+    const response = await stackOf(source, 'codex', 'a');
+    expect(summary(response)).toEqual([
+      ['AGENTS.md', 'instruction', 'directory', 'always', false],
+      ['a/AGENTS.md', 'instruction', 'directory', 'always', false],
+    ]);
+    expect(response.layers[0]?.bytes).toBeUndefined();
   });
 
   it('an oversized override (diagnosed, not listed) shadows AGENTS.md only unverified', async () => {
@@ -437,12 +511,14 @@ describe('packetStacks', () => {
     expect(stacks).toContainEqual({
       client: 'claude',
       dir: 'packages/api',
+      orderVerified: false,
       nodeIds: ['instruction:CLAUDE.md', 'instruction:packages/api/CLAUDE.md'],
     });
     // house-style.mdc sets description + alwaysApply (unverified precedence): left out.
     expect(stacks).toContainEqual({
       client: 'cursor',
       dir: 'packages/api',
+      orderVerified: false,
       nodeIds: ['instruction:AGENTS.md', 'instruction:packages/api/AGENTS.md'],
     });
     const inputs = await contextInputs(graph, source);

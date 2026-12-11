@@ -196,6 +196,7 @@ New zero-token diagnostics: duplicate/near-duplicate instruction files, Codex pr
   - Imports: generic counted notes (no raw reference text), Markdown-only expansion (never MCP configs), per-stack file/byte/reference budgets, layer identity separate from shallowest expansion depth.
   - Codex cap: "reaches the limit" ⇒ once the known total is ≥ 32 768 the rest is `excluded` (so a chain at exactly 32 KiB excludes the next file; H1's diagnostic still warns on that file), an unreadable file never re-opens a reached cap, and candidates also come from scanner diagnostics (oversized overrides).
   - Cursor glob rules are matched against the full listing under the directory (bounded; `incomplete` → unverified), not the graph's 50-match edges.
+  - R2 (PR #18): `FileSource.size?()` (listed size, no read) lets the import walk check the byte budget before reading; references are cut before resolving; invalid-UTF-8 Codex docs count as not read; Claude `CLAUDE.md` coexistence includes diagnosed siblings; packet stacks carry `orderVerified` in `index.json`; ambiguous `globs` + `description` rules are listed (unverified) even without a match; overlong ids are dropped on import layers too; the same-stack budget only counts focus-eligible pairs under `--changed-only`.
   - Packet stacks keep verified layers only, part 0 shows `order=`; `same-stack` runs once per distinct member set within its own 50 000-visit bound (sets `pairsCapped`). Node ids over 512 chars are dropped from layers instead of failing.
 
 ### H3 — Submit, validate, merge

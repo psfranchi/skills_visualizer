@@ -140,6 +140,23 @@ describe('rankPairs', () => {
     expect(big.visitsCapped).toBe(true);
   });
 
+  it('charges the same-stack budget only for focus-eligible pairs (--changed-only)', () => {
+    const ids = Array.from({ length: 400 }, (_, i) => `x:${String(i).padStart(3, '0')}`);
+    const all = [...ids, 'z:changed'];
+    const result = rankPairs(
+      all.map((id) => candidate(id, '')),
+      {
+        edges: [],
+        stacks: [{ client: 'codex', dir: '.', nodeIds: all }],
+        focus: new Set(['z:changed']),
+      },
+    );
+    expect(result.total).toBe(400);
+    expect(result.pairs.every((p) => p.b === 'z:changed' && p.reasons.includes('same-stack'))).toBe(
+      true,
+    );
+  });
+
   it('is independent of input order', () => {
     const nodes = [
       candidate('instruction:CLAUDE.md', 'Always use npm.\n'),

@@ -61,6 +61,8 @@ function denySecretReads(source: FileSource): FileSource {
     capabilities: source.capabilities,
     list: () => source.list(),
     read: (path) => (isSecretBearingPath(path) ? Promise.resolve(null) : source.read(path)),
+    size: async (path) =>
+      isSecretBearingPath(path) ? null : ((await source.size?.(path)) ?? null),
     ...(source.diagnostics
       ? { diagnostics: () => source.diagnostics?.() ?? Promise.resolve([]) }
       : {}),

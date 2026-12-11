@@ -115,8 +115,14 @@ describe('preparePacket', () => {
     expect(packet.index.stacks).toContainEqual({
       client: 'codex',
       dir: 'packages/api',
+      orderVerified: true,
       nodeIds: ['instruction:AGENTS.md', 'instruction:packages/api/AGENTS.md'],
     });
+    // The fallback index carries the same order caveat as part 0.
+    expect(
+      packet.index.stacks.find((s) => s.client === 'claude' && s.dir === 'packages/api')
+        ?.orderVerified,
+    ).toBe(false);
     const pair = packet.index.pairs.find(
       (p) => p.a === 'instruction:AGENTS.md' && p.b === 'instruction:packages/api/AGENTS.md',
     );
@@ -146,6 +152,7 @@ describe('preparePacket', () => {
     expect(filled.index.stacks).toContainEqual({
       client: 'codex',
       dir: 'packages/api',
+      orderVerified: true,
       nodeIds: ['instruction:AGENTS.md'],
     });
     expect(filled.index.packetId).not.toBe(empty.index.packetId);

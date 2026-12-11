@@ -139,6 +139,12 @@ export class ContextInputs {
     return this.files.has(path) || this.diagnosedPaths.has(path);
   }
 
+  /** Listed size without reading (null when the source cannot tell); never for secret paths. */
+  async size(path: RepoPath): Promise<number | null> {
+    if (isSecretBearingPath(path)) return null;
+    return (await this.source.size?.(path)) ?? null;
+  }
+
   /** Raw bytes; never for secret-bearing paths. */
   read(path: RepoPath): Promise<Uint8Array | null> {
     if (isSecretBearingPath(path)) return Promise.resolve(null);
@@ -193,12 +199,22 @@ function inScope(scope: RepoPath, child: string): RepoPath {
 }
 
 /** `@path` imports in reading order (prose only, not code), resolved against the importing file. */
-function importTargets(path: RepoPath, text: string): (RepoPath | null)[] {
+function importTargets(
+  path: RepoPath,
+  text: string,
+  limit: number,
+): { targets: (RepoPath | null)[]; cut: boolean } {
   const doc = parseMarkdown(text);
   const ctx = referenceContext({ path, text, bom: false, contentHash: '' }, 'claude', path);
-  return mentionEdges(doc, ctx).map((edge) =>
-    edge.target.kind === 'path' ? resolveRepoPath(dirname(path), edge.target.raw) : null,
-  );
+  const edges = mentionEdges(doc, ctx);
+  // Cap before resolving: only the references the walk may still handle are resolved.
+  const kept = edges.slice(0, Math.max(0, limit));
+  return {
+    targets: kept.map((edge) =>
+      edge.target.kind === 'path' ? resolveRepoPath(dirname(path), edge.target.raw) : null,
+    ),
+    cut: kept.length < edges.length,
+  };
 }
 
 /** One stack's import walk: listed layers, shallowest expansion per file, and budgets. */
@@ -220,32 +236,43 @@ function budgetHit(walk: ImportWalk, stack: Stack): void {
   if (!walk.exhausted) {
     walk.exhausted = true;
     stack.notes.push(
-      `The @import walk stopped at its work budget (${MAX_IMPORT_FILES} files, ${MAX_IMPORT_BYTES} bytes, ${MAX_IMPORT_REFS} references); later imports are not listed.`,
+      `The @import walk hit its work budget (${MAX_IMPORT_FILES} files, ${MAX_IMPORT_BYTES} bytes, ${MAX_IMPORT_REFS} references); further expansion was skipped, so imports named only in unread files are not listed.`,
     );
   }
 }
 
-/** Reads `path` for expansion, charging the walk's file and byte budgets. Null when not allowed. */
+type ImportRead = { text: string } | 'budget' | 'unreadable';
+
+/**
+ * Reads `path` for expansion, charging the walk's file and byte budgets **before** reading: the
+ * listed size is checked against the remaining byte budget (sources without sizes fall back to
+ * checking after the read, bounded by their own per-file limit).
+ */
 async function readForImport(
   ctx: ContextInputs,
   path: RepoPath,
   walk: ImportWalk,
   stack: Stack,
-): Promise<string | null> {
-  if (walk.files >= MAX_IMPORT_FILES || walk.bytes >= MAX_IMPORT_BYTES) {
+): Promise<ImportRead> {
+  const size = await ctx.size(path);
+  if (
+    walk.files >= MAX_IMPORT_FILES ||
+    walk.bytes >= MAX_IMPORT_BYTES ||
+    (size !== null && walk.bytes + size > MAX_IMPORT_BYTES)
+  ) {
     budgetHit(walk, stack);
-    return null;
+    return 'budget';
   }
   walk.files++;
   const bytes = await ctx.read(path);
-  if (!bytes) return null;
+  if (!bytes) return 'unreadable';
   walk.bytes += bytes.length;
   if (walk.bytes > MAX_IMPORT_BYTES) {
     budgetHit(walk, stack);
-    return null;
+    return 'budget';
   }
   const decoded = decodeUtf8Strict(bytes);
-  return decoded.ok ? decoded.text : null;
+  return decoded.ok ? { text: decoded.text } : 'unreadable';
 }
 
 async function claudeImports(
@@ -258,16 +285,19 @@ async function claudeImports(
   const previous = walk.expanded.get(from);
   if (previous !== undefined && previous <= depth) return;
   walk.expanded.set(from, depth);
-  const text = await readForImport(ctx, from, walk, stack);
-  if (text === null) return;
+  const read = await readForImport(ctx, from, walk, stack);
+  if (read === 'budget') return;
+  if (read === 'unreadable') {
+    const own = stack.layers.find((l) => l.kind === 'import' && l.path === from);
+    if (own) own.note = `${IMPORT_NOTE} Could not be read as UTF-8 text; not expanded.`;
+    return;
+  }
   let unresolved = 0;
   let secret = 0;
-  for (const target of importTargets(from, text)) {
-    if (walk.refs >= MAX_IMPORT_REFS) {
-      budgetHit(walk, stack);
-      break;
-    }
-    walk.refs++;
+  const { targets, cut } = importTargets(from, read.text, MAX_IMPORT_REFS - walk.refs);
+  walk.refs += targets.length;
+  if (cut) budgetHit(walk, stack);
+  for (const target of targets) {
     if (target === null || !ctx.files.has(target)) {
       unresolved++;
       continue;
@@ -283,7 +313,7 @@ async function claudeImports(
       stack.layers.push(
         layer({
           path: target,
-          ...(node ? { nodeId: node.id } : {}),
+          ...(node && node.id.length <= MAX_ID_CHARS ? { nodeId: node.id } : {}),
           kind: 'import',
           activation: 'import',
           load: 'always',
@@ -357,7 +387,8 @@ async function claudeStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
     const dotted = inScope(scope, '.claude/CLAUDE.md');
     // docs/supported-formats.md: "project root CLAUDE.md or .claude/CLAUDE.md (and nested project scopes)".
     const documented = path === plain || path === dotted;
-    const both = ctx.files.has(plain) && ctx.files.has(dotted);
+    // Diagnosed (oversized / unreadable) siblings count: they exist even when not listed or parsed.
+    const both = ctx.exists(plain) && ctx.exists(dotted);
     const note = !documented
       ? 'Not a documented CLAUDE.md location (only <scope>/CLAUDE.md or <scope>/.claude/CLAUDE.md are); whether it loads is not verified.'
       : both
@@ -455,7 +486,9 @@ async function codexStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
         );
         continue;
       }
-      const bytes = await ctx.read(c.path);
+      const raw = await ctx.read(c.path);
+      // Invalid UTF-8 counts as not read (as in H1): size not counted, cap unknown below.
+      const bytes = raw && (raw.length === 0 || decodeUtf8Strict(raw).ok) ? raw : null;
       if (bytes === null) {
         chosen = 'unknown';
         unknown = true;
@@ -464,7 +497,7 @@ async function codexStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
             ...base,
             load: 'always',
             verified: false,
-            note: 'Exists but was not read (e.g. over the size limit); its size is unknown, so the cap is not evaluated below it.',
+            note: 'Exists but was not read as UTF-8 text (e.g. over the size limit, unreadable, or invalid UTF-8); its size is not counted, so the cap is not evaluated below it.',
           }),
         );
         continue;
@@ -612,7 +645,9 @@ function cursorStack(ctx: ContextInputs, dir: RepoPath): Stack {
       if (ruleMode(n) !== 'apply-to-specific-files') return true;
       const result = globMatchUnder(n, under, budget);
       globs.set(n.id, result);
-      return result !== 'none';
+      // An ambiguous rule (globs + description) is kept even without a match: under the other
+      // reading (description) it could still apply, so it is listed unverified, not dropped.
+      return result !== 'none' || ruleFields(n).length > 1;
     })
     .sort(
       (a, b) =>
@@ -636,6 +671,7 @@ function cursorStack(ctx: ContextInputs, dir: RepoPath): Stack {
       ...(incomplete
         ? ['Whether its globs match a file here was not determined (work or pattern limit).']
         : []),
+      ...(globs.get(node.id) === 'none' ? ['Its globs match no scanned file here.'] : []),
     ];
     const note = problems.length > 0 ? problems.join(' ') : RULE_NOTES[mode];
     stack.layers.push(
@@ -795,7 +831,9 @@ export async function packetStacks(graph: AgentGraph, source: FileSource): Promi
             .map((l) => l.nodeId as string),
         ),
       ].slice(0, MAX_PARTS);
-      if (nodeIds.length > 0) out.push({ client, dir, nodeIds });
+      if (nodeIds.length > 0) {
+        out.push({ client, dir, orderVerified: stackOrderVerified(client), nodeIds });
+      }
     }
   }
   return out;

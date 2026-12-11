@@ -182,6 +182,11 @@ export class SnapshotSource implements FileSource {
     return pending;
   }
 
+  async size(path: RepoPath): Promise<number | null> {
+    if (isSecretBearingPath(path)) return null;
+    return (await this.#inner.size?.(path)) ?? null;
+  }
+
   diagnostics(): Promise<GraphDiagnostic[]> {
     return this.#inner.diagnostics?.() ?? Promise.resolve([]);
   }
@@ -715,7 +720,7 @@ function partZero(args: {
         "- Per client and directory, the files the client is documented to load unconditionally there (H2.5; conditional rules, skills and every unverified layer are left out — `skills-visualizer context` shows them with `verified` flags). Pairs in one stack get `same-stack`. `order=undocumented`: the listed order is the tool's, not a documented precedence.",
         ...args.stacks.map(
           (s) =>
-            `- ${s.client} dir=${json(args.aliases.path(s.dir))} order=${stackOrderVerified(s.client) ? 'documented' : 'undocumented'} nodes=${json(s.nodeIds)}`,
+            `- ${s.client} dir=${json(args.aliases.path(s.dir))} order=${(s.orderVerified ?? stackOrderVerified(s.client)) ? 'documented' : 'undocumented'} nodes=${json(s.nodeIds)}`,
         ),
       ],
       more: 'packet/index.json stacks',

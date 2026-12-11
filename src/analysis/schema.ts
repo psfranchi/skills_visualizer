@@ -132,7 +132,12 @@ export const ContextStackSchema = z.object({
   client: z.enum(CLIENTS),
   /** Repo-relative directory the stack applies at (`.` = root). */
   dir: RepoDirStringSchema,
-  /** Ordered by precedence (H2.5). */
+  /**
+   * Whether this order is a documented precedence (false: the tool's listing order only). Set by
+   * H2.5 packets so `index.json` carries the same caveat as part 0.
+   */
+  orderVerified: z.boolean().optional(),
+  /** Ordered by precedence (H2.5) when `orderVerified`; otherwise listing order. */
   nodeIds: z.array(NodeId).max(MAX_PARTS),
 });
 
