@@ -81,7 +81,9 @@ pnpm exec tsx src/cli/main.ts report [dir]
 # View (H7): serve the built UI (run `pnpm build` first) in the foreground; the URL goes to stderr
 pnpm exec tsx src/cli/main.ts view [dir] [--port <n>] [--annotations on|off]
 
-# Rubrics (H6): shipped per-client rules, with the repo's overrides (config.rubricOverrides) marked
+# Rubrics (H6): shipped per-client rules. The repo's overrides (config.rubricOverrides) apply only
+# with the user's opt-in: `analyze prepare --allow-rubric-overrides` or
+# SKILLS_VISUALIZER_ALLOW_RUBRIC_OVERRIDES=1; otherwise they are listed as "not applied (opt-in)"
 # (format and override rules: docs/rubrics.md)
 pnpm exec tsx src/cli/main.ts rubrics list [dir] [--json]
 pnpm exec tsx src/cli/main.ts rubrics show <id> [dir] [--json]

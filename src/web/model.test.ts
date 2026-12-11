@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { RubricRule } from '../analysis/schema';
 import type { AgentEdge, AgentGraph, AgentNode, GraphDiagnostic, NodeKind } from '../core';
 import {
+  citedRule,
   defaultFilters,
   diagnosticsForNode,
   filtersChangingFit,
@@ -337,5 +339,33 @@ describe('revealFilters', () => {
     const shown = defaultFilters();
     expect(revealFilters(graph, shown, 'skill:a')).toBe(shown);
     expect(revealFilters(graph, shown, 'nope')).toBe(shown);
+  });
+});
+
+describe('citedRule (H6 R2)', () => {
+  const rule: RubricRule = {
+    ref: 'cross-client/contradictory-directives@2',
+    title: 'Contradictory directives',
+    hash: HASH,
+    statement: 'Opposite directives.',
+    source: 'https://example.com/rule',
+  };
+  const rules = new Map([[`${rule.ref}#${HASH}`, rule]]);
+  const ref = 'cross-client/contradictory-directives@2';
+
+  it('finds the rule text under the hash the finding was validated with', () => {
+    const finding = { rubricHashes: [{ id: 'cross-client', version: 2, hash: HASH }] };
+    expect(citedRule(finding, ref, rules)).toEqual({ rule });
+  });
+
+  it('says changed when the hash is known but no served rule carries it', () => {
+    const finding = { rubricHashes: [{ id: 'cross-client', version: 2, hash: 'b'.repeat(64) }] };
+    expect(citedRule(finding, ref, rules)).toEqual({ missing: 'changed' });
+  });
+
+  it('says unavailable when the finding has no hash for that rubric', () => {
+    expect(citedRule({}, ref, rules)).toEqual({ missing: 'unavailable' });
+    const other = { rubricHashes: [{ id: 'codex', version: 2, hash: HASH }] };
+    expect(citedRule(other, ref, rules)).toEqual({ missing: 'unavailable' });
   });
 });

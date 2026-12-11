@@ -5,6 +5,7 @@ import {
   type ContextMatrixRow,
   FINDING_KINDS,
   type FindingKind,
+  type RubricRule,
   type TriageEntry,
 } from '../analysis/schema';
 import {
@@ -282,6 +283,23 @@ export function incidentEdges(
     incoming: graph.edges.filter((e) => e.target === id && shown(e)),
     outgoing: graph.edges.filter((e) => e.source === id && shown(e)),
   };
+}
+
+/**
+ * The rule text a finding cited (H6), keyed `ref#hash` with the hash the finding was validated
+ * under. Without a known hash the original text cannot be matched (`unavailable`); with one that
+ * no served rule carries, the rule changed or was removed since (`changed`).
+ */
+export function citedRule(
+  finding: Pick<AcceptedFinding, 'rubricHashes'>,
+  ref: string,
+  rules: ReadonlyMap<string, RubricRule>,
+): { rule: RubricRule } | { missing: 'unavailable' | 'changed' } {
+  const rubricId = ref.slice(0, ref.indexOf('/'));
+  const hash = finding.rubricHashes?.find((h) => h.id === rubricId)?.hash;
+  if (!hash) return { missing: 'unavailable' };
+  const rule = rules.get(`${ref}#${hash}`);
+  return rule ? { rule } : { missing: 'changed' };
 }
 
 /** Only `http:` / `https:` URLs become links; everything else renders as text. */

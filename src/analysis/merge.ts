@@ -29,17 +29,21 @@ function union<T>(a: readonly T[], b: readonly T[]): T[] {
   return [...new Set([...a, ...b])];
 }
 
-/** Same rubric hashes (`rubricHashes` are sorted by id). */
-function sameHashes(
-  a: readonly { id: string; version: number; hash: string }[],
-  b: readonly { id: string; version: number; hash: string }[],
+/**
+ * True when one of the rubric hashes a stored finding was validated under names a rubric version
+ * the current packet carries with other bytes. Rubrics the packet does not carry, or old hashes
+ * that are unknown, are not evidence of a change (a different set of unchanged cited rubrics
+ * keeps the merge).
+ */
+function citedRubricChanged(
+  oldHashes: readonly { id: string; version: number; hash: string }[],
+  current: readonly { id: string; version: number; hash: string }[],
 ): boolean {
-  const key = (xs: typeof a) =>
-    xs
-      .map((x) => `${x.id}@${x.version}#${x.hash}`)
-      .sort()
-      .join('\n');
-  return key(a) === key(b);
+  const now = new Map(current.map((r) => [`${r.id}@${r.version}`, r.hash]));
+  return oldHashes.some((h) => {
+    const hash = now.get(`${h.id}@${h.version}`);
+    return hash !== undefined && hash !== h.hash;
+  });
 }
 
 /** `rubric@version` of a `rubric/rule@version` ref. */
@@ -144,10 +148,11 @@ export function mergeFindings(
     }
     // H6: re-reported under other rubric text (same version, other hash, e.g. an edited
     // override): the earlier wording and host agreement were judged against rules that no longer
-    // apply, so this run's finding replaces them instead of inheriting them. Unknown old hashes
-    // (stored before H5, no manifest entry) count as unchanged: keep the merge.
+    // apply, so this run's finding replaces them instead of inheriting them. Each prior cited
+    // hash is compared with the current packet's hash for that rubric version; unknown old
+    // hashes (stored before H5, no manifest entry) count as unchanged: keep the merge.
     const oldHashes = old.rubricHashes ?? citedRubricHashes(old.rubricRefs, previousRubrics);
-    if (oldHashes.length > 0 && !sameHashes(oldHashes, finding.rubricHashes ?? [])) {
+    if (citedRubricChanged(oldHashes, index.rubrics)) {
       merged.set(finding.id, { finding, tag: 'updated' });
       continue;
     }

@@ -606,6 +606,9 @@ export const MAX_RUBRIC_CHANGES = 100;
 /** A rubric id as shipped rubrics spell it (the id part of a `RubricRef`). */
 export const RUBRIC_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
+/** Most override files `config.rubricOverrides` may list (H6). */
+export const MAX_RUBRIC_OVERRIDES = 16;
+
 /**
  * `GET /api/status` and `skills-visualizer status --json` (H4 minimal; H5 added fields, never
  * renames the H4 ones): the last analysis against the current scan.
@@ -668,10 +671,15 @@ export const StatusResponseSchema = z.object({
   }),
   /** Commands that refresh the analysis (the host then re-reads the packet and submits). */
   rerun: z.array(z.string().max(500)).max(8),
+  /**
+   * H6: rubric overrides listed in config.json (when any). `applied: false` means not applied
+   * (opt-in): only `analyze prepare --allow-rubric-overrides` or
+   * `SKILLS_VISUALIZER_ALLOW_RUBRIC_OVERRIDES=1` applies them.
+   */
+  rubricOverrides: z
+    .object({ configured: z.number().int().min(0).max(MAX_RUBRIC_OVERRIDES), applied: z.boolean() })
+    .optional(),
 });
-
-/** Most override files `config.rubricOverrides` may list (H6). */
-export const MAX_RUBRIC_OVERRIDES = 16;
 
 /** `.skills-visualizer/config.json` (optional, committed). */
 export const AnalysisConfigSchema = z.object({

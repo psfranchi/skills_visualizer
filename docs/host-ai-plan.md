@@ -352,7 +352,7 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
 *(A minimal cross-client rubric ships in H2 so the slice works; H6 completes coverage.)*
 
 **H6 as built (2026-12-11; choices where the plan was open):** full reference in [`rubrics.md`](rubrics.md).
-- **Rubrics:** five files in `rubrics/` — `claude`, `cursor`, `codex`, `agentskills` (v1) and `cross-client` (v2: two rules added, so the version was bumped and seeded refs now cite `@2`). They cover the plan's list. Statements use only facts recorded in `supported-formats.md`; anything else carries `Verified at: unverified`:
+- **Rubrics:** five files in `rubrics/` — `claude`, `cursor`, `agentskills` (v1), `codex` (v2 since PR #36 R2: the `agents-override` check changed meaning) and `cross-client` (v2: two rules added, so the version was bumped and seeded refs now cite `@2`). They cover the plan's list. Statements use only facts recorded in `supported-formats.md`; anything else carries `Verified at: unverified`:
   - every `agentskills` rule (`verifiedAt: unverified` for the rubric);
   - Claude imports, `.claude/rules`, skill choice by description, subagent `tools` / `model`, MCP scopes;
   - Cursor loading other clients' skill folders.
@@ -391,13 +391,15 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
     - The seeded release-notes finding is now a `duplicate` (no client loads both folders).
     - Checks were shortened so five digests leave about 3.3k characters of head room at the 4,000-token minimum.
   - **Deferred:**
-    - Exposing why a file is missing from a codex stack (override, cap or unread): the packet keeps verified layers only, and the rubric now says the reason is not given.
     - The parent-directory symlink race in `LocalFileSource` reads: same root cause as #12.
-    - A user opt-in before overrides apply: the fenced-data design makes override text inert, and an opt-in would mean another config switch.
 - **After review (PR #36 R2)** — these replace the matching R1 bullets:
   - **Budget fallback can be submitted.** After a fallback the packet index (and `packetId`) records the rubrics **in effect** (override hashes), not the shipped ones; only the override data blocks are left out of part 0. Submit compares like with like, so the run is accepted while the overrides are unchanged and still refused (`rubrics-changed`) after an override edit. Trade-off: findings are stamped with the override hashes although the host saw only the shipped digests; prepare warns, and `status` does not flag it. `packetId` also hashes whether the fallback happened.
   - **Pre-H5 findings in `/api/findings`.** A stored finding without `rubricHashes` is served with the hashes of the manifest's rubrics (`citedRubricHashes`), so its rule text matches instead of showing "changed or removed".
   - **Unknown old hashes keep the merge.** A re-reported finding whose old hashes are unknown (no `rubricHashes`, no manifest entry) merges as before (run ids, hosts, reports kept) instead of being replaced.
+  - **Overrides are opt-in (R2 High; replaces the R1 deferral).** Fencing keeps override text out of the trusted header, but the protocol still asks the host to weigh repo-authored criteria, so applying them now needs the user's opt-in, off by default: `analyze prepare --allow-rubric-overrides` or `SKILLS_VISUALIZER_ALLOW_RUBRIC_OVERRIDES=1` (exactly `1`). config.json can list overrides but never enable them. Without the opt-in no override file is read, part 0 and `packetId` are the shipped ones, prepare prints one stderr line (count + how to enable), and `status` / `status --json` / `rubrics list` / `/api/status` report `rubricOverrides: { configured, applied: false }` ("not applied (opt-in)"). `status`, `rubrics list` and the server follow the env var. `analyze submit` needs no opt-in: it checks the packet against the shipped rubrics first and reads the overrides only when the packet's hashes differ (a packet prepared with the opt-in), still refusing `rubrics-changed` unless one set matches exactly. Trade-off: findings from a flag-only packet show `stale-rubric` in `status` / the viewer unless the env var is set there too (fail-safe direction).
+  - **Codex stack exclusions (R2 Medium; replaces the R1 deferral).** No reason pipeline: `codex/agents-override` (codex v2) is `Verified at: unverified` and its check asks only whether an `AGENTS.md` in the cursor stack is absent from the codex stack, never why.
+  - **Merge compares prior hashes with the current packet (R2 Medium).** A re-reported finding replaces the stored wording and agreement only when one of its stored cited hashes names a rubric version the current packet carries with other bytes. Different sets of unchanged cited rubrics, rubrics the packet no longer carries, and unknown hashes keep the merge.
+  - **Inspector wording (R2 Low).** A finding without a hash for the cited rubric shows "Original rule text unavailable"; "changed or removed" only when the known hash no longer matches (`citedRule` in `src/web/model.ts`).
   - **Deferred:** a non-local `FileSource` still checks the override cap after a full read (bounded by its listed size and the source's own read limit). `FileSource` has no capped read, and the production path is the local source.
 
 ### H7 — Dogfood loop in this repo (Improvement E)

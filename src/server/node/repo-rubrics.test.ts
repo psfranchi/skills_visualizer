@@ -14,6 +14,7 @@ import { createApp } from '../app';
 import {
   loadRepoRubrics,
   overrideReader,
+  RUBRIC_OVERRIDES_ENV,
   RUBRICS_DIR,
   readResults,
   STATE_DIR,
@@ -26,11 +27,19 @@ import { createLocalServices } from './services';
 let repo = '';
 let rubricsDir = '';
 
-function captureIo() {
+/** The user's opt-in to rubric overrides (H6 R2); most tests here exercise applied overrides. */
+const OPT_IN = { [RUBRIC_OVERRIDES_ENV]: '1' };
+
+function captureIo(env: Record<string, string> = OPT_IN) {
   const out: string[] = [];
   const err: string[] = [];
   return {
-    io: { stdout: (t: string) => out.push(t), stderr: (t: string) => err.push(t), cwd: repo },
+    io: {
+      stdout: (t: string) => out.push(t),
+      stderr: (t: string) => err.push(t),
+      cwd: repo,
+      env,
+    },
     out,
     err,
   };
@@ -78,8 +87,11 @@ async function writeConfig(config: unknown, extra: Record<string, string> = {}):
   }
 }
 
-async function repoRubrics() {
-  return loadRepoRubrics(repo, overrideReader(await LocalFileSource.open(repo)), rubricsDir);
+async function repoRubrics(allowOverrides = true) {
+  return loadRepoRubrics(repo, overrideReader(await LocalFileSource.open(repo)), {
+    allowOverrides,
+    dir: rubricsDir,
+  });
 }
 
 /** The host's inbox: one npm/pnpm contradiction citing a cross-client rule. */
@@ -304,7 +316,9 @@ describe('H6 review round 1', () => {
   async function findingsBody(): Promise<{ text: string; json: { rules: { ref: string }[] } }> {
     const stateDir = await mkdtemp(path.join(tmpdir(), 'sv-view-'));
     try {
-      const app = createApp(await createLocalServices(repo, { stateDir }));
+      const app = createApp(
+        await createLocalServices(repo, { stateDir, allowRubricOverrides: true }),
+      );
       const response = await app.request('/api/findings', { headers: { host: '127.0.0.1:5173' } });
       expect(response.status).toBe(200);
       const text = await response.text();
@@ -465,5 +479,111 @@ describe('H6 review round 1', () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('rubric overrides are opt-in (H6 R2)', () => {
+  const STATEMENT = 'package-manager disagreement as blocking';
+
+  async function prepare(args: string[], env: Record<string, string>) {
+    const io = captureIo(env);
+    expect(await run(['analyze', 'prepare', ...args], io.io)).toBe(0);
+    const packetDir = path.join(repo, STATE_DIR, 'packet');
+    let packet = '';
+    for (const name of (await readdir(packetDir)).sort()) {
+      packet += await readFile(path.join(packetDir, name), 'utf8');
+    }
+    return { packetId: JSON.parse(io.out.join('')).packetId as string, packet, err: io.err };
+  }
+
+  async function apiStatus(allowRubricOverrides: boolean) {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'sv-view-'));
+    try {
+      const app = createApp(await createLocalServices(repo, { stateDir, allowRubricOverrides }));
+      const response = await app.request('/api/status', { headers: { host: '127.0.0.1:5173' } });
+      expect(response.status).toBe(200);
+      return (await response.json()) as { rubricOverrides?: unknown };
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  }
+
+  beforeEach(async () => {
+    // config.json cannot opt in: an unknown key asking for it is ignored.
+    await writeConfig(
+      { schemaVersion: 1, rubricOverrides: ['team/cross.rubric.md'], allowRubricOverrides: true },
+      { 'team/cross.rubric.md': OVERRIDE },
+    );
+  });
+
+  it('without the flag or env, the override never reaches the packet and packetId is the shipped one', async () => {
+    const off = await prepare([], {});
+    expect(off.err.filter((l) => l.includes('not applied (opt-in)'))).toEqual([
+      'analyze prepare: 1 rubric override in .skills-visualizer/config.json not applied (opt-in); ' +
+        'shipped rules used. Enable with `analyze prepare --allow-rubric-overrides` or ' +
+        'SKILLS_VISUALIZER_ALLOW_RUBRIC_OVERRIDES=1.',
+    ]);
+    expect(off.packet).not.toContain(STATEMENT);
+    expect(off.packet).not.toContain('kind=rubric-override');
+    // An env value other than `1` is no opt-in either.
+    expect((await prepare([], { [RUBRIC_OVERRIDES_ENV]: 'true' })).packetId).toBe(off.packetId);
+
+    await rm(path.join(repo, STATE_DIR, 'config.json'));
+    const shipped = await prepare([], {});
+    expect(shipped.err.join('\n')).not.toContain('opt-in');
+    expect(off.packetId).toBe(shipped.packetId);
+  });
+
+  it('with the flag or the env var, the override is applied as fenced untrusted data', async () => {
+    const off = await prepare([], {});
+    const flag = await prepare(['--allow-rubric-overrides'], {});
+    const env = await prepare([], OPT_IN);
+    expect(flag.packetId).not.toBe(off.packetId);
+    expect(env.packetId).toBe(flag.packetId);
+    expect(flag.err.join('\n')).not.toContain('opt-in');
+    expect(flag.packet).toMatch(
+      /<<<SV-DATA nonce=[0-9a-f]+ kind=rubric-override rule=cross-client\/contradictory-directives@2/,
+    );
+    expect(flag.packet).toContain(STATEMENT);
+  });
+
+  it('a packet prepared with the flag submits without the env; one prepared without it too', async () => {
+    for (const args of [['--allow-rubric-overrides'], []]) {
+      const runId = `run-${args.length}`;
+      await prepare(args, {});
+      const index = PacketIndexSchema.parse(
+        JSON.parse(await readFile(path.join(repo, STATE_DIR, 'packet', 'index.json'), 'utf8')),
+      );
+      const inbox = path.join(repo, STATE_DIR, 'findings', 'inbox', `${runId}.json`);
+      await mkdir(path.dirname(inbox), { recursive: true });
+      await writeFile(inbox, JSON.stringify(npmInbox(index, runId)));
+      const submit = captureIo({});
+      expect(await run(['analyze', 'submit', inbox], submit.io)).toBe(0);
+    }
+  });
+
+  it('status, rubrics list and /api/status mark the overrides not applied (opt-in)', async () => {
+    const status = captureIo({});
+    await run(['status', '--json'], status.io);
+    expect(JSON.parse(status.out.join('')).rubricOverrides).toEqual({
+      configured: 1,
+      applied: false,
+    });
+    const text = captureIo({});
+    await run(['status'], text.io);
+    expect(text.out.join('')).toContain('1 rubric override not applied (opt-in');
+
+    const list = captureIo({});
+    expect(await run(['rubrics', 'list'], list.io)).toBe(0);
+    expect(list.out.join('')).toContain('not applied (opt-in)');
+    const listJson = captureIo({});
+    expect(await run(['rubrics', 'list', '--json'], listJson.io)).toBe(0);
+    const listed = JSON.parse(listJson.out.join(''));
+    expect(listed.overrideState).toEqual({ configured: 1, applied: false });
+    expect(listed.overrides).toEqual([]);
+    expect(listed.rubrics.every((r: { overridden: number }) => r.overridden === 0)).toBe(true);
+
+    expect((await apiStatus(false)).rubricOverrides).toEqual({ configured: 1, applied: false });
+    expect((await apiStatus(true)).rubricOverrides).toEqual({ configured: 1, applied: true });
   });
 });
