@@ -35,6 +35,13 @@ export interface CodexOverride {
 
 export interface ConflictOptions {
   codexOverrides?: readonly CodexOverride[];
+  /**
+   * `AGENTS.md` / `AGENTS.override.md` paths that exist but were not read (e.g. the source skipped
+   * them as too large). Their size is unknown, so Codex cap results for their chains are incomplete.
+   */
+  codexUnread?: readonly RepoPath[];
+  /** Test hook: called once per pair visited by a pairwise check. */
+  onPairVisit?: (check: string) => void;
 }
 
 /** Word 5-gram shingles; near-duplicate when Jaccard ≥ this. */
@@ -99,8 +106,11 @@ function isAgentsMd(entry: TextEntry): boolean {
   return entry.node.kind === 'instruction' && basename(entry.path) === 'AGENTS.md';
 }
 
-function comparable(entry: TextEntry): boolean {
-  return entry.bytes <= MAX_TEXT_COMPARE_BYTES;
+/** True when the file is small enough for text comparison; records it on `out` otherwise. */
+function comparable(entry: TextEntry, out: Collector): boolean {
+  if (entry.bytes <= MAX_TEXT_COMPARE_BYTES) return true;
+  out.skipForSize(entry.path);
+  return false;
 }
 
 /** Frontmatter range from the Markdown parser (same rules as the adapters), if any. */
@@ -185,6 +195,13 @@ class Collector {
   private readonly emitted = new Map<string, number>();
   private readonly suppressed = new Map<string, number>();
   private readonly pairCaps: { check: string; total: number }[] = [];
+  private readonly oversized = new Set<string>();
+
+  constructor(private readonly onPairVisit?: (check: string) => void) {}
+
+  skipForSize(path: string): void {
+    this.oversized.add(path);
+  }
 
   add(d: GraphDiagnostic): void {
     const count = this.emitted.get(d.code) ?? 0;
@@ -196,14 +213,18 @@ class Collector {
     this.diagnostics.push(d);
   }
 
-  /** Pair budget for one check; `next()` is false once MAX_PAIRS_PER_CHECK pairs were compared. */
+  /**
+   * Pair budget for one check. Call `next()` for every pair visited (before any skip test); it is
+   * false once MAX_PAIRS_PER_CHECK pairs were visited, so enumeration stays bounded.
+   */
   pairs(check: string, total: number): { next(): boolean } {
-    let compared = 0;
+    let visited = 0;
     let recorded = false;
     return {
       next: () => {
-        if (compared < MAX_PAIRS_PER_CHECK) {
-          compared++;
+        if (visited < MAX_PAIRS_PER_CHECK) {
+          visited++;
+          this.onPairVisit?.(check);
           return true;
         }
         if (!recorded) {
@@ -220,7 +241,14 @@ class Collector {
     for (const { check, total } of this.pairCaps) {
       out.push({
         code: 'conflict-checks-capped',
-        message: `${check}: compared the first ${MAX_PAIRS_PER_CHECK} of up to ${total} candidate pairs (sorted by path); later pairs were not checked.`,
+        message: `${check}: visited the first ${MAX_PAIRS_PER_CHECK} of ${total} candidate pairs (sorted by path); later pairs were not checked.`,
+        severity: 'info',
+      });
+    }
+    if (this.oversized.size > 0) {
+      out.push({
+        code: 'conflict-checks-capped',
+        message: `Text comparison skipped ${this.oversized.size} file(s) over ${MAX_TEXT_COMPARE_BYTES} bytes (near duplicates, rule lines); byte-identical copies are still found by hash.`,
         severity: 'info',
       });
     }
@@ -264,17 +292,17 @@ function duplicateInstructions(entries: readonly TextEntry[], out: Collector): S
   }
 
   const shingled = items
-    .filter((e) => !exact.has(e.path) && comparable(e))
+    .filter((e) => !exact.has(e.path) && comparable(e, out))
     .map((entry) => ({ entry, map: shingles(entry.text) }))
     .filter((s) => s.map.size >= MIN_SHINGLES)
     .map((s) => ({ ...s, set: keySet(s.map) }));
   const budget = out.pairs('near-duplicate-instruction', pairCount(shingled.length));
   for (let i = 0; i < shingled.length; i++) {
     for (let j = i + 1; j < shingled.length; j++) {
+      if (!budget.next()) return pairs;
       const a = shingled[i];
       const b = shingled[j];
       if (!a || !b || a.entry.contentHash === b.entry.contentHash) continue;
-      if (!budget.next()) return pairs;
       const score = jaccard(a.set, b.set);
       if (score < NEAR_DUPLICATE_JACCARD) continue;
       pairs.add(`${a.entry.path}\u0000${b.entry.path}`);
@@ -304,15 +332,23 @@ function skillClients(node: AgentNode): readonly string[] {
   return SKILL_ROOT_CLIENTS[String(node.attributes.root ?? '')] ?? [];
 }
 
+function skillScope(node: AgentNode): RepoPath {
+  return String(node.attributes.scope ?? ROOT_DIR) as RepoPath;
+}
+
+function scopesOverlap(a: RepoPath, b: RepoPath): boolean {
+  return isWithin(a, b) || isWithin(b, a);
+}
+
 function descriptionOffset(entry: TextEntry): number | undefined {
   const range = frontmatterRange(entry.text);
   return range ? frontmatterKeyOffset(entry.text, range, 'description') : undefined;
 }
 
 /**
- * `similar-skill-descriptions` (warning): skills one client loads together and may struggle to
- * choose between. `similar-skill-descriptions-cross-client` (info): same textual overlap, but no
- * client loads both, so activation is not ambiguous.
+ * `similar-skill-descriptions` (warning): skills one client loads together (shared client and
+ * overlapping scopes) and may struggle to choose between. `similar-skill-descriptions-cross-client`
+ * (info): same textual overlap, but no client loads both, so activation is not ambiguous.
  */
 function similarSkillDescriptions(entries: readonly TextEntry[], out: Collector): void {
   const skills = entries
@@ -320,20 +356,27 @@ function similarSkillDescriptions(entries: readonly TextEntry[], out: Collector)
     .map((entry) => ({
       entry,
       clients: skillClients(entry.node),
+      scope: skillScope(entry.node),
       tokens: descriptionTokens(String(entry.node.attributes.description)),
     }))
     .filter((s) => s.tokens.size >= MIN_DESCRIPTION_TOKENS);
   const budget = out.pairs('similar-skill-descriptions', pairCount(skills.length));
   for (let i = 0; i < skills.length; i++) {
     for (let j = i + 1; j < skills.length; j++) {
+      if (!budget.next()) return;
       const a = skills[i];
       const b = skills[j];
       // Same name is already reported as skill-shadowed.
       if (!a || !b || a.entry.node.name === b.entry.node.name) continue;
-      if (!budget.next()) return;
       const score = jaccard(a.tokens, b.tokens);
       if (score < SKILL_DESCRIPTION_JACCARD) continue;
-      const shared = a.clients.filter((c) => b.clients.includes(c));
+      const shared = scopesOverlap(a.scope, b.scope)
+        ? a.clients.filter((c) => b.clients.includes(c))
+        : [];
+      const why =
+        a.clients.some((c) => b.clients.includes(c)) && shared.length === 0
+          ? `their scopes do not overlap (${a.scope} vs ${b.scope})`
+          : `${a.clients.join(', ') || 'unknown'} vs ${b.clients.join(', ') || 'unknown'}`;
       const overlap = `Description of skill "${b.entry.node.name}" overlaps skill "${a.entry.node.name}" (${a.entry.path}): token Jaccard ${score.toFixed(2)} ≥ ${SKILL_DESCRIPTION_JACCARD}`;
       out.add(
         shared.length > 0
@@ -347,7 +390,7 @@ function similarSkillDescriptions(entries: readonly TextEntry[], out: Collector)
           : diagnostic(
               b.entry,
               'similar-skill-descriptions-cross-client',
-              `${overlap}; textual overlap only — no client loads both (${a.clients.join(', ') || 'unknown'} vs ${b.clients.join(', ') || 'unknown'}).`,
+              `${overlap}; textual overlap only — no client loads both (${why}).`,
               'info',
               descriptionOffset(b.entry),
             ),
@@ -389,18 +432,18 @@ function rulesDuplicatingAgentsMd(
   out: Collector,
 ): void {
   const agents = entries
-    .filter((e) => isAgentsMd(e) && comparable(e))
+    .filter((e) => isAgentsMd(e) && comparable(e, out))
     .map((entry) => ({ entry, dir: dirname(entry.path), lines: longLines(entry.text) }));
-  const rules = entries.filter((e) => isAlwaysApplyRule(e.node) && comparable(e));
+  const rules = entries.filter((e) => isAlwaysApplyRule(e.node) && comparable(e, out));
   const budget = out.pairs('rule-duplicates-agents-md', rules.length * agents.length);
   for (const rule of rules) {
     const ruleLines = longLines(rule.text);
     const scope = String(rule.node.attributes.scope ?? ROOT_DIR) as RepoPath;
     for (const agent of agents) {
-      if (!isWithin(scope, agent.dir) && !isWithin(agent.dir, scope)) continue;
+      if (!budget.next()) return;
+      if (!scopesOverlap(scope, agent.dir)) continue;
       const [x, y] = [agent.entry.path, rule.path].sort(compare);
       if (skipPairs.has(`${x}\u0000${y}`)) continue;
-      if (!budget.next()) return;
       let shared = 0;
       let first: number | undefined;
       for (const [line, offset] of ruleLines) {
@@ -431,9 +474,11 @@ function rulesDuplicatingAgentsMd(
 function codexProjectDocCap(
   entries: readonly TextEntry[],
   overrides: readonly CodexOverride[],
+  unread: readonly RepoPath[],
   out: Collector,
 ): void {
-  type Doc = { path: RepoPath; bytes: number; entry?: TextEntry };
+  /** `unknown`: the file exists but was not read, so its size is not known. */
+  type Doc = { path: RepoPath; bytes: number; entry?: TextEntry; unknown?: boolean };
   const byDir = new Map<RepoPath, Doc>();
   for (const entry of entries) {
     if (isAgentsMd(entry) && entry.bytes > 0) {
@@ -443,6 +488,14 @@ function codexProjectDocCap(
   for (const override of [...overrides].sort((a, b) => compare(a.path, b.path))) {
     if (basename(override.path) !== CODEX_OVERRIDE_FILENAME || override.bytes === 0) continue;
     byDir.set(dirname(override.path), { path: override.path, bytes: override.bytes });
+  }
+  for (const path of [...unread].sort(compare)) {
+    const name = basename(path);
+    const current = byDir.get(dirname(path));
+    const outranked = current && basename(current.path) === CODEX_OVERRIDE_FILENAME;
+    if (name === CODEX_OVERRIDE_FILENAME || (name === 'AGENTS.md' && !outranked)) {
+      byDir.set(dirname(path), { path, bytes: 0, unknown: true });
+    }
   }
   for (const dir of [...byDir.keys()].sort(compare)) {
     const doc = byDir.get(dir);
@@ -455,6 +508,18 @@ function codexProjectDocCap(
     }
     let before = 0;
     for (const a of ancestors) before += a.bytes;
+    if (ancestors.some((a) => a.unknown)) continue; // reported once, on the unread ancestor
+    if (doc.unknown) {
+      if (before <= CODEX_PROJECT_DOC_MAX_BYTES) {
+        out.add({
+          code: 'codex-project-doc-cap-incomplete',
+          message: `Codex project docs include ${doc.path}, which was not read (e.g. over the scanner's file size limit); its size is unknown, so the project_doc_max_bytes check for this directory and below is incomplete.`,
+          severity: 'info',
+          path: doc.path,
+        });
+      }
+      continue;
+    }
     const total = before + doc.bytes;
     if (total <= CODEX_PROJECT_DOC_MAX_BYTES || before > CODEX_PROJECT_DOC_MAX_BYTES) continue;
     const chain = ancestors.length > 0 ? ` (with ${ancestors.map((d) => d.path).join(', ')})` : '';
@@ -479,10 +544,10 @@ export function conflictDiagnostics(
   options: ConflictOptions = {},
 ): GraphDiagnostic[] {
   const entries = [...input].sort((a, b) => compare(a.path, b.path));
-  const out = new Collector();
+  const out = new Collector(options.onPairVisit);
   const duplicatePairs = duplicateInstructions(entries, out);
   similarSkillDescriptions(entries, out);
   rulesDuplicatingAgentsMd(entries, duplicatePairs, out);
-  codexProjectDocCap(entries, options.codexOverrides ?? [], out);
+  codexProjectDocCap(entries, options.codexOverrides ?? [], options.codexUnread ?? [], out);
   return out.finish();
 }

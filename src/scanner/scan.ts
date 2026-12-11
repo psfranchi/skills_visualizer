@@ -24,6 +24,32 @@ function append<T>(target: T[], items: readonly T[]): void {
   for (const item of items) target.push(item);
 }
 
+const CODEX_DOC_NAMES = new Set(['AGENTS.md', CODEX_OVERRIDE_FILENAME]);
+
+/**
+ * Codex project docs that exist but were not read: skipped by the source (e.g. too large, reported
+ * in its diagnostics) or listed but unreadable / undecodable.
+ */
+function unreadCodexDocs(
+  files: readonly RepoPath[],
+  diagnostics: readonly GraphDiagnostic[],
+  texts: readonly TextEntry[],
+  overrides: readonly CodexOverride[],
+): RepoPath[] {
+  const read = new Set<string>();
+  for (const entry of texts) read.add(entry.path);
+  for (const override of overrides) read.add(override.path);
+  const unread = new Set<RepoPath>();
+  for (const path of files) {
+    if (CODEX_DOC_NAMES.has(basename(path)) && !read.has(path)) unread.add(path);
+  }
+  for (const d of diagnostics) {
+    const path = d.path as RepoPath | undefined;
+    if (path && CODEX_DOC_NAMES.has(basename(path)) && !read.has(path)) unread.add(path);
+  }
+  return [...unread];
+}
+
 /** Lists, classifies, parses, and builds the graph. Reads only; never writes or executes. */
 export async function scan(
   source: FileSource,
@@ -83,7 +109,13 @@ export async function scan(
     const bytes = await source.read(path);
     if (bytes) codexOverrides.push({ path, bytes: bytes.length });
   }
-  append(diagnostics, conflictDiagnostics(texts, { codexOverrides }));
+  append(
+    diagnostics,
+    conflictDiagnostics(texts, {
+      codexOverrides,
+      codexUnread: unreadCodexDocs(files, diagnostics, texts, codexOverrides),
+    }),
+  );
   const enriched = adapter.enrich?.(fragments, files);
   if (enriched) fragments.push(enriched);
 

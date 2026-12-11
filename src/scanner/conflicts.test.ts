@@ -141,6 +141,29 @@ describe('similar-skill-descriptions', () => {
     expect(pair('.claude', '.codex')).toEqual(['similar-skill-descriptions-cross-client info']);
   });
 
+  it('warns only when the scopes overlap too (sibling nested skill folders do not)', () => {
+    const scoped = (path: string, name: string, description: string, scope: string) =>
+      entry('skill', path, `---\nname: ${name}\ndescription: ${description}\n---\nBody`, {
+        name,
+        description,
+        root: '.cursor',
+        scope,
+      });
+    const run = (scopeA: string, scopeB: string) =>
+      conflictDiagnostics([
+        scoped('a/SKILL.md', 'release-notes', RELEASE, scopeA),
+        scoped('b/SKILL.md', 'changelog-writer', CHANGELOG, scopeB),
+      ]);
+    expect(run('apps/web', 'apps/api').map((d) => `${d.code} ${d.severity}`)).toEqual([
+      'similar-skill-descriptions-cross-client info',
+    ]);
+    expect(run('apps/web', 'apps/api')[0]?.message).toContain(
+      'their scopes do not overlap (apps/web vs apps/api)',
+    );
+    expect(run('.', 'apps/api').map((d) => d.code)).toEqual(['similar-skill-descriptions']);
+    expect(run('apps', 'apps/api').map((d) => d.code)).toEqual(['similar-skill-descriptions']);
+  });
+
   it('puts the span on the parsed description key, quoted or indented', () => {
     for (const fm of [
       `name: b\n"description": ${CHANGELOG}`,
@@ -297,7 +320,7 @@ describe('codex-project-doc-cap', () => {
         big('AGENTS.md', CODEX_PROJECT_DOC_MAX_BYTES + 1),
         big('a/AGENTS.md', 10),
         big('CLAUDE.md', CODEX_PROJECT_DOC_MAX_BYTES * 2),
-      ]),
+      ]).filter((c) => c.startsWith('codex')),
     ).toEqual(['codex-project-doc-cap AGENTS.md']);
   });
 });
@@ -351,6 +374,19 @@ describe('work limits', () => {
         entry('instruction', 'b/AGENTS.md', `${long}extra words here`),
       ]).filter((c) => c.startsWith('near-duplicate')),
     ).toEqual([]);
+    const capped = conflictDiagnostics([
+      entry('instruction', 'a/AGENTS.md', long),
+      entry('instruction', 'b/AGENTS.md', `${long}extra words here`),
+      entry('rule', '.cursor/rules/r.mdc', long, { alwaysApply: true }),
+      entry('instruction', 'c/AGENTS.md', PROSE),
+    ]).filter((d) => d.code === 'conflict-checks-capped');
+    expect(capped).toEqual([
+      {
+        code: 'conflict-checks-capped',
+        message: `Text comparison skipped 3 file(s) over ${MAX_TEXT_COMPARE_BYTES} bytes (near duplicates, rule lines); byte-identical copies are still found by hash.`,
+        severity: 'info',
+      },
+    ]);
   });
 
   it('caps a large generated catalog deterministically', () => {
@@ -389,7 +425,7 @@ describe('work limits', () => {
     expect(byCode.get('duplicate-instruction')).toBe(MAX_DIAGNOSTICS_PER_CODE);
     const capped = result.filter((d) => d.code === 'conflict-checks-capped').map((d) => d.message);
     const pairs = (check: string, total: number) =>
-      `${check}: compared the first ${MAX_PAIRS_PER_CHECK} of up to ${total} candidate pairs (sorted by path); later pairs were not checked.`;
+      `${check}: visited the first ${MAX_PAIRS_PER_CHECK} of ${total} candidate pairs (sorted by path); later pairs were not checked.`;
     const shown = (code: string, more: number) =>
       `${code}: showing the first ${MAX_DIAGNOSTICS_PER_CODE} diagnostics; ${more} more were suppressed.`;
     expect(capped).toEqual([
@@ -402,6 +438,37 @@ describe('work limits', () => {
       shown('similar-skill-descriptions', MAX_PAIRS_PER_CHECK - MAX_DIAGNOSTICS_PER_CODE),
     ]);
     expect(conflictDiagnostics([...items].reverse())).toEqual(result);
+  });
+});
+
+describe('pair visits are bounded even when most pairs are skipped', () => {
+  it('charges same-name skills and disjoint-scope rule/AGENTS.md pairs to the budget', () => {
+    const N = 3000;
+    const items: TextEntry[] = [];
+    for (let i = 0; i < N; i++) {
+      const n = String(i).padStart(5, '0');
+      items.push(
+        entry('skill', `s${n}/.cursor/skills/dup/SKILL.md`, '---\nname: dup\n---\n', {
+          name: 'dup',
+          description: 'Draft release notes from merged pull requests.',
+          root: '.cursor',
+        }),
+        entry('instruction', `docs/${n}/AGENTS.md`, `Short ${n}.`),
+        entry('rule', `rules/${n}/.cursor/rules/r.mdc`, `---\nalwaysApply: true\n---\nr ${n}`, {
+          alwaysApply: true,
+          scope: `rules/${n}`,
+        }),
+      );
+    }
+    const visits = new Map<string, number>();
+    const result = conflictDiagnostics(items, {
+      onPairVisit: (check) => visits.set(check, (visits.get(check) ?? 0) + 1),
+    });
+    expect(Object.fromEntries(visits)).toEqual({
+      'similar-skill-descriptions': MAX_PAIRS_PER_CHECK,
+      'rule-duplicates-agents-md': MAX_PAIRS_PER_CHECK,
+    });
+    expect(result.map((d) => d.code)).toEqual(['conflict-checks-capped', 'conflict-checks-capped']);
   });
 });
 
