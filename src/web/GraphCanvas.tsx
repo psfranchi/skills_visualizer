@@ -1,7 +1,7 @@
 import { select, type ZoomBehavior, zoom, zoomIdentity } from 'd3';
 import { useEffect, useRef } from 'react';
-import { EVIDENCE } from '../core';
 import { layoutBounds, type RenderCallbacks, type RenderInput, renderGraph } from './graph-render';
+import { EDGE_LABEL_ZOOM, motionDuration } from './theme';
 
 interface GraphCanvasProps extends RenderInput, RenderCallbacks {
   /** Changing this value fits the graph into view. */
@@ -25,7 +25,9 @@ export function GraphCanvas({ fitToken, onSelect, onPin, ...input }: GraphCanvas
     const behavior = zoom<SVGSVGElement, unknown>()
       .scaleExtent([0.05, 4])
       .on('zoom', (event) => {
-        select(root).attr('transform', event.transform.toString());
+        select(root)
+          .attr('transform', event.transform.toString())
+          .classed('zoom-close', event.transform.k >= EDGE_LABEL_ZOOM);
       });
     select(svg).call(behavior).on('dblclick.zoom', null);
     zoomRef.current = behavior;
@@ -55,44 +57,30 @@ export function GraphCanvas({ fitToken, onSelect, onPin, ...input }: GraphCanvas
       .translate(width / 2, height / 2)
       .scale(Math.max(scale, 0.05))
       .translate(-(bounds.x + bounds.w / 2), -(bounds.y + bounds.h / 2));
-    select(svg).call(behavior.transform, transform);
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const duration = motionDuration(reduced);
+    if (duration > 0)
+      select(svg).transition().duration(duration).call(behavior.transform, transform);
+    else select(svg).call(behavior.transform, transform);
   }, [fitToken]);
 
   return (
     <svg ref={svgRef} className="graph-canvas" role="img" aria-label="Agent configuration graph">
       <defs>
-        <filter id="node-depth" x="-30%" y="-30%" width="160%" height="160%">
-          <feDropShadow
-            dx="0"
-            dy="1"
-            stdDeviation="1.25"
-            floodColor="#1a2332"
-            floodOpacity="0.16"
-          />
-        </filter>
-        <filter id="node-focus" x="-40%" y="-40%" width="180%" height="180%">
-          <feDropShadow dx="0" dy="0" stdDeviation="2.5" floodColor="#0f766e" floodOpacity="0.35" />
-          <feDropShadow
-            dx="0"
-            dy="1"
-            stdDeviation="1.25"
-            floodColor="#1a2332"
-            floodOpacity="0.12"
-          />
-        </filter>
-        {EVIDENCE.map((evidence) => (
+        {(['arrow', 'arrow-incident', 'arrow-flow'] as const).map((id) => (
           <marker
-            key={evidence}
-            id={`arrow-${evidence}`}
-            className={`arrow evidence-${evidence}`}
+            key={id}
+            id={id}
+            className={id}
             viewBox="0 0 10 10"
-            refX="10"
+            refX="9"
             refY="5"
-            markerWidth="7"
-            markerHeight="7"
+            markerWidth="6"
+            markerHeight="6"
+            markerUnits="userSpaceOnUse"
             orient="auto-start-reverse"
           >
-            <path d="M 0 0 L 10 5 L 0 10 z" />
+            <path d="M 0 0.5 L 10 5 L 0 9.5 z" />
           </marker>
         ))}
       </defs>

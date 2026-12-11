@@ -1,54 +1,215 @@
-import { EVIDENCE, type Evidence } from '../core';
+import { EVIDENCE, type Evidence, NODE_KINDS, SEVERITIES } from '../core';
 import { EDGE_LABEL_LEGEND } from './edge-labels';
 import { ENGINE_FILTERS, ENGINE_LABELS } from './model';
+import { ACTIVATION_SHORT, type BorderStyle, KIND_LABEL, KIND_SHAPE, shapePaths } from './shapes';
+import { EVIDENCE_DASH, edgeStyle, SEVERITY_GLYPH } from './theme';
 
 const DESCRIPTIONS: Record<Evidence, string> = {
   explicit: 'Declared in a source file (link, @mention, mcp.json entry)',
   derived: 'Follows from file layout, scope, or glob/paths match',
   inferred:
     'Heuristic guess (inline-code path); hidden by default. Focus selection dims inferred edges outside the neighborhood.',
-  annotation: 'User annotation',
+  annotation: 'User / AI annotation',
 };
 
-export function Legend() {
+const BORDERS: { border: BorderStyle; hint: string }[] = [
+  { border: 'solid', hint: 'Always Apply' },
+  { border: 'dashed', hint: 'Apply to Specific Files (globs)' },
+  { border: 'double', hint: 'Apply Intelligently (agent-requested)' },
+  { border: 'dotted', hint: 'Apply Manually (@-mention)' },
+];
+
+const SW = 30;
+const SH = 20;
+
+function ShapeIcon({ kind }: { kind: (typeof NODE_KINDS)[number] }) {
+  // Compact marks (subagent circle) get the full icon height so the role glyph reads.
+  const shape = KIND_SHAPE[kind];
+  const { outline, detail } = shapePaths(shape, SW - 4, shape === 'circle' ? 30 : SH - 4);
   return (
-    <section className="legend" aria-label="Graph legend">
-      <h2>Engine</h2>
-      <ul className="engine-list">
-        {ENGINE_FILTERS.map((engine) => (
-          <li key={engine}>
-            <span className={`engine-swatch engine-${engine}`} />
-            <span>{ENGINE_LABELS[engine]}</span>
-          </li>
-        ))}
-        <li>
-          <span className="engine-swatch engine-shared" />
-          <span>{ENGINE_LABELS.shared}</span>
-        </li>
-      </ul>
-      <h2>Evidence</h2>
-      <ul>
-        {EVIDENCE.map((evidence) => (
-          <li key={evidence} title={DESCRIPTIONS[evidence]}>
-            <svg width="36" height="10" aria-hidden="true">
-              <line className={`edge evidence-${evidence}`} x1="2" y1="5" x2="34" y2="5" />
-            </svg>
-            <span>{evidence}</span>
-          </li>
-        ))}
-      </ul>
-      <p className="legend-note muted">
-        Focus dims unrelated nodes and edges (including inferred). Turn Focus off to see the full
-        inferred set bright.
-      </p>
-      <h2>Edge kinds</h2>
-      <ul className="edge-kind-list">
-        {EDGE_LABEL_LEGEND.map((item) => (
-          <li key={item.kind} title={item.hint}>
-            <span>{item.label}</span>
-          </li>
-        ))}
-      </ul>
-    </section>
+    <svg
+      className={`legend-shape kind-${kind}`}
+      width={SW}
+      height={SH}
+      viewBox={`${-SW / 2} ${-SH / 2} ${SW} ${SH}`}
+      aria-hidden="true"
+    >
+      <path className="shape" d={outline} />
+      {detail && <path className="detail" d={detail} />}
+    </svg>
+  );
+}
+
+function BorderIcon({ border }: { border: BorderStyle }) {
+  const { outline } = shapePaths('shield', SW - 4, SH - 4);
+  const inner = shapePaths('shield', SW - 10, SH - 10).outline;
+  return (
+    <svg
+      className={`legend-shape kind-rule border-${border}`}
+      width={SW}
+      height={SH}
+      viewBox={`${-SW / 2} ${-SH / 2} ${SW} ${SH}`}
+      aria-hidden="true"
+    >
+      <path className="shape" d={outline} />
+      {border === 'double' && <path className="shape-inner" d={inner} />}
+    </svg>
+  );
+}
+
+function EdgeIcon({
+  dash,
+  width,
+  opacity,
+  className,
+}: {
+  dash: string | null;
+  width: number;
+  opacity: number;
+  className?: string;
+}) {
+  return (
+    <svg className={`legend-edge ${className ?? ''}`} width="30" height="10" aria-hidden="true">
+      <line
+        className="edge-line"
+        x1="2"
+        y1="5"
+        x2="28"
+        y2="5"
+        strokeWidth={width}
+        strokeDasharray={dash ?? undefined}
+        style={{ opacity }}
+      />
+    </svg>
+  );
+}
+
+const OPEN_KEY = 'skills-visualizer.legend-open';
+
+function storedOpen(): boolean {
+  try {
+    return window.localStorage.getItem(OPEN_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function storeOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(OPEN_KEY, String(open));
+  } catch {
+    // Storage unavailable: the legend just reopens next time.
+  }
+}
+
+function RingIcon({ engine }: { engine: string }) {
+  return (
+    <svg className={`legend-ring engine-${engine}`} width="14" height="14" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.75" />
+    </svg>
+  );
+}
+
+/**
+ * Complete key for the graph (shapes, engine rings, rule borders, edges, severity, theme),
+ * docked under the canvas so it never covers nodes. Collapsible; the state is remembered.
+ */
+export function Legend() {
+  const weak = edgeStyle({ evidence: 'explicit', confidence: 0.3 });
+  return (
+    <details
+      className="legend"
+      open={storedOpen()}
+      onToggle={(event) => storeOpen(event.currentTarget.open)}
+    >
+      <summary>Legend</summary>
+      <div className="legend-body">
+        <section className="legend-group">
+          <h2>Shape = kind</h2>
+          <ul>
+            {NODE_KINDS.map((kind) => (
+              <li key={kind}>
+                <ShapeIcon kind={kind} />
+                <span>{KIND_LABEL[kind]}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="legend-group">
+          <h2>Ring = engine</h2>
+          <ul>
+            {[...ENGINE_FILTERS, 'shared' as const].map((engine) => (
+              <li key={engine}>
+                <RingIcon engine={engine} />
+                <span>{ENGINE_LABELS[engine]}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="legend-group">
+          <h2>Rule border = activation</h2>
+          <ul>
+            {BORDERS.map((item) => (
+              <li key={item.border} title={item.hint}>
+                <BorderIcon border={item.border} />
+                <span>{ACTIVATION_SHORT[item.border]}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="legend-group">
+          <h2>Edge dash = evidence · width = confidence</h2>
+          <ul>
+            {EVIDENCE.map((evidence) => (
+              <li key={evidence} title={DESCRIPTIONS[evidence]}>
+                <EdgeIcon dash={EVIDENCE_DASH[evidence]} width={1.75} opacity={0.9} />
+                <span>{evidence}</span>
+              </li>
+            ))}
+            <li title="Width and opacity grow with the edge's confidence (no confidence = 1)">
+              <EdgeIcon {...weak} />
+              <span>low confidence</span>
+            </li>
+            <li title="Animated along the selected node's path to its nearest instruction file">
+              <EdgeIcon dash={null} width={2} opacity={1} className="flow" />
+              <span>load path</span>
+            </li>
+            <li
+              className="muted"
+              title={EDGE_LABEL_LEGEND.map((item) => `${item.label}: ${item.hint}`).join('\n')}
+            >
+              kind labels on hover / zoom
+            </li>
+          </ul>
+        </section>
+        <section className="legend-group">
+          <h2>Diagnostics</h2>
+          <ul>
+            {SEVERITIES.map((severity) => (
+              <li key={severity}>
+                <svg
+                  className={`legend-severity severity-${severity}`}
+                  width="16"
+                  height="16"
+                  aria-hidden="true"
+                >
+                  <circle cx="8" cy="8" r="6.5" />
+                  <text x="8" y="8" dy="0.35em" textAnchor="middle">
+                    {SEVERITY_GLYPH[severity]}
+                  </text>
+                </svg>
+                <span>{severity}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+        <section className="legend-group">
+          <h2>Theme</h2>
+          <ul>
+            <li>light · dark · system (toolbar)</li>
+          </ul>
+        </section>
+      </div>
+    </details>
   );
 }

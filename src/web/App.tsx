@@ -21,6 +21,8 @@ import {
   focusNeighborhood,
   listedNodes,
   nodeSeverities,
+  pathEdgeIds,
+  pathToNearestInstruction,
   searchMatches,
   visibleGraph,
 } from './model';
@@ -28,6 +30,7 @@ import { NodeList } from './NodeList';
 import { DebouncedSaver } from './pin-saver';
 import { type Pins, prunePins } from './pins';
 import { Toolbar } from './Toolbar';
+import { useTheme } from './use-theme';
 
 const SAVE_DELAY_MS = 500;
 
@@ -80,6 +83,7 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pins = usePinPersistence(setError);
+  const theme = useTheme();
   /** Value to persist after the next pinned render; null means no pending save. */
   const pendingSave = useRef<Pins | null>(null);
 
@@ -190,6 +194,11 @@ export function App() {
   const shownNodes = graph.nodes.filter((n) => visible.nodeIds.has(n.id));
   const shownEdges = graph.edges.filter((e) => visible.edgeIds.has(e.id));
   const focusIds = focusNeighborhood(graph, selectedId, visible.edgeIds, filters.focusSelection);
+  const flowEdgeIds = pathEdgeIds(
+    shownEdges,
+    pathToNearestInstruction(graph, selectedId, visible.edgeIds),
+    visible.edgeIds,
+  );
   const canEdit = nodeIsEditable(selected, meta?.capabilities.write === true, editablePaths);
 
   const onGraphApplied = (next: AgentGraph) => {
@@ -217,6 +226,8 @@ export function App() {
         onFit={() => setFitToken((t) => t + 1)}
         onResetLayout={onResetLayout}
         onRescan={onRescan}
+        theme={theme.preference}
+        onCycleTheme={theme.cycle}
       />
       {error && (
         <p className="error banner" role="alert">
@@ -238,6 +249,7 @@ export function App() {
           focusIds={focusIds}
           selectedId={selectedId}
           severities={severities}
+          flowEdgeIds={flowEdgeIds}
           fitToken={fitToken}
           onSelect={setSelectedId}
           onPin={onPin}
