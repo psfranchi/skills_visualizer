@@ -1,16 +1,27 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { estimateTokens, MIN_BUDGET_TOKENS, preparePacket } from '../analysis/packet';
+import { MAX_LIST_ENTRIES } from '../analysis/schema';
+import { TOOL_VERSION } from '../analysis/version';
 import { AgentGraphSchema, publicGraph } from '../core';
 import { scan } from '../scanner';
+import {
+  loadShippedRubrics,
+  PACKET_DIR,
+  readBaseline,
+  STATE_DIR,
+  writePacket,
+} from '../server/node/analysis-store';
 import { LocalFileSource } from '../server/node/local-file-source';
 
-const COMMANDS = ['scan', 'dev', 'serve'] as const;
+const COMMANDS = ['scan', 'dev', 'serve', 'analyze'] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage:
   skills-visualizer scan <dir> [--out <file>]
   skills-visualizer dev [dir] [--port <n>]
-  skills-visualizer serve [dir] [--port <n>]`;
+  skills-visualizer serve [dir] [--port <n>]
+  skills-visualizer analyze prepare [dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only]`;
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -80,6 +91,101 @@ export function parseServerArgs(args: readonly string[]): ServerArgs | null {
   return port === undefined ? { dir: dir ?? '.' } : { dir: dir ?? '.', port };
 }
 
+export interface AnalyzePrepareArgs {
+  dir: string;
+  budget?: number;
+  maxPairs?: number;
+  changedOnly: boolean;
+}
+
+function parseCount(value: string | undefined, min: number, max: number): number | null {
+  if (value === undefined || !/^\d{1,9}$/.test(value)) return null;
+  const n = Number(value);
+  return n >= min && n <= max ? n : null;
+}
+
+/** `[dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only] [--json]`; dir defaults to `.`. */
+export function parseAnalyzePrepareArgs(args: readonly string[]): AnalyzePrepareArgs | null {
+  const parsed: AnalyzePrepareArgs = { dir: '.', changedOnly: false };
+  let dir: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? '';
+    const [flag, inline] = arg.startsWith('--') ? arg.split(/=(.*)/s, 2) : [arg, undefined];
+    if (flag === '--budget' || flag === '--max-pairs') {
+      const value = inline ?? args[++i];
+      const n =
+        flag === '--budget'
+          ? parseCount(value, MIN_BUDGET_TOKENS, 10_000_000)
+          : parseCount(value, 0, MAX_LIST_ENTRIES);
+      if (n === null) return null;
+      if (flag === '--budget') parsed.budget = n;
+      else parsed.maxPairs = n;
+    } else if ((flag === '--changed-only' || flag === '--json') && inline === undefined) {
+      if (flag === '--changed-only') parsed.changedOnly = true;
+    } else if (arg !== '' && dir === undefined && !arg.startsWith('--')) {
+      dir = arg;
+    } else {
+      return null;
+    }
+  }
+  if (dir !== undefined) parsed.dir = dir;
+  return parsed;
+}
+
+/** `analyze prepare`: scan, build the packet, write it under `.skills-visualizer/`, print a JSON summary. */
+async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
+  const [sub, ...rest] = args;
+  const parsed = sub === 'prepare' ? parseAnalyzePrepareArgs(rest) : null;
+  if (!parsed) {
+    io.stderr(USAGE);
+    return 2;
+  }
+  const root = path.resolve(io.cwd, parsed.dir);
+  const source = await LocalFileSource.open(root);
+  const baseline = parsed.changedOnly ? await readBaseline(root) : undefined;
+  if (baseline === null) {
+    io.stderr('analyze prepare: no previous analysis (manifest.json); packing every file.');
+  }
+  const packet = await preparePacket(source, {
+    toolVersion: TOOL_VERSION,
+    rubrics: await loadShippedRubrics(),
+    ...(parsed.budget === undefined ? {} : { budgetTokens: parsed.budget }),
+    ...(parsed.maxPairs === undefined ? {} : { maxPairs: parsed.maxPairs }),
+    ...(baseline ? { baseline } : {}),
+  });
+  await writePacket(root, packet);
+  if (packet.baselineDiscarded) {
+    io.stderr(`analyze prepare: ${packet.baselineDiscarded}; packing every file.`);
+  }
+  const { index } = packet;
+  const indexTokensEst = estimateTokens(`${JSON.stringify(index, null, 2)}\n`);
+  const tokensTotal = index.parts.reduce((sum, p) => sum + p.tokensEst, indexTokensEst);
+  const summary = {
+    packetId: index.packetId,
+    dir: `${STATE_DIR}/${PACKET_DIR}`,
+    parts: index.parts.map((p) => ({ file: p.file, tokensEst: p.tokensEst })),
+    indexTokensEst,
+    pairs: index.pairs.length,
+    pairsCapped: packet.pairsCapped,
+    omitted: index.inventory.filter((e) => e.inclusion === 'omitted').length,
+    tokensTotal,
+  };
+  io.stdout(`${JSON.stringify(summary, null, 2)}\n`);
+  if (indexTokensEst > index.budgetTokens) {
+    io.stderr(
+      `analyze prepare: index.json (~${indexTokensEst} tokens) is over the part budget; read part-000.md, which carries the same inventory and pairs within budget.`,
+    );
+  }
+  if (packet.pairsCapped) {
+    io.stderr('analyze prepare: pair comparison hit its cap; some candidate pairs may be missing.');
+  }
+  io.stderr(
+    `analyze prepare: ${index.parts.length} part(s), ~${tokensTotal} tokens to read, ` +
+      `${summary.pairs} pair(s), ${summary.omitted} file(s) omitted → ${STATE_DIR}/packet/`,
+  );
+  return 0;
+}
+
 async function runServer(
   command: 'dev' | 'serve',
   args: readonly string[],
@@ -141,9 +247,9 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
     return 2;
   }
   try {
-    return command === 'scan'
-      ? await runScan(argv.slice(1), io)
-      : await runServer(command, argv.slice(1), io);
+    if (command === 'scan') return await runScan(argv.slice(1), io);
+    if (command === 'analyze') return await runAnalyze(argv.slice(1), io);
+    return await runServer(command, argv.slice(1), io);
   } catch (error) {
     io.stderr(
       `skills-visualizer ${command}: ${error instanceof Error ? error.message : String(error)}`,

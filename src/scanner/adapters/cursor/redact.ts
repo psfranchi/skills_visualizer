@@ -1,9 +1,15 @@
-export const REDACTED = '[redacted]';
+import {
+  ENV_REFERENCE,
+  isCredentialSegment,
+  isEnvReference,
+  looksLikeOpaqueToken,
+  REDACTED,
+  SECRET_NAME,
+  TOKEN_PREFIX,
+} from '../../../analysis/redact-text';
 
-const ENV_REFERENCE = /^\$\{env:[A-Za-z_][A-Za-z0-9_]*\}$/;
-/** Fail-closed: `pass` also matches `--bypass…`, `key` also matches `--keyboard`. */
-const SECRET_NAME =
-  /(token|secret|pass|pwd|api[-_]?key|key|auth|credential|bearer|cookie|session|signature|(?:^|[^a-z])sig(?:[^a-z]|$))/i;
+export { isEnvReference, REDACTED };
+
 const HEADER_FLAG = /^(?:--headers?|-H)$/;
 /** Short flags whose attached value is a secret (`mysql -pSECRET`). */
 const SECRET_SHORT_FLAG = /^-p./s;
@@ -11,18 +17,9 @@ const AUTH_MARKER = /authorization\s*:|bearer\s|basic\s/i;
 /** A standalone auth scheme word; the next token is its credential. */
 const AUTH_SCHEME = /^(?:bearer|basic)$/i;
 const MAX_COMMAND_DEPTH = 2;
-const TOKEN_PREFIX = /^(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abpr]-|sk-|AKIA|eyJ)/;
 const INLINE_SEPARATOR = /[\s;&,]/;
 /** `user:pass@host…` without a scheme (Go / MySQL DSNs such as `app:pw@tcp(db:3306)/app`). */
 const SCHEMELESS_USERINFO = /^[^\s:@/]+:[^\s@/]*@/;
-const HEX_TOKEN = /^[0-9a-f]{32,}$/i;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const OPAQUE_CHARS = /^[A-Za-z0-9_\-+/=]{24,}$/;
-const CREDENTIAL_SEGMENT = /^[A-Za-z0-9_-]{20,}$/;
-
-export function isEnvReference(value: unknown): value is string {
-  return typeof value === 'string' && ENV_REFERENCE.test(value);
-}
 
 /** `env` / `headers` / `auth`: keys only; a value survives only if it is a pure `${env:NAME}` reference. */
 export function redactMap(value: unknown): Record<string, string> | string {
@@ -35,11 +32,6 @@ export function redactMap(value: unknown): Record<string, string> | string {
         return [key, isEnvReference(entry) ? entry : REDACTED];
       }),
   );
-}
-
-/** Long path segments mixing letters and digits (`/mcp/<api key>/sse`) look like credentials. */
-function isCredentialSegment(segment: string): boolean {
-  return CREDENTIAL_SEGMENT.test(segment) && /[A-Za-z]/.test(segment) && /\d/.test(segment);
 }
 
 function maskPathSegments(path: string): string {
@@ -134,19 +126,6 @@ function maskInlineSecrets(text: string): string {
   }
   flush();
   return out;
-}
-
-/** Long opaque tokens mixing lower, upper, and digits; paths (`/…`, `./…`) are left alone. */
-function looksLikeOpaqueToken(value: string): boolean {
-  if (HEX_TOKEN.test(value) || UUID.test(value)) return true;
-  return (
-    OPAQUE_CHARS.test(value) &&
-    !value.startsWith('/') &&
-    !value.startsWith('.') &&
-    /[a-z]/.test(value) &&
-    /[A-Z]/.test(value) &&
-    /\d/.test(value)
-  );
 }
 
 function stripQuotes(value: string): string {

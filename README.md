@@ -58,6 +58,9 @@ pnpm start [dir]
 
 # Graph JSON only (no UI)
 pnpm scan <dir> [--out graph.json]
+
+# Host-AI analysis packet (H2; written to <dir>/.skills-visualizer/packet/)
+pnpm exec tsx src/cli/main.ts analyze prepare [dir] [--budget 40000] [--max-pairs 200] [--changed-only]
 ```
 
 On start, the CLI prints a URL like:
