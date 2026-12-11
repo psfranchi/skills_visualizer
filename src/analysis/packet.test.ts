@@ -334,7 +334,7 @@ describe('preparePacket', () => {
 });
 
 describe('coveredBaseline', () => {
-  it('keeps only packed files in parts the host read', () => {
+  it('keeps only packed files in parts the host read; empty without the matching index', () => {
     const manifest = {
       schemaVersion: 1 as const,
       toolVersion: '0.0.0',
@@ -369,9 +369,7 @@ describe('coveredBaseline', () => {
       parts: [part(0, []), part(1, ['A.md']), part(2, ['B.md'])],
     };
     expect(coveredBaseline(manifest, index).files.map((f) => f.path)).toEqual(['A.md']);
-    expect(coveredBaseline(manifest, null).files.map((f) => f.path)).toEqual(['A.md', 'B.md']);
-    expect(
-      coveredBaseline(manifest, { ...index, packetId: 'b'.repeat(64) }).files.map((f) => f.path),
-    ).toEqual(['A.md', 'B.md']);
+    expect(coveredBaseline(manifest, null).files).toEqual([]);
+    expect(coveredBaseline(manifest, { ...index, packetId: 'b'.repeat(64) }).files).toEqual([]);
   });
 });

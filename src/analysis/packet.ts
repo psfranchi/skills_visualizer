@@ -96,21 +96,22 @@ export interface Packet {
 }
 
 /**
- * Baseline for `--changed-only` from a manifest: only files that were packed (not omitted) and,
- * when the previous packet index is still on disk for the same `packetId`, only files in a part
- * the host reported as read (`partsCovered`).
+ * Baseline for `--changed-only` from a manifest: only files that were packed (not omitted) and
+ * sit in a part the host reported as read (`partsCovered`), per the previous packet index for the
+ * same `packetId`. Without that index the baseline is empty, so everything is packed.
  */
 export function coveredBaseline(manifest: Manifest, previousIndex?: PacketIndex | null): Baseline {
-  let covered: Set<string> | undefined;
-  if (previousIndex && previousIndex.packetId === manifest.packetId) {
-    const read = new Set(manifest.partsCovered);
-    covered = new Set(
-      previousIndex.parts.filter((part) => read.has(part.n)).flatMap((part) => part.paths),
-    );
+  // Without the matching index, coverage is unknown: treat nothing as analyzed (full run).
+  if (!previousIndex || previousIndex.packetId !== manifest.packetId) {
+    return { files: [], rubrics: manifest.rubrics };
   }
+  const read = new Set(manifest.partsCovered);
+  const covered = new Set(
+    previousIndex.parts.filter((part) => read.has(part.n)).flatMap((part) => part.paths),
+  );
   return {
     files: manifest.files
-      .filter((f) => f.inclusion !== 'omitted' && (!covered || covered.has(f.path)))
+      .filter((f) => f.inclusion !== 'omitted' && covered.has(f.path))
       .map((f) => ({ path: f.path, contentHash: f.contentHash })),
     rubrics: manifest.rubrics,
   };

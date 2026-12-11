@@ -177,7 +177,10 @@ describe('analyze prepare command', () => {
       ...index.parts.map((p) => p.file),
     ]);
     // One published generation, no staging or retired directories left behind.
-    expect((await readdir(state)).sort()).toEqual(['.gitignore', 'packet']);
+    const entries = (await readdir(state)).sort();
+    expect(entries).toHaveLength(3);
+    expect(entries.slice(0, 2)).toEqual(['.gitignore', 'packet']);
+    expect(entries[2]).toMatch(/^packet-gen-[0-9a-f-]{36}$/);
     const written = JSON.parse(await readFile(path.join(state, 'packet', 'graph.json'), 'utf8'));
     expect(written.schemaVersion).toBe(1);
     expect(JSON.stringify(written)).not.toContain('frontmatter');
