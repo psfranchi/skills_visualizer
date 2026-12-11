@@ -364,6 +364,7 @@ export const RUN_REJECTION_REASONS = [
 export const FINDING_REJECTION_REASONS = [
   'invalid-finding',
   'suspicious-text',
+  'unsafe-text',
   'unknown-pair',
   'unknown-rubric-ref',
   'secret-path',

@@ -27,6 +27,7 @@ import {
   parseFindingsIn,
   type RunRejectionReason,
 } from './schema';
+import { isWellFormedText, type UnsafeTextClass, unsafeTextReason } from './text-safety';
 
 /** Largest inbox file `analyze submit` reads. */
 export const MAX_SUBMIT_BYTES = 4 * 1024 * 1024;
@@ -34,6 +35,23 @@ export const MAX_SUBMIT_BYTES = 4 * 1024 * 1024;
 export const LINE_HINT_WINDOW = 5;
 /** Kinds that compare two things and so need citations on at least two distinct nodes. */
 const TWO_SIDED = new Set<FindingIn['kind']>(['conflict', 'contradiction', 'duplicate']);
+const UNSAFE_TEXT_DETAIL: Record<UnsafeTextClass, string> = {
+  'lone-surrogate': 'a lone UTF-16 surrogate',
+  'control-or-invisible': 'control, invisible or format characters',
+  html: 'raw HTML; findings are plain text',
+  'script-url': 'a script URL scheme',
+};
+
+/** Start offsets of lines, where `\r\n`, `\n` and a lone `\r` each end a line. */
+function hintLineStarts(text: string): number[] {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x0a || (c === 0x0d && text.charCodeAt(i + 1) !== 0x0a)) starts.push(i + 1);
+  }
+  return starts;
+}
+
 /** `## <rule-id>` headings in a rubric. */
 const RULE_HEADING = /^## ([a-z0-9][a-z0-9._-]*)[ \t]*$/gm;
 /** Path prefix the packet uses for credential-looking paths (see `buildAliases`). */
@@ -68,7 +86,9 @@ type FileView =
       ok: true;
       text: string;
       locate: (offset: number) => Span;
+      /** Lines as a host counts them (`\r\n`, `\n` or a lone `\r` end a line), for `lineHint`. */
       lineCount: number;
+      hintLine: (offset: number) => number;
       redacted: TextSpan[];
       norm: NormalizedText | undefined;
     };
@@ -155,17 +175,24 @@ function knownRubricRefs(index: PacketIndex, rubrics: readonly LoadedRubric[]): 
   return known;
 }
 
-/** Stable finding id: sha256 of kind + sorted resolved spans + sorted rubric refs. */
+/**
+ * Stable finding id: sha256 of kind, the sorted resolved spans (path, file hash, start, end), the
+ * sorted rubric refs and the pair id. The file hash is in it, so an edited file gives new ids
+ * (an old triage decision or host agreement never carries over to different text).
+ */
 export async function findingId(
   kind: string,
-  citations: readonly { path: string; start: Span; end: Span }[],
+  citations: readonly { path: string; contentHash: string; start: Span; end: Span }[],
   rubricRefs: readonly string[],
+  pairId?: string,
 ): Promise<string> {
   const spans = citations
-    .map((c) => [c.path, c.start.offset, c.end.offset] as const)
-    .sort((x, y) => (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1] || x[2] - y[2]));
+    .map((c) => `${JSON.stringify([c.path, c.contentHash, c.start.offset, c.end.offset])}`)
+    .sort();
   const refs = [...rubricRefs].sort();
-  return sha256Hex(new TextEncoder().encode(JSON.stringify(['sv-finding/1', kind, spans, refs])));
+  return sha256Hex(
+    new TextEncoder().encode(JSON.stringify(['sv-finding/2', kind, spans, refs, pairId ?? null])),
+  );
 }
 
 /** Host-reported client name as stored in `hosts[]`: trimmed, lower-cased. */
@@ -262,7 +289,21 @@ export async function validateFindings(
     if (detectInjection(`${finding.title}\n${finding.rationale}`).length > 0) {
       reject(
         'suspicious-text',
-        'title or rationale contains instruction-like text, markup or invisible characters',
+        'title or rationale contains instruction-like text, tool-call markup or fence text',
+      );
+      continue;
+    }
+    const unsafe = unsafeTextReason(finding.title) ?? unsafeTextReason(finding.rationale);
+    if (unsafe) {
+      reject('unsafe-text', `title or rationale contains ${UNSAFE_TEXT_DETAIL[unsafe]}`);
+      continue;
+    }
+    const malformed = finding.citations.findIndex((c) => !isWellFormedText(c.quote));
+    if (malformed !== -1) {
+      reject(
+        'invalid-finding',
+        `citations.${malformed}.quote has a lone UTF-16 surrogate`,
+        malformed,
       );
       continue;
     }
@@ -297,7 +338,7 @@ export async function validateFindings(
       reject('too-few-nodes', `${finding.kind} needs citations in at least two different files`);
       continue;
     }
-    const id = await findingId(finding.kind, citations, finding.rubricRefs);
+    const id = await findingId(finding.kind, citations, finding.rubricRefs, finding.pairId);
     if (seen.has(id)) {
       reject('duplicate-in-run', 'same kind, spans and rubric refs as an earlier finding');
       continue;
@@ -332,13 +373,17 @@ async function loadView(entry: InventoryEntry, read: ValidateOptions['read']): P
   const decoded = decodeUtf8Strict(bytes);
   if (!decoded.ok) return { ok: false, reason: 'file-unreadable', detail: 'file is not UTF-8' };
   const { text } = decoded;
-  let lineCount = 1;
-  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 0x0a) lineCount++;
+  const lineStarts = hintLineStarts(text);
   return {
     ok: true,
     text,
     locate: createSpanLocator(text),
-    lineCount,
+    lineCount: lineStarts.length,
+    hintLine: (offset) => {
+      let line = 0;
+      while (line + 1 < lineStarts.length && (lineStarts[line + 1] ?? 0) <= offset) line++;
+      return line + 1;
+    },
     redacted: redactText(text).spans,
     norm: undefined,
   };
@@ -392,7 +437,7 @@ async function resolveCitation(
   let matches = findQuote(file.norm, citation.quote);
   if (matches.length === 0) return fail('quote-not-found', 'quote is not in the file');
   if (matches.length > 1 && hint !== undefined) {
-    matches = matches.filter((m) => Math.abs(file.locate(m.start).line - hint) <= LINE_HINT_WINDOW);
+    matches = matches.filter((m) => Math.abs(file.hintLine(m.start) - hint) <= LINE_HINT_WINDOW);
   }
   if (matches.length !== 1) {
     return fail(

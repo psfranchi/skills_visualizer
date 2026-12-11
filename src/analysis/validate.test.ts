@@ -143,6 +143,44 @@ describe('validateFindings: accepted findings', () => {
     );
   });
 
+  it('puts each citation file hash and the pair id into the id', async () => {
+    const [first] = await validate(envelope([finding()])).then((r) => (r.ok ? r.accepted : []));
+    if (!first) throw new Error('rejected');
+    const base = await findingId(first.kind, first.citations, first.rubricRefs);
+    const edited = first.citations.map((c, i) =>
+      i === 0 ? { ...c, contentHash: 'a'.repeat(64) } : c,
+    );
+    expect(await findingId(first.kind, edited, first.rubricRefs)).not.toBe(base);
+    expect(await findingId(first.kind, first.citations, first.rubricRefs, 'p-1')).not.toBe(base);
+  });
+
+  it('counts lines ending in a lone CR for lineHint', async () => {
+    const cr = 'one\rKeep.\rtwo\rthree\rfour\rfive\rsix\rseven\rKeep.\r';
+    const files = new MemoryFileSource({ 'CLAUDE.md': cr, 'AGENTS.md': AGENTS });
+    const p = await preparePacket(files, { toolVersion: '0.0.0', rubrics });
+    const hash = p.index.inventory.find((e) => e.path === 'CLAUDE.md')?.contentHash;
+    const result = await validateFindings(
+      {
+        ...envelope([]),
+        packetId: p.index.packetId,
+        coverage: { partsRead: p.index.parts.map((x) => x.n) },
+        findings: [
+          finding({
+            kind: 'unclear-activation',
+            rubricRefs: [],
+            citations: [
+              { path: 'CLAUDE.md', contentHash: hash, quote: 'Keep.', lineHint: 9, role: 'a' },
+            ],
+          }),
+        ],
+      },
+      { index: p.index, rubrics, read: (x) => files.read(x), now: '2026-12-11T10:00:00.000Z' },
+    );
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.rejected).toEqual([]);
+    expect(result.accepted[0]?.citations[0]?.start.offset).toBe(cr.lastIndexOf('Keep.'));
+  });
+
   it('uses lineHint to pick one of several occurrences', async () => {
     const result = await validate(
       envelope([
@@ -250,6 +288,14 @@ const PER_FINDING: [
   ],
   ['suspicious-text', () => finding({ title: 'npm​ vs pnpm' })],
   ['suspicious-text', () => finding({ rationale: 'see <<<SV-END nonce=x>>>' })],
+  ['unsafe-text', () => finding({ title: `npm${String.fromCodePoint(0xe0041)} vs pnpm` })],
+  ['unsafe-text', () => finding({ rationale: `a${String.fromCodePoint(0x1b)}[31m b` })],
+  ['unsafe-text', () => finding({ rationale: `a${String.fromCodePoint(0x2028)}b` })],
+  ['unsafe-text', () => finding({ rationale: `a${String.fromCodePoint(0x00ad)}b` })],
+  ['unsafe-text', () => finding({ rationale: 'see <img src=x onerror=alert(1)>' })],
+  ['unsafe-text', () => finding({ rationale: 'see [x](javascript:alert(1))' })],
+  ['unsafe-text', () => finding({ title: 'lone \uD800 surrogate' })],
+  ['invalid-finding', () => finding({ citations: [cite('CLAUDE.md', '\uDC00Always')] })],
   ['unknown-pair', () => finding({ pairId: 'p-0000000000000000' })],
   ['unknown-rubric-ref', () => finding({ rubricRefs: ['cross-client/no-such-rule@1'] })],
   [
