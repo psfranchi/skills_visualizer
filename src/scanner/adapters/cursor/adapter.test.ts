@@ -34,14 +34,16 @@ describe('cursor adapter', () => {
     );
   });
 
-  it("does not flag same-name agents in different clients' roots; defaults model to inherit", async () => {
+  it('gives agents shadowed by .cursor a diagnostic and defaults model to inherit', async () => {
     const graph = await scanFiles({
       '.cursor/agents/reviewer.md': '---\nname: reviewer\n---\n',
       '.claude/agents/reviewer.md': '---\nname: reviewer\n---\n',
       '.codex/agents/other.md': '---\ndescription: d\n---\n',
     });
     const shadowed = graph.diagnostics.filter((d) => d.code === 'agent-shadowed');
-    expect(shadowed).toEqual([]);
+    expect(shadowed.map((d) => d.nodeId)).toEqual(['agent:.claude/agents/reviewer.md']);
+    expect(shadowed[0]?.message).toContain('claude');
+    expect(shadowed[0]?.message).toContain('cursor');
     const other = graph.nodes.find((n) => n.id === 'agent:.codex/agents/other.md');
     expect(other?.name).toBe('other');
     expect(other?.attributes.model).toBe('inherit');

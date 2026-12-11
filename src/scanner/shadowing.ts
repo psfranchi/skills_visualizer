@@ -1,5 +1,5 @@
 import { type GraphDiagnostic, type GraphFragment, ROOT_DIR } from '../core';
-import { ENGINE_FILTERS, ENGINE_LABELS, enginesLoadingRoot, ROOT_PRECEDENCE } from './engine';
+import { ROOT_PRECEDENCE } from './engine';
 
 type Named = { id: string; root: string; path: string; engine: string };
 
@@ -21,11 +21,6 @@ function collect(
   return byName;
 }
 
-function rank(items: readonly Named[]): Named[] {
-  const order = (root: string) => ROOT_PRECEDENCE.indexOf(root as (typeof ROOT_PRECEDENCE)[number]);
-  return [...items].sort((a, b) => order(a.root) - order(b.root) || (a.path < b.path ? -1 : 1));
-}
-
 function shadowDiagnostics(
   byName: Map<string, Named[]>,
   kind: 'agent' | 'skill',
@@ -34,23 +29,17 @@ function shadowDiagnostics(
   const diagnostics: GraphDiagnostic[] = [];
   for (const [name, items] of byName) {
     if (items.length < 2) continue;
-    // Only a collision when one engine actually loads both definitions.
-    const lost = new Map<string, { loser: Named; winner: Named; engines: string[] }>();
-    for (const engine of ENGINE_FILTERS) {
-      const loaded = items.filter((item) => enginesLoadingRoot(item.root).includes(engine));
-      const [winner, ...losers] = rank(loaded);
-      if (!winner) continue;
-      for (const loser of losers) {
-        const key = `${loser.id}\0${winner.id}`;
-        const entry = lost.get(key) ?? { loser, winner, engines: [] };
-        entry.engines.push(ENGINE_LABELS[engine]);
-        lost.set(key, entry);
-      }
-    }
-    for (const { loser, winner, engines } of lost.values()) {
+    const ranked = [...items].sort(
+      (a, b) =>
+        ROOT_PRECEDENCE.indexOf(a.root as (typeof ROOT_PRECEDENCE)[number]) -
+          ROOT_PRECEDENCE.indexOf(b.root as (typeof ROOT_PRECEDENCE)[number]) ||
+        (a.path < b.path ? -1 : 1),
+    );
+    const [winner, ...losers] = ranked;
+    for (const loser of losers) {
       diagnostics.push({
         code,
-        message: `${kind === 'agent' ? 'Agent' : 'Skill'} "${name}" (${loser.engine}) is shadowed by ${winner.id} (${winner.engine}; ${winner.root || 'unknown'} wins name conflicts in ${engines.join(', ')}).`,
+        message: `${kind === 'agent' ? 'Agent' : 'Skill'} "${name}" (${loser.engine}) is shadowed by ${winner?.id} (${winner?.engine}; ${winner?.root || 'unknown'} wins name conflicts).`,
         severity: 'warning',
         path: loser.path,
         nodeId: loser.id,
@@ -60,7 +49,7 @@ function shadowDiagnostics(
   return diagnostics;
 }
 
-/** Name collisions for agents and skills between roots that the same engine loads. */
+/** Cross-engine / cross-root name collisions for agents and skills. */
 export function nameShadowing(fragments: readonly GraphFragment[]): GraphDiagnostic[] {
   return [
     ...shadowDiagnostics(collect(fragments, 'agent'), 'agent', 'agent-shadowed'),

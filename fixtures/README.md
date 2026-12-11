@@ -47,7 +47,7 @@ Frozen copy of `~/projects/agentic_base` `.cursor/` and `AGENTS.md` (commit `0a4
 
 ## `claude-basic/`
 
-Claude Code surfaces: root `CLAUDE.md`; `.claude/skills/code-review` and `.claude/agents/explorer`; a Cursor skill with the same name (`.cursor/skills/code-review`), which is **not** `skill-shadowed` because no single engine loads both `.claude` and `.cursor`. No Cursor rule-activation on Claude files.
+Claude Code surfaces: root `CLAUDE.md`; `.claude/skills/code-review` and `.claude/agents/explorer`; a Cursor skill with the same name (`.cursor/skills/code-review`) so multi-engine scan emits `skill-shadowed`. No Cursor rule-activation on Claude files.
 
 ## `codex-basic/`
 
