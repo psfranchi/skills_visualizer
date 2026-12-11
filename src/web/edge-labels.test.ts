@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentEdge } from '../core';
-import { classifyEdge, edgeLabel } from './edge-labels';
+import { classifyEdge, edgeLabel, edgeShortLabel } from './edge-labels';
 
 function edge(
   partial: Partial<AgentEdge> & Pick<AgentEdge, 'explanation' | 'relation'>,
@@ -84,5 +84,17 @@ describe('edgeLabel', () => {
         }),
       ),
     ).toBe('AI annotation (unverified)');
+  });
+});
+
+describe('edgeShortLabel', () => {
+  it('gives a compact on-canvas label per link kind', () => {
+    expect(
+      edgeShortLabel(edge({ relation: 'references', explanation: '', linkKind: 'mention' })),
+    ).toBe('@mention');
+    expect(edgeShortLabel(edge({ relation: 'contains', explanation: '' }))).toBe('contains');
+    expect(
+      edgeShortLabel(edge({ relation: 'references', explanation: '', linkKind: 'glob-apply' })),
+    ).toBe('glob');
   });
 });

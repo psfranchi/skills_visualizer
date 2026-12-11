@@ -25,6 +25,22 @@ export function classifyEdge(edge: AgentEdge): EdgeLabelKind {
   return 'other';
 }
 
+const SHORT: Record<LinkKind, string> = {
+  'markdown-link': 'link',
+  mention: '@mention',
+  'inferred-backtick': 'backtick',
+  contains: 'contains',
+  'glob-apply': 'glob',
+  'applies-scope': 'scope',
+  other: 'ref',
+  'ai-finding': 'AI',
+};
+
+/** Compact on-canvas label (hover / close zoom). */
+export function edgeShortLabel(edge: AgentEdge): string {
+  return SHORT[classifyEdge(edge)];
+}
+
 /** Short label for inspector list and edge tooltips. */
 export function edgeLabel(edge: AgentEdge): string {
   return LABELS[classifyEdge(edge)];

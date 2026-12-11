@@ -196,6 +196,30 @@ export function pathToNearestInstruction(
   return null;
 }
 
+/**
+ * Edges along a node path (consecutive pairs, either direction), for the animated load-path
+ * flow. Only visible edges count; the first matching edge per pair is used.
+ */
+export function pathEdgeIds(
+  edges: readonly AgentEdge[],
+  path: readonly string[] | null,
+  visibleEdgeIds: ReadonlySet<string>,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!path || path.length < 2) return ids;
+  for (let i = 1; i < path.length; i++) {
+    const a = path[i - 1];
+    const b = path[i];
+    const edge = edges.find(
+      (e) =>
+        visibleEdgeIds.has(e.id) &&
+        ((e.source === a && e.target === b) || (e.source === b && e.target === a)),
+    );
+    if (edge) ids.add(edge.id);
+  }
+  return ids;
+}
+
 /** Nodes for the list: visible, matching the search, sorted by kind order then name. */
 export function listedNodes(
   graph: AgentGraph,

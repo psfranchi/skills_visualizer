@@ -9,6 +9,7 @@ import {
   inferredOnlyNodeIds,
   listedNodes,
   nodeSeverities,
+  pathEdgeIds,
   pathToNearestInstruction,
   safeHref,
   searchMatches,
@@ -303,5 +304,33 @@ describe('sourceDisplay', () => {
     expect(sourceDisplay({ text: '{}', hash: 'b'.repeat(64), redacted: true }, focus)).toEqual({
       kind: 'stale',
     });
+  });
+});
+
+describe('pathEdgeIds', () => {
+  const edges = [
+    { id: 'ab', source: 'a', target: 'b' },
+    { id: 'cb', source: 'c', target: 'b' },
+    { id: 'cd', source: 'c', target: 'd' },
+  ].map(
+    (e) =>
+      ({
+        ...e,
+        relation: 'references',
+        evidence: 'explicit',
+        explanation: '',
+        supportedOperations: [],
+      }) as AgentEdge,
+  );
+
+  it('collects one visible edge per consecutive pair, in either direction', () => {
+    const all = new Set(['ab', 'cb', 'cd']);
+    expect([...pathEdgeIds(edges, ['a', 'b', 'c'], all)]).toEqual(['ab', 'cb']);
+  });
+
+  it('skips hidden edges and empty or single-node paths', () => {
+    expect([...pathEdgeIds(edges, ['a', 'b', 'c'], new Set(['ab']))]).toEqual(['ab']);
+    expect(pathEdgeIds(edges, ['a'], new Set(['ab'])).size).toBe(0);
+    expect(pathEdgeIds(edges, null, new Set(['ab'])).size).toBe(0);
   });
 });
