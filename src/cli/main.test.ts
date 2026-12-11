@@ -1,11 +1,22 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ContextResponseSchema, PacketIndexSchema } from '../analysis/schema';
+import { ContextResponseSchema, PacketIndexSchema, StatusResponseSchema } from '../analysis/schema';
 import { TOOL_VERSION } from '../analysis/version';
 import { AgentGraphSchema } from '../core';
 import { materializeFixture } from '../test-support/fixtures';
+import { STALE_PATH, seedFindings } from '../test-support/seed-findings';
 import {
   type CliIo,
   parseAnalyzePrepareArgs,
@@ -14,13 +25,17 @@ import {
   parseContextArgs,
   parseScanArgs,
   parseServerArgs,
+  parseStatusArgs,
   run,
 } from './main';
 
 describe('parseCommand', () => {
-  it.each(['scan', 'dev', 'serve', 'analyze', 'context'] as const)('recognizes %s', (command) => {
-    expect(parseCommand([command, 'fixtures/cursor-basic'])).toBe(command);
-  });
+  it.each(['scan', 'dev', 'serve', 'analyze', 'context', 'status'] as const)(
+    'recognizes %s',
+    (command) => {
+      expect(parseCommand([command, 'fixtures/cursor-basic'])).toBe(command);
+    },
+  );
 
   it('returns null for unknown or missing commands', () => {
     expect(parseCommand(['deploy'])).toBeNull();
@@ -500,5 +515,105 @@ describe('analyze submit command', () => {
     expect(await run(['analyze', 'submit', 'big.json'], file.io)).toBe(1);
     expect(JSON.parse(file.out.join('')).rejectedRun.reason).toBe('too-large');
     await rm(big);
+  });
+});
+
+describe('parseStatusArgs', () => {
+  it('parses dir and --json; defaults dir to .', () => {
+    expect(parseStatusArgs([])).toEqual({ dir: '.', json: false });
+    expect(parseStatusArgs(['repo', '--json'])).toEqual({ dir: 'repo', json: true });
+  });
+
+  it('rejects extra dirs and unknown flags', () => {
+    expect(parseStatusArgs(['a', 'b'])).toBeNull();
+    expect(parseStatusArgs(['--quiet'])).toBeNull();
+    expect(parseStatusArgs(['-j'])).toBeNull();
+    expect(parseStatusArgs([''])).toBeNull();
+  });
+});
+
+describe('status command (H5)', () => {
+  let repo = '';
+
+  beforeAll(async () => {
+    repo = await materializeFixture('conflicts-basic');
+  });
+
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  async function status(json = true) {
+    const { io, out, err } = captureIo(repo);
+    const code = await run(json ? ['status', '--json'] : ['status'], io);
+    return { code, out: out.join(''), err: err.join('\n') };
+  }
+
+  it('exits 2 on usage errors', async () => {
+    const { io, err } = captureIo(repo);
+    expect(await run(['status', 'a', 'b'], io)).toBe(2);
+    expect(await run(['status', '--verbose'], io)).toBe(2);
+    expect(err.join('\n')).toContain('skills-visualizer status [dir] [--json]');
+  });
+
+  it('exits 3 and says `never` before any analysis', async () => {
+    const result = await status();
+    expect(result.code).toBe(3);
+    expect(StatusResponseSchema.parse(JSON.parse(result.out))).toMatchObject({
+      state: 'never',
+      upToDate: false,
+    });
+    const human = await status(false);
+    expect(human.code).toBe(3);
+    expect(human.out).toContain('skills-visualizer status: never analysed');
+    expect(human.out).toContain('analyze prepare --changed-only');
+  });
+
+  it('exits 0 after a full analysis; writes under .skills-visualizer/ keep it at 0', async () => {
+    await seedFindings(repo);
+    const fresh = await status();
+    expect(fresh.code).toBe(0);
+    const body = StatusResponseSchema.parse(JSON.parse(fresh.out));
+    expect(body).toMatchObject({
+      state: 'fresh',
+      upToDate: true,
+      counts: { added: 0, changed: 0, removed: 0, unanalyzed: 0 },
+      rubricChanged: [],
+      findings: { stale: 0, staleRubric: 0 },
+    });
+    expect(body.findings.total).toBeGreaterThan(0);
+
+    // The tool's own state, and agent-looking files planted inside it, are never scanned.
+    const state = path.join(repo, '.skills-visualizer');
+    await writeFile(path.join(state, 'report.md'), '# Report\n\nAlways use npm.\n');
+    await writeFile(path.join(state, 'findings', 'inbox', 'run-9.json'), '{}');
+    await mkdir(path.join(state, '.claude', 'skills', 'x'), { recursive: true });
+    await writeFile(
+      path.join(state, '.claude', 'skills', 'x', 'SKILL.md'),
+      '---\nname: x\ndescription: X.\n---\n',
+    );
+    await writeFile(path.join(state, 'AGENTS.md'), '- planted\n');
+    expect((await status()).code).toBe(0);
+    // `status` itself writes nothing: a second run is still clean.
+    const human = await status(false);
+    expect(human.code).toBe(0);
+    expect(human.out).toContain('skills-visualizer status: up to date');
+    expect(human.out).toContain('Analysis is up to date.');
+  });
+
+  it('exits 3 when an agent file changed; JSON names it and the stale findings', async () => {
+    await appendFile(path.join(repo, STALE_PATH), '\nOne more line.\n');
+    const result = await status();
+    expect(result.code).toBe(3);
+    expect(StatusResponseSchema.parse(JSON.parse(result.out))).toMatchObject({
+      state: 'stale',
+      upToDate: false,
+      changed: [STALE_PATH],
+      findings: { stale: 1 },
+    });
+    const human = await status(false);
+    expect(human.code).toBe(3);
+    expect(human.out).toContain('1 file changed since analysis, 1 finding stale.');
+    expect(human.out).toContain(`changed:    ${STALE_PATH}`);
   });
 });
