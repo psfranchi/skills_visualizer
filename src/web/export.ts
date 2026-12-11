@@ -123,12 +123,45 @@ const LOCAL_URL = /^url\(\s*(["']?)#[\w.-]+\1\s*\)$/;
 
 /** A CSS value is safe when every `url(...)` in it is local and it has no script-ish tokens. */
 export function safeStyleValue(value: string): boolean {
-  if (/expression\s*\(|javascript:|@import|behavior\s*:|-moz-binding|<|>/i.test(value))
+  if (/expression\s*\(|javascript:|@import|behavior\s*:|-moz-binding|<|>|\\/i.test(value))
     return false;
-  const urls = value.match(/url\([^)]*\)/gi) ?? [];
+  const urls = value.match(/url\s*\([^)]*\)/gi) ?? [];
   if (urls.some((u) => !LOCAL_URL.test(u))) return false;
   // A `url(` the regex above did not capture (unbalanced) is rejected too.
-  return (value.match(/url\(/gi)?.length ?? 0) === urls.length;
+  return (value.match(/url\s*\(/gi)?.length ?? 0) === urls.length;
+}
+
+/**
+ * Presentation attributes: CSS values, several of them able to reference a resource with
+ * `url(...)`. They go through the same parsed check as `style` declarations
+ * ({@link safeDeclaration}'s value rules): plain characters only, `url()` only to a local `#id`.
+ */
+export const PRESENTATION_ATTRIBUTES: ReadonlySet<string> = new Set([
+  'fill',
+  'stroke',
+  'stroke-width',
+  'stroke-dasharray',
+  'opacity',
+  'text-anchor',
+  'dominant-baseline',
+  'font-size',
+  'font-family',
+  'font-weight',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'filter',
+  'clip-path',
+  'mask',
+  'cursor',
+]);
+
+/** True when attribute `name="value"` may stay on an exported element. */
+export function safeAttribute(name: string, value: string): boolean {
+  if (!SVG_ALLOWED_ATTRIBUTES.has(name)) return false;
+  if (PRESENTATION_ATTRIBUTES.has(name)) return safePresentationValue(value);
+  // Geometry, ids and classes never need a resource reference.
+  return safeStyleValue(value) && !/url\s*\(/i.test(value);
 }
 
 /** Properties an exported `style` attribute may declare (everything {@link inlineStyle} writes). */
@@ -140,14 +173,14 @@ export const STYLE_ALLOWED_PROPS: ReadonlySet<string> = new Set<string>(TEXT_STY
  */
 const STYLE_VALUE = /^[\w\s#.,%()/'"+-]*$/;
 
+/** A presentation value: plain characters ({@link STYLE_VALUE}), local `url(#id)` only. */
+function safePresentationValue(value: string): boolean {
+  return value.trim() !== '' && STYLE_VALUE.test(value) && safeStyleValue(value);
+}
+
 /** True when `prop: value` may appear in an exported `style` attribute. */
 export function safeDeclaration(prop: string, value: string): boolean {
-  return (
-    STYLE_ALLOWED_PROPS.has(prop) &&
-    value !== '' &&
-    STYLE_VALUE.test(value) &&
-    safeStyleValue(value)
-  );
+  return STYLE_ALLOWED_PROPS.has(prop) && safePresentationValue(value);
 }
 
 /**
@@ -245,8 +278,7 @@ export function sanitizeSvgTree(root: SanitizeNode): number {
         if (clean !== '') el.setAttribute(name, clean);
         continue;
       }
-      const allowed = SVG_ALLOWED_ATTRIBUTES.has(name) && safeStyleValue(value);
-      if (!allowed) {
+      if (!safeAttribute(name, value)) {
         el.removeAttribute(name);
         removed++;
       }

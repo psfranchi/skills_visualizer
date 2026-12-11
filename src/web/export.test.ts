@@ -15,6 +15,8 @@ import {
   pngScale,
   pngSize,
   type SanitizeNode,
+  SVG_ALLOWED_ATTRIBUTES,
+  safeAttribute,
   safeDeclaration,
   safeStyleValue,
   sanitizeStyle,
@@ -197,6 +199,66 @@ describe('sanitizeStyle', () => {
     const empty = new El('rect', { style: 'cursor:pointer' });
     sanitizeSvgTree(new El('svg', {}, [empty]));
     expect(empty.attrs).toEqual([]);
+  });
+});
+
+describe('URL-capable presentation attributes', () => {
+  const attacks = [
+    'url(http://x.test/a.svg#p)',
+    'url(https://x.test/a)',
+    'url(//x.test/a)',
+    'url(javascript:alert(1))',
+    'url(data:image/svg+xml;base64,PHN2Zz4=)',
+    'URL(http://x.test/a)',
+    'Url(#a) ',
+    'url (http://x.test/a)',
+    'url(\t http://x.test/a )',
+    'url("http://x.test/a")',
+    "url('#a\\'x')",
+    'u\\72l(http://x.test/a)',
+    'url(#a) url(http://x.test/b)',
+    'url(#a',
+    'url(#a)\\',
+    'red;fill:url(http://x.test/a)',
+    'expression(alert(1))',
+    'paint(worklet)',
+  ];
+
+  it.each([
+    'fill',
+    'stroke',
+    'marker-start',
+    'marker-end',
+    'marker-mid',
+    'filter',
+    'clip-path',
+    'mask',
+  ])('%s keeps only local url(#id) and plain values', (name) => {
+    for (const value of attacks) {
+      const rect = new El('rect', { [name]: value });
+      sanitizeSvgTree(new El('svg', {}, [rect]));
+      expect(rect.attrs, `${name}=${value}`).toEqual(
+        value === 'paint(worklet)' && SVG_ALLOWED_ATTRIBUTES.has(name) ? [{ name, value }] : [],
+      );
+    }
+  });
+
+  it('keeps the local references and colours the exporter writes', () => {
+    expect(safeAttribute('fill', 'url(#hatch)')).toBe(true);
+    expect(safeAttribute('marker-end', "url('#arrow-flow')")).toBe(true);
+    expect(safeAttribute('stroke', 'rgb(1, 2, 3)')).toBe(true);
+    expect(safeAttribute('fill', 'color(srgb 0.1 0.2 0.3 / 0.5)')).toBe(true);
+    expect(safeAttribute('fill', '')).toBe(false);
+    // Not exported at all, even when local.
+    expect(safeAttribute('filter', 'url(#f)')).toBe(false);
+    expect(safeAttribute('clip-path', 'url(#c)')).toBe(false);
+    expect(safeAttribute('mask', 'url(#m)')).toBe(false);
+  });
+
+  it('refuses url() in geometry and id attributes', () => {
+    expect(safeAttribute('d', 'M0 0 url(#a)')).toBe(false);
+    expect(safeAttribute('transform', 'translate(1,2)')).toBe(true);
+    expect(safeAttribute('id', 'a\\62 c')).toBe(false);
   });
 });
 
