@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { MemoryFileSource } from '../core';
+import { type FileSource, MemoryFileSource, type RepoPath, sha256Hex } from '../core';
 import { loadFixture, readFixtureFiles } from '../test-support/fixtures';
 import { loadShippedRubrics } from '../test-support/rubrics';
 import { estimateTokens, MIN_BUDGET_TOKENS, type Packet, preparePacket } from './packet';
@@ -11,7 +11,7 @@ beforeAll(async () => {
   rubrics = await loadShippedRubrics();
 });
 
-function prepare(source: MemoryFileSource, budgetTokens?: number, extra = {}) {
+function prepare(source: FileSource, budgetTokens?: number, extra = {}) {
   return preparePacket(source, {
     toolVersion: '0.0.0',
     rubrics,
@@ -192,5 +192,52 @@ describe('preparePacket', () => {
       expect(next.index.parts).toHaveLength(1);
       expect(next.index.pairs).toEqual([]);
     });
+  });
+
+  it('never asks the source for a secret-bearing path', async () => {
+    const inner = new MemoryFileSource({
+      'AGENTS.md': 'See [env](.env), [creds](credentials.json) and [cfg](.claude/settings.json).\n',
+      '.env': 'API_TOKEN=x\n',
+      'credentials.json': '{}\n',
+      '.claude/settings.json': '{}\n',
+    });
+    const requested: string[] = [];
+    const guarded: FileSource = {
+      id: inner.id,
+      capabilities: inner.capabilities,
+      list: () => inner.list(),
+      read: async (path: RepoPath) => {
+        requested.push(path);
+        if (/\.env$|credentials|settings\.json$/.test(path)) throw new Error(`read ${path}`);
+        return inner.read(path);
+      },
+    };
+    const packet = await prepare(guarded);
+    expect(requested).not.toContain('.env');
+    const env = packet.index.inventory.find((e) => e.path === '.env');
+    expect(env).toMatchObject({ inclusion: 'omitted', flags: ['secret-bearing'] });
+    expect(env?.contentHash).toBe('0'.repeat(64));
+  });
+
+  it('uses one byte snapshot for graph, hashes, packetId, and packed text', async () => {
+    const reads = new Map<string, number>();
+    const flaky: FileSource = {
+      id: 'memory:flaky',
+      capabilities: { write: false, watch: false },
+      list: async () => ['AGENTS.md', 'CLAUDE.md'] as RepoPath[],
+      read: async (path: RepoPath) => {
+        const n = (reads.get(path) ?? 0) + 1;
+        reads.set(path, n);
+        return new TextEncoder().encode(`# ${path}\n\nAlways use tool version ${n}.\n`);
+      },
+    };
+    const packet = await prepare(flaky);
+    expect([...reads.values()].every((n) => n === 1)).toBe(true);
+    const agents = packet.index.inventory.find((e) => e.path === 'AGENTS.md');
+    const bytes = new TextEncoder().encode('# AGENTS.md\n\nAlways use tool version 1.\n');
+    expect(agents?.contentHash).toBe(await sha256Hex(bytes));
+    const node = packet.graph.nodes.find((n) => n.id === agents?.nodeId);
+    expect(node?.source?.contentHash).toBe(agents?.contentHash);
+    expect(packet.parts.map((p) => p.text).join('')).not.toContain('version 2');
   });
 });

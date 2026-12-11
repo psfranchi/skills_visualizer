@@ -5,6 +5,7 @@ import {
   type AgentNode,
   decodeUtf8Strict,
   type FileSource,
+  type GraphDiagnostic,
   isMcpConfigPath,
   isSecretBearingPath,
   type NodeKind,
@@ -99,6 +100,48 @@ function engineOf(node: AgentNode): Engine {
   return (ENGINES as readonly unknown[]).includes(value) ? (value as Engine) : 'shared';
 }
 
+// --- Snapshot source -----------------------------------------------------------------
+
+const ZERO_HASH = '0'.repeat(64);
+
+/**
+ * One byte snapshot for scan, hashes, and packing: every path is read from the underlying
+ * source at most once. Secret-bearing paths are denied before any read (the scanner sees them
+ * as unreadable), so their bytes never enter the process.
+ */
+export class SnapshotSource implements FileSource {
+  readonly id: string;
+  readonly capabilities: FileSource['capabilities'];
+  readonly #inner: FileSource;
+  readonly #reads = new Map<string, Promise<Uint8Array | null>>();
+  #list: Promise<RepoPath[]> | undefined;
+
+  constructor(inner: FileSource) {
+    this.#inner = inner;
+    this.id = inner.id;
+    this.capabilities = inner.capabilities;
+  }
+
+  list(): Promise<RepoPath[]> {
+    this.#list ??= this.#inner.list();
+    return this.#list;
+  }
+
+  read(path: RepoPath): Promise<Uint8Array | null> {
+    if (isSecretBearingPath(path)) return Promise.resolve(null);
+    let pending = this.#reads.get(path);
+    if (!pending) {
+      pending = this.#inner.read(path);
+      this.#reads.set(path, pending);
+    }
+    return pending;
+  }
+
+  diagnostics(): Promise<GraphDiagnostic[]> {
+    return this.#inner.diagnostics?.() ?? Promise.resolve([]);
+  }
+}
+
 // --- Inventory ---------------------------------------------------------------------
 
 interface Item {
@@ -121,7 +164,12 @@ interface Item {
 function inventoryNodes(graph: AgentGraph): { node: AgentNode; path: RepoPath }[] {
   const byPath = new Map<string, AgentNode>();
   for (const node of graph.nodes) {
-    const path = node.source?.path;
+    // Denied (secret-bearing) files are never read, so their nodes have no `source`.
+    const denied =
+      typeof node.attributes.path === 'string' && isSecretBearingPath(node.attributes.path)
+        ? node.attributes.path
+        : undefined;
+    const path = node.source?.path ?? denied;
     if (!path || node.kind === 'directory' || node.kind === 'mcp-server') continue;
     const current = byPath.get(path);
     if (
@@ -143,7 +191,8 @@ async function readItem(source: FileSource, node: AgentNode, path: RepoPath): Pr
     nodeId: node.id,
     kind: node.kind,
     engine: engineOf(node),
-    contentHash: node.source?.contentHash ?? '0'.repeat(64),
+    // Real hashes only for files that were read and are not denied; never a secret file's hash.
+    contentHash: ZERO_HASH,
     bytes: 0,
     tokensEst: 0,
   };
@@ -603,9 +652,10 @@ async function pairId(a: string, b: string): Promise<string> {
 
 /** Scans `source` and builds the packet. Same bytes and options → same `packetId` and parts. */
 export async function preparePacket(
-  source: FileSource,
+  input: FileSource,
   options: PreparePacketOptions,
 ): Promise<Packet> {
+  const source = new SnapshotSource(input);
   const budgetTokens = options.budgetTokens ?? DEFAULT_BUDGET_TOKENS;
   const maxPairs = options.maxPairs ?? DEFAULT_MAX_PAIRS;
   if (!Number.isInteger(budgetTokens) || budgetTokens < MIN_BUDGET_TOKENS) {
