@@ -2,6 +2,7 @@
 //
 // Entries are keyed by the stable finding id, so a dismissal survives re-runs while the id is
 // unchanged (an edited cited file gives a new id, and the new finding is shown again).
+import { isCredentialShaped } from './analysis-graph';
 import { redactText } from './redact-text';
 import {
   type AcceptedFinding,
@@ -86,18 +87,35 @@ export function redactTriage(entries: readonly TriageEntry[]): TriageEntry[] {
   return entries.map((e) => (e.note === undefined ? e : { ...e, note: redactText(e.note).text }));
 }
 
-/** Self-declared host and model strings (free text from the run file), served redacted. */
-export function redactSelfReported(finding: AcceptedFinding): AcceptedFinding {
+/**
+ * Host-supplied strings in served findings, redacted: self-declared host and model names go
+ * through `redactText`; run ids (any `SafeId` the host chose) that look like a credential get
+ * `redacted-run-<n>`, numbered once per response so the same run keeps the same alias across
+ * findings and reports.
+ */
+export function redactSelfReported(findings: readonly AcceptedFinding[]): AcceptedFinding[] {
   const clean = (value: string) => redactText(value).text;
-  return {
+  const runAliases = new Map<string, string>();
+  const runId = (id: string) => {
+    if (!isCredentialShaped(id) && redactText(id).text === id) return id;
+    let alias = runAliases.get(id);
+    if (!alias) {
+      alias = `redacted-run-${runAliases.size + 1}`;
+      runAliases.set(id, alias);
+    }
+    return alias;
+  };
+  return findings.map((finding) => ({
     ...finding,
+    runIds: finding.runIds.map(runId),
     hosts: finding.hosts.map(clean),
     ...(finding.reports && {
       reports: finding.reports.map((r) => ({
         ...r,
         host: clean(r.host),
+        runId: runId(r.runId),
         ...(r.model !== undefined && { model: clean(r.model) }),
       })),
     }),
-  };
+  }));
 }

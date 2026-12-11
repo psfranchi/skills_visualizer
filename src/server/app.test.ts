@@ -688,11 +688,12 @@ describe('triage and status (H4)', () => {
     const token = 'ghp_SENTINELNOTASECRET0123456789abcdef';
     const { app, setEntries, finding } = await withTriage();
     finding.hosts = [`claude ${token}`];
+    finding.runIds = ['run-1', token];
     finding.reports = [
       {
         host: 'claude',
         model: `opus ${token}`,
-        runId: 'run-1',
+        runId: token,
         at: finding.validatedAt,
         selfReported: true,
       },
@@ -701,6 +702,9 @@ describe('triage and status (H4)', () => {
     const text = await (await get(app, '/api/findings')).text();
     expect(text).not.toContain(token);
     expect(text).toContain('[redacted]');
+    const served = FindingsResponseSchema.parse(JSON.parse(text)).findings[0];
+    expect(served?.runIds).toEqual(['run-1', 'redacted-run-1']);
+    expect(served?.reports?.[0]?.runId).toBe('redacted-run-1');
     const res = await send(app, 'POST', '/api/triage', { findingId: ID, action: 'accept' });
     expect(await res.text()).not.toContain(token);
   });

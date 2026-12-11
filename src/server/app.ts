@@ -284,7 +284,7 @@ function createApiApp(services: Services, authToken: string | undefined) {
       const rules = ((await services.rubricRules?.()) ?? []).filter((r) => cited.has(r.ref));
       const body: FindingsResponse = {
         schemaVersion: ANALYSIS_SCHEMA_VERSION,
-        findings: findings.map(redactSelfReported),
+        findings: redactSelfReported(findings),
         badges: nodeBadges(findings, graph),
         triage: redactTriage(await readTriageOrEmpty(services)),
         rules,
