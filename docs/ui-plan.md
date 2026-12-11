@@ -65,3 +65,12 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 - The reviewer gets the screenshots in the brief.
 
 **Visual verification:** add a small Playwright screenshot script (`pnpm shots`) that captures each view for a fixture. CI uploads the images as artifacts, so reviewers and the owner see the UI without running it.
+
+## UI1 notes (2026-12-11)
+
+- **Palettes** (validated with the `dataviz` skill validator; values in `src/web/theme.ts`, mirrored as CSS tokens and kept in sync by `theme.test.ts`): engines use categorical slots 1-3 (Cursor blue, Claude orange, Codex aqua; all-pairs CVD ΔE ≥ 12.6 in both modes, light orange/aqua under 3:1 so engine identity always ships with its name); `shared` is neutral gray. Severity is a one-hue ordinal red ramp (info → error), each badge also carries a glyph (`i` / `!` / `×`). Selection and load-path flow use a violet accent that is not an engine colour.
+- **Shapes** live inside the existing layout boxes (layout unchanged); compact kinds (subagent, file, script) draw a mark with the label beside it. The engine ring wraps compact marks and is a small badge inside the larger shapes; UI3 can split it into arc segments.
+- **Rule borders:** solid always, dashed glob, double (inner outline) agent-decides, dotted manual. Inspector badges reuse the same border styles for activation and evidence.
+- **Legend** is docked under the canvas (collapsible, remembered) so it never covers nodes.
+- **Screenshots:** `pnpm shots` (playwright-core + system Chromium, `CHROMIUM_PATH`), output in `shots/` (gitignored). Follow-up: upload them as CI artifacts.
+- **Known limitation:** on this repo dagre stacks the many unconnected skills/agents into one tall column, so the fitted overview is small; directory clusters (UI2) fix this.
