@@ -136,6 +136,61 @@ export const ContextStackSchema = z.object({
   nodeIds: z.array(NodeId).max(MAX_PARTS),
 });
 
+// --- Effective context (H2.5, `context` CLI / `GET /api/context`) ----------------------
+
+/** What a layer is: an instruction file, an `@import`, a Codex override, a rule, or a skill. */
+export const CONTEXT_LAYER_KINDS = ['instruction', 'import', 'override', 'rule', 'skill'] as const;
+/** Why the layer is in the stack. */
+export const CONTEXT_ACTIVATIONS = [
+  'directory',
+  'import',
+  'always-apply',
+  'apply-to-specific-files',
+  'apply-intelligently',
+  'apply-manually',
+  'on-demand',
+] as const;
+/**
+ * `always`: in context whenever the client works in the directory. `conditional`: only when a
+ * trigger fires (matching file, description, mention, on-demand skill). `excluded`: present on
+ * disk but not loaded here (replaced, empty, or beyond a size cap); kept so the UI can show it.
+ */
+export const CONTEXT_LOADS = ['always', 'conditional', 'excluded'] as const;
+
+const DocRef = z.string().min(1).max(200);
+const Note = z.string().min(1).max(500);
+
+export const ContextLayerSchema = z.object({
+  path: RepoPathStringSchema,
+  /** Graph node, when the file is one (Codex overrides, `.claude/rules` and some imports are not). */
+  nodeId: NodeId.optional(),
+  kind: z.enum(CONTEXT_LAYER_KINDS),
+  activation: z.enum(CONTEXT_ACTIVATIONS),
+  load: z.enum(CONTEXT_LOADS),
+  /** True only when docs/supported-formats.md states this loading fact; never assumed. */
+  verified: z.boolean(),
+  /** Where the fact (or the nearest documented surface) comes from, e.g. `docs/supported-formats.md#claude`. */
+  docRef: DocRef,
+  note: Note.optional(),
+  /** For `import` layers: the file whose `@path` pulled this one in. */
+  importedFrom: RepoPathStringSchema.optional(),
+  /** Raw bytes counted toward a size cap (Codex project docs). */
+  bytes: Count.optional(),
+});
+
+export const ContextResponseSchema = z.object({
+  schemaVersion: SchemaVersion,
+  client: z.enum(CLIENTS),
+  /** Repo-relative directory the client is working in (`.` = root). */
+  dir: RepoDirStringSchema,
+  /** Ordered by precedence as far as documented (see `order`); later layers are more specific. */
+  layers: z.array(ContextLayerSchema).max(MAX_LIST_ENTRIES),
+  /** Whether the relative order of the layers is documented. */
+  order: z.object({ verified: z.boolean(), docRef: DocRef, note: Note }),
+  /** Stack-level caveats (unmodelled settings, skipped imports, caps). */
+  notes: z.array(Note).max(100),
+});
+
 export const PairSchema = z.object({
   id: SafeId,
   a: NodeId,
@@ -349,6 +404,11 @@ export type RubricRef = z.infer<typeof RubricRefSchema>;
 export type RubricFrontmatter = z.infer<typeof RubricFrontmatterSchema>;
 export type InventoryEntry = z.infer<typeof InventoryEntrySchema>;
 export type ContextStack = z.infer<typeof ContextStackSchema>;
+export type ContextLayer = z.infer<typeof ContextLayerSchema>;
+export type ContextResponse = z.infer<typeof ContextResponseSchema>;
+export type ContextLayerKind = (typeof CONTEXT_LAYER_KINDS)[number];
+export type ContextActivation = (typeof CONTEXT_ACTIVATIONS)[number];
+export type ContextLoad = (typeof CONTEXT_LOADS)[number];
 export type Pair = z.infer<typeof PairSchema>;
 export type PacketPart = z.infer<typeof PacketPartSchema>;
 export type PacketIndex = z.infer<typeof PacketIndexSchema>;

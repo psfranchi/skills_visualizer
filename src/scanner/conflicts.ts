@@ -70,7 +70,7 @@ export const MAX_DIAGNOSTICS_PER_CODE = 100;
 export const MAX_TEXT_COMPARE_BYTES = 32 * 1024;
 
 /** Clients that load skills from each discovery root (per docs/supported-formats.md). */
-const SKILL_ROOT_CLIENTS: Readonly<Record<string, readonly string[]>> = {
+export const SKILL_ROOT_CLIENTS: Readonly<Record<string, readonly string[]>> = {
   '.cursor': ['cursor'],
   '.agents': ['cursor', 'codex'],
   '.claude': ['claude'],
