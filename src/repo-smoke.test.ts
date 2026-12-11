@@ -26,16 +26,14 @@ describe('smoke: scanning this repository', async () => {
     }
   });
 
-  it('does not report per-client mirrors (.claude vs .cursor vs .codex) as shadowing', () => {
-    const shadowed = graph.diagnostics.filter(
-      (d) => d.code === 'agent-shadowed' || d.code === 'skill-shadowed',
-    );
-    expect(shadowed.filter((d) => d.code === 'agent-shadowed')).toEqual([]);
-    // Only real collisions remain: Cursor loads both .cursor/skills and .agents/skills.
-    for (const d of shadowed) {
-      expect(d.path, d.message).toMatch(/^\.agents\/skills\//);
-      expect(d.message).toContain('in Cursor');
-    }
+  it('reports same-name skills/agents across roots as shadowing (.cursor wins)', () => {
+    // Cursor loads .cursor/, .agents/, .claude/ and .codex/ roots, so the
+    // per-client mirrors of a skill or agent really do collide by name.
+    const flagged = new Set(graph.diagnostics.map((d) => `${d.code} ${d.nodeId}`));
+    expect(flagged).toContain('skill-shadowed skill:.agents/skills/stack-commands');
+    expect(flagged).toContain('agent-shadowed agent:.claude/agents/builder.md');
+    expect(flagged).not.toContain('skill-shadowed skill:.cursor/skills/stack-commands');
+    expect(flagged).not.toContain('agent-shadowed agent:.cursor/agents/builder.md');
   });
 
   it('skips agentic_base installer state under .agentic/', () => {
