@@ -33,3 +33,21 @@ export function engineForRoot(root: ConfigRoot | undefined): Engine {
 
 /** Precedence for name-collision diagnostics (lower index wins). */
 export const ROOT_PRECEDENCE: readonly ConfigRoot[] = ['.cursor', '.claude', '.codex', '.agents'];
+
+/**
+ * Which engines load agents/skills from each repo-level root (per docs/supported-formats.md).
+ * Same-name definitions only shadow each other when one engine loads both roots.
+ * `.agents`: Cursor is verified; Codex is documented under "Shared / elsewhere" (not re-verified).
+ * Claude Code does not read `.agents`, `.cursor`, or `.codex`.
+ */
+export const ROOT_LOADED_BY: Readonly<Record<ConfigRoot, readonly EngineFilter[]>> = {
+  '.cursor': ['cursor'],
+  '.claude': ['claude'],
+  '.codex': ['codex'],
+  '.agents': ['cursor', 'codex'],
+};
+
+/** Engines that load a root; unknown roots conservatively collide with every engine. */
+export function enginesLoadingRoot(root: string): readonly EngineFilter[] {
+  return Object.hasOwn(ROOT_LOADED_BY, root) ? ROOT_LOADED_BY[root as ConfigRoot] : ENGINE_FILTERS;
+}

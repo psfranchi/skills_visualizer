@@ -55,7 +55,7 @@ Every graph node carries an **`engine`** attribute: `cursor` | `claude` | `codex
 
 ## Cross-engine
 
-- **Shadowing:** same agent or skill **name** at repo scope across roots → `agent-shadowed` / `skill-shadowed` warnings. Precedence: `.cursor` > `.claude` > `.codex` > `.agents`.
+- **Shadowing:** same agent or skill **name** at repo scope → `agent-shadowed` / `skill-shadowed` warnings **only when one engine loads both definitions**. Roots each engine loads: Cursor `.cursor` + `.agents`; Claude Code `.claude` only; Codex `.codex` + `.agents` (the Codex half of `.agents` follows "Shared / elsewhere" above and is not re-verified). So `.claude/skills/x` next to `.cursor/skills/x` is not shadowing (mirrored per-client copies), but `.cursor/skills/x` next to `.agents/skills/x` is (Cursor sees both). Within an engine, precedence: `.cursor` > `.claude` > `.codex` > `.agents`; the message names the engine(s) where the collision happens.
 - **UI:** toolbar engine chips (All / Cursor / Claude / Codex); node badges and graph stroke tint by engine; legend lists engines.
 - **Edit policy:** unchanged — any discovered editable `SKILL.md` via `adapter.editable()`, hash-checked apply.
 

@@ -100,9 +100,7 @@
           "description": "Review Claude-touched changes."
         }
       },
-      "diagnostics": [
-        "skill-shadowed"
-      ]
+      "diagnostics": []
     },
     {
       "id": "skill:.cursor/skills/code-review",
@@ -199,13 +197,6 @@
       "message": "Claude `.claude/rules` files are documented but not given Cursor rule-activation semantics; surfaced as a diagnostic only.",
       "severity": "info",
       "path": ".claude/rules/style.md"
-    },
-    {
-      "code": "skill-shadowed",
-      "message": "Skill \"code-review\" (claude) is shadowed by skill:.cursor/skills/code-review (cursor; .cursor wins name conflicts).",
-      "severity": "warning",
-      "path": ".claude/skills/code-review/SKILL.md",
-      "nodeId": "skill:.claude/skills/code-review"
     }
   ]
 }
