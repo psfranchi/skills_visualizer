@@ -118,12 +118,22 @@ describe('preparePacket', () => {
       nodeIds: ['instruction:AGENTS.md', 'instruction:packages/api/AGENTS.md'],
     });
     const pair = packet.index.pairs.find(
-      (p) => p.a === 'instruction:AGENTS.md' && p.b === 'rule:.cursor/rules/house-style.mdc',
+      (p) => p.a === 'instruction:AGENTS.md' && p.b === 'instruction:packages/api/AGENTS.md',
     );
     expect(pair?.reasons).toContain('same-stack');
+    // house-style.mdc mixes description + alwaysApply (unverified): never same-stack.
+    expect(
+      packet.index.pairs.some(
+        (p) =>
+          p.reasons.includes('same-stack') &&
+          (p.a === 'rule:.cursor/rules/house-style.mdc' ||
+            p.b === 'rule:.cursor/rules/house-style.mdc'),
+      ),
+    ).toBe(false);
     expect(packet.parts[0]?.text).toContain(
-      '- codex dir="packages/api" nodes=["instruction:AGENTS.md","instruction:packages/api/AGENTS.md"]',
+      '- codex dir="packages/api" order=documented nodes=["instruction:AGENTS.md","instruction:packages/api/AGENTS.md"]',
     );
+    expect(packet.parts[0]?.text).toContain('- claude dir="packages/api" order=undocumented');
     expect(packet.parts[0]?.text).not.toContain('Not computed yet');
   });
 

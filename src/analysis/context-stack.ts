@@ -9,6 +9,7 @@ import {
   decodeUtf8Strict,
   dirname,
   type FileSource,
+  isMcpConfigPath,
   isSecretBearingPath,
   isWithin,
   type RepoPath,
@@ -21,6 +22,7 @@ import {
   CODEX_PROJECT_DOC_MAX_BYTES,
   SKILL_ROOT_CLIENTS,
 } from '../scanner/conflicts';
+import { limitPatterns, matchDiscoveredPaths } from '../scanner/glob-match';
 import { parseMarkdown } from '../scanner/markdown';
 import { mentionEdges, referenceContext } from '../scanner/references';
 import {
@@ -31,6 +33,7 @@ import {
   type ContextResponse,
   ContextResponseSchema,
   type ContextStack,
+  MAX_ID_CHARS,
   MAX_LIST_ENTRIES,
   MAX_PARTS,
 } from './schema';
@@ -49,6 +52,16 @@ export const CONTEXT_DOC_REFS = {
 
 /** `@import` hops followed from a CLAUDE.md (unverified; bounds the walk). */
 export const MAX_IMPORT_DEPTH = 5;
+/** Per-stack import budgets: distinct files read, bytes parsed, `@` references handled. */
+export const MAX_IMPORT_FILES = 64;
+export const MAX_IMPORT_BYTES = 1024 * 1024;
+export const MAX_IMPORT_REFS = 2000;
+/** Per-stack glob work bound for Cursor rules (path tests). */
+export const MAX_GLOB_TESTS = 200_000;
+/** Import targets expanded for further `@imports` (Markdown only; never MCP configs). */
+const EXPANDABLE = /\.(?:md|markdown)$/i;
+/** Longest repo path a response carries (`RepoPathStringSchema`). */
+const MAX_PATH_CHARS = 4096;
 /** Directories a packet computes stacks for (per client). */
 export const MAX_STACK_DIRS = 1000;
 
@@ -81,6 +94,9 @@ function scopeOf(node: AgentNode): RepoPath {
 /** Shared inputs, built once per graph + source. */
 export class ContextInputs {
   readonly files: Set<string>;
+  readonly sortedFiles: RepoPath[];
+  /** Paths named by scanner/source diagnostics (e.g. skipped as too large, unreadable). */
+  readonly diagnosedPaths: Set<string>;
   readonly byPath = new Map<string, AgentNode>();
   /** `.claude/rules/**` Markdown files (not graph nodes), sorted. */
   readonly claudeRules: { path: RepoPath; scope: RepoPath }[] = [];
@@ -92,6 +108,10 @@ export class ContextInputs {
     files: readonly RepoPath[],
   ) {
     this.files = new Set(files);
+    this.sortedFiles = [...files].sort(compare);
+    this.diagnosedPaths = new Set(
+      graph.diagnostics.flatMap((d) => (d.path === undefined ? [] : [d.path])),
+    );
     for (const path of [...files].sort(compare)) {
       const match = matchRoot(path, ['.claude']);
       const name = basename(path);
@@ -112,6 +132,11 @@ export class ContextInputs {
     return this.graph.nodes
       .filter((n) => n.kind === kind)
       .sort((a, b) => compare(pathOf(a) ?? a.id, pathOf(b) ?? b.id));
+  }
+
+  /** On disk per the listing or a diagnostic (an oversized file is not listed but diagnosed). */
+  exists(path: RepoPath): boolean {
+    return this.files.has(path) || this.diagnosedPaths.has(path);
   }
 
   /** Raw bytes; never for secret-bearing paths. */
@@ -163,63 +188,132 @@ function claudeInstructions(ctx: ContextInputs, dir: RepoPath): AgentNode[] {
     );
 }
 
+function inScope(scope: RepoPath, child: string): RepoPath {
+  return (scope === ROOT_DIR ? child : `${scope}/${child}`) as RepoPath;
+}
+
 /** `@path` imports in reading order (prose only, not code), resolved against the importing file. */
-function importTargets(path: RepoPath, text: string): { raw: string; target: RepoPath | null }[] {
+function importTargets(path: RepoPath, text: string): (RepoPath | null)[] {
   const doc = parseMarkdown(text);
   const ctx = referenceContext({ path, text, bom: false, contentHash: '' }, 'claude', path);
-  return mentionEdges(doc, ctx).map((edge) => {
-    const raw = edge.target.kind === 'path' ? edge.target.raw : '';
-    return { raw, target: resolveRepoPath(dirname(path), raw) };
-  });
+  return mentionEdges(doc, ctx).map((edge) =>
+    edge.target.kind === 'path' ? resolveRepoPath(dirname(path), edge.target.raw) : null,
+  );
+}
+
+/** One stack's import walk: listed layers, shallowest expansion per file, and budgets. */
+interface ImportWalk {
+  /** Paths already shown as layers (instructions of this stack are pre-seeded). */
+  listed: Set<string>;
+  /** Shallowest depth each file was expanded at. */
+  expanded: Map<string, number>;
+  files: number;
+  bytes: number;
+  refs: number;
+  exhausted: boolean;
+}
+
+const IMPORT_NOTE =
+  '@import loading (expansion, path base, depth) is not stated in docs/supported-formats.md; resolved relative to the importing file.';
+
+function budgetHit(walk: ImportWalk, stack: Stack): void {
+  if (!walk.exhausted) {
+    walk.exhausted = true;
+    stack.notes.push(
+      `The @import walk stopped at its work budget (${MAX_IMPORT_FILES} files, ${MAX_IMPORT_BYTES} bytes, ${MAX_IMPORT_REFS} references); later imports are not listed.`,
+    );
+  }
+}
+
+/** Reads `path` for expansion, charging the walk's file and byte budgets. Null when not allowed. */
+async function readForImport(
+  ctx: ContextInputs,
+  path: RepoPath,
+  walk: ImportWalk,
+  stack: Stack,
+): Promise<string | null> {
+  if (walk.files >= MAX_IMPORT_FILES || walk.bytes >= MAX_IMPORT_BYTES) {
+    budgetHit(walk, stack);
+    return null;
+  }
+  walk.files++;
+  const bytes = await ctx.read(path);
+  if (!bytes) return null;
+  walk.bytes += bytes.length;
+  if (walk.bytes > MAX_IMPORT_BYTES) {
+    budgetHit(walk, stack);
+    return null;
+  }
+  const decoded = decodeUtf8Strict(bytes);
+  return decoded.ok ? decoded.text : null;
 }
 
 async function claudeImports(
   ctx: ContextInputs,
   from: RepoPath,
   depth: number,
-  seen: Set<string>,
+  walk: ImportWalk,
   stack: Stack,
 ): Promise<void> {
-  const text = await ctx.text(from);
+  const previous = walk.expanded.get(from);
+  if (previous !== undefined && previous <= depth) return;
+  walk.expanded.set(from, depth);
+  const text = await readForImport(ctx, from, walk, stack);
   if (text === null) return;
-  for (const { raw, target } of importTargets(from, text)) {
+  let unresolved = 0;
+  let secret = 0;
+  for (const target of importTargets(from, text)) {
+    if (walk.refs >= MAX_IMPORT_REFS) {
+      budgetHit(walk, stack);
+      break;
+    }
+    walk.refs++;
     if (target === null || !ctx.files.has(target)) {
-      stack.notes.push(`${from}: @${raw} does not resolve to a scanned file; not listed.`);
+      unresolved++;
       continue;
     }
     if (isSecretBearingPath(target)) {
-      stack.notes.push(
-        `${from}: an @import names a secret-bearing file; it is never read or listed.`,
-      );
+      secret++;
       continue;
     }
-    if (seen.has(target)) continue;
-    seen.add(target);
-    const node = ctx.byPath.get(target);
-    const readable = (await ctx.text(target)) !== null;
-    stack.layers.push(
-      layer({
-        path: target,
-        ...(node ? { nodeId: node.id } : {}),
-        kind: 'import',
-        activation: 'import',
-        load: 'always',
-        verified: false,
-        docRef: CONTEXT_DOC_REFS.claude,
-        importedFrom: from,
-        note: readable
-          ? '@import loading (expansion, path base, depth) is not stated in docs/supported-formats.md; resolved relative to the importing file.'
-          : '@import target could not be read as text; listed only.',
-      }),
-    );
-    if (!readable) continue;
+    const expandable = EXPANDABLE.test(target) && !isMcpConfigPath(target);
+    if (!walk.listed.has(target)) {
+      walk.listed.add(target);
+      const node = ctx.byPath.get(target);
+      stack.layers.push(
+        layer({
+          path: target,
+          ...(node ? { nodeId: node.id } : {}),
+          kind: 'import',
+          activation: 'import',
+          load: 'always',
+          verified: false,
+          docRef: CONTEXT_DOC_REFS.claude,
+          importedFrom: from,
+          note: expandable
+            ? IMPORT_NOTE
+            : `${IMPORT_NOTE} Not Markdown: listed, never read or expanded.`,
+        }),
+      );
+    }
+    if (!expandable) continue;
     if (depth + 1 >= MAX_IMPORT_DEPTH) {
       stack.notes.push(
-        `${target}: imports below depth ${MAX_IMPORT_DEPTH} are not followed (depth limit unverified).`,
+        `Imports more than ${MAX_IMPORT_DEPTH} hops from a CLAUDE.md are not followed (depth limit unverified).`,
       );
       continue;
     }
-    await claudeImports(ctx, target, depth + 1, seen, stack);
+    await claudeImports(ctx, target, depth + 1, walk, stack);
+  }
+  if (unresolved > 0) {
+    stack.notes.push(
+      `${from}: ${unresolved} @reference(s) do not resolve to a scanned file inside the repo; not listed.`,
+    );
+  }
+  if (secret > 0) {
+    stack.notes.push(
+      `${from}: ${secret} @import(s) name a secret-bearing file; never read or listed.`,
+    );
   }
 }
 
@@ -247,25 +341,43 @@ async function claudeRules(ctx: ContextInputs, dir: RepoPath, stack: Stack): Pro
 
 async function claudeStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
   const stack: Stack = { layers: [], notes: [] };
-  const seen = new Set<string>();
-  for (const node of claudeInstructions(ctx, dir)) {
+  const instructions = claudeInstructions(ctx, dir);
+  const walk: ImportWalk = {
+    listed: new Set(instructions.map((n) => pathOf(n) as string)),
+    expanded: new Map(),
+    files: 0,
+    bytes: 0,
+    refs: 0,
+    exhausted: false,
+  };
+  for (const node of instructions) {
     const path = pathOf(node) as RepoPath;
-    if (seen.has(path)) continue;
-    seen.add(path);
-    const nested = scopeOf(node) !== ROOT_DIR;
+    const scope = scopeOf(node);
+    const plain = inScope(scope, 'CLAUDE.md');
+    const dotted = inScope(scope, '.claude/CLAUDE.md');
+    // docs/supported-formats.md: "project root CLAUDE.md or .claude/CLAUDE.md (and nested project scopes)".
+    const documented = path === plain || path === dotted;
+    const both = ctx.files.has(plain) && ctx.files.has(dotted);
+    const note = !documented
+      ? 'Not a documented CLAUDE.md location (only <scope>/CLAUDE.md or <scope>/.claude/CLAUDE.md are); whether it loads is not verified.'
+      : both
+        ? 'Both CLAUDE.md and .claude/CLAUDE.md exist for this scope; the docs say one or the other, so whether both load is not verified.'
+        : scope !== ROOT_DIR
+          ? 'Nested project scope: applies to its directory and below.'
+          : undefined;
     stack.layers.push(
       layer({
         path,
-        nodeId: node.id,
+        ...(node.id.length <= MAX_ID_CHARS ? { nodeId: node.id } : {}),
         kind: 'instruction',
         activation: 'directory',
         load: 'always',
-        verified: true,
+        verified: documented && !both,
         docRef: CONTEXT_DOC_REFS.claude,
-        ...(nested ? { note: 'Nested project scope: applies to its directory and below.' } : {}),
+        ...(note ? { note } : {}),
       }),
     );
-    await claudeImports(ctx, path, 0, seen, stack);
+    await claudeImports(ctx, path, 0, walk, stack);
   }
   await claudeRules(ctx, dir, stack);
   skillLayers(ctx, 'claude', dir, stack);
@@ -282,23 +394,26 @@ async function codexStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
     const path = pathOf(node);
     if (path && basename(path) === 'AGENTS.md') agents.set(dirname(path), node);
   }
+  const cap = CODEX_PROJECT_DOC_MAX_BYTES;
+  /** Sum of the known sizes added so far; once ≥ cap, nothing more is added (verified). */
   let total = 0;
-  let capKnown = true;
+  /** A chosen file above could not be read, so `total` may be too low. */
+  let unknown = false;
   for (const d of ancestors(dir)) {
-    const overridePath = (
-      d === ROOT_DIR ? CODEX_OVERRIDE_FILENAME : `${d}/${CODEX_OVERRIDE_FILENAME}`
-    ) as RepoPath;
+    const overridePath = inScope(d, CODEX_OVERRIDE_FILENAME);
+    const agentsPath = inScope(d, 'AGENTS.md');
     const agentsNode = agents.get(d);
     const candidates: { path: RepoPath; nodeId?: string; kind: 'override' | 'instruction' }[] = [];
-    if (ctx.files.has(overridePath)) candidates.push({ path: overridePath, kind: 'override' });
-    if (agentsNode) {
+    if (ctx.exists(overridePath)) candidates.push({ path: overridePath, kind: 'override' });
+    if (agentsNode || ctx.exists(agentsPath)) {
       candidates.push({
-        path: pathOf(agentsNode) as RepoPath,
-        nodeId: agentsNode.id,
+        path: agentsPath,
+        ...(agentsNode && agentsNode.id.length <= MAX_ID_CHARS ? { nodeId: agentsNode.id } : {}),
         kind: 'instruction',
       });
     }
-    let chosen = false;
+    /** `known`: a non-empty file was chosen here; `unknown`: an unreadable one was. */
+    let chosen: 'none' | 'known' | 'unknown' = 'none';
     for (const c of candidates) {
       const base = {
         path: c.path,
@@ -307,7 +422,18 @@ async function codexStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
         activation: 'directory' as const,
         docRef: CONTEXT_DOC_REFS.codexCap,
       };
-      if (chosen) {
+      if (total >= cap) {
+        stack.layers.push(
+          layer({
+            ...base,
+            load: 'excluded',
+            verified: true,
+            note: `The chain above already reaches the default project_doc_max_bytes (${cap}); Codex stops adding files at the cap.`,
+          }),
+        );
+        continue;
+      }
+      if (chosen === 'known') {
         stack.layers.push(
           layer({
             ...base,
@@ -318,17 +444,27 @@ async function codexStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
         );
         continue;
       }
+      if (chosen === 'unknown') {
+        stack.layers.push(
+          layer({
+            ...base,
+            load: 'excluded',
+            verified: false,
+            note: 'The file before it in this directory could not be read; if that one is empty, this one is used instead. Unknown.',
+          }),
+        );
+        continue;
+      }
       const bytes = await ctx.read(c.path);
       if (bytes === null) {
-        // Exists but unreadable (e.g. over the source's size limit): included, size unknown.
-        chosen = true;
-        capKnown = false;
+        chosen = 'unknown';
+        unknown = true;
         stack.layers.push(
           layer({
             ...base,
             load: 'always',
             verified: false,
-            note: 'Not read (size unknown); the project_doc_max_bytes cap is not evaluated from here down.',
+            note: 'Exists but was not read (e.g. over the size limit); its size is unknown, so the cap is not evaluated below it.',
           }),
         );
         continue;
@@ -345,10 +481,10 @@ async function codexStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
         );
         continue;
       }
-      chosen = true;
+      chosen = 'known';
       const before = total;
       total += bytes.length;
-      if (!capKnown) {
+      if (unknown) {
         stack.layers.push(
           layer({
             ...base,
@@ -358,26 +494,16 @@ async function codexStack(ctx: ContextInputs, dir: RepoPath): Promise<Stack> {
             note: 'A file above was not read, so whether this one fits project_doc_max_bytes is unknown.',
           }),
         );
-      } else if (total <= CODEX_PROJECT_DOC_MAX_BYTES) {
+      } else if (total <= cap) {
         stack.layers.push(layer({ ...base, load: 'always', verified: true, bytes: bytes.length }));
-      } else if (before <= CODEX_PROJECT_DOC_MAX_BYTES) {
+      } else {
         stack.layers.push(
           layer({
             ...base,
             load: 'always',
             verified: false,
             bytes: bytes.length,
-            note: `Crosses the default project_doc_max_bytes (${CODEX_PROJECT_DOC_MAX_BYTES}) at ${total} bytes; whether it is truncated or dropped is not documented.`,
-          }),
-        );
-      } else {
-        stack.layers.push(
-          layer({
-            ...base,
-            load: 'excluded',
-            verified: true,
-            bytes: bytes.length,
-            note: `Beyond the default project_doc_max_bytes (${CODEX_PROJECT_DOC_MAX_BYTES}); Codex stops adding files at the cap.`,
+            note: `Crosses the default project_doc_max_bytes (${cap}) from ${before} to ${total} bytes; whether it is truncated or dropped is not documented.`,
           }),
         );
       }
@@ -407,20 +533,41 @@ function ruleMode(node: AgentNode): RuleMode {
     : 'apply-manually';
 }
 
-/** Rules whose glob-apply edges reach a file at or below `dir`. */
-function globRulesUnder(ctx: ContextInputs, dir: RepoPath): Set<string> {
-  const pathById = new Map<string, string>();
-  for (const node of ctx.graph.nodes) {
-    const path = pathOf(node);
-    if (path) pathById.set(node.id, path);
+type GlobResult = 'match' | 'none' | 'incomplete';
+
+/**
+ * Whether a rule's globs match a scanned file at or below `dir`. Matched here against the full
+ * listing (not the graph's capped glob edges), within a shared work budget.
+ */
+function globMatchUnder(
+  node: AgentNode,
+  under: readonly RepoPath[],
+  budget: { tests: number },
+): GlobResult {
+  const raw = node.attributes.globs;
+  const globs = Array.isArray(raw) ? raw.filter((g): g is string => typeof g === 'string') : [];
+  const { patterns, skippedTooLong, cappedCount } = limitPatterns(globs);
+  for (const pattern of patterns) {
+    if (budget.tests + under.length > MAX_GLOB_TESTS) return 'incomplete';
+    budget.tests += under.length;
+    if (matchDiscoveredPaths(pattern, under, 1).matches.length > 0) return 'match';
   }
-  const out = new Set<string>();
-  for (const edge of ctx.graph.edges) {
-    if (edge.relation !== 'applies-to' || edge.linkKind !== 'glob-apply') continue;
-    const target = pathById.get(edge.target);
-    if (target && isWithin(target as RepoPath, dir)) out.add(edge.source);
+  return skippedTooLong > 0 || cappedCount ? 'incomplete' : 'none';
+}
+
+/** Activation fields set on a rule; more than one makes the mode ambiguous (precedence undocumented). */
+function ruleFields(node: AgentNode): string[] {
+  const fields: string[] = [];
+  if (node.attributes.alwaysApply === true) fields.push('alwaysApply');
+  const globs = node.attributes.globs;
+  if (Array.isArray(globs) && globs.length > 0) fields.push('globs');
+  if (
+    typeof node.attributes.description === 'string' &&
+    node.attributes.description.trim() !== ''
+  ) {
+    fields.push('description');
   }
-  return out;
+  return fields;
 }
 
 const RULE_NOTES: Record<RuleMode, string | undefined> = {
@@ -443,7 +590,7 @@ function cursorStack(ctx: ContextInputs, dir: RepoPath): Stack {
     stack.layers.push(
       layer({
         path: pathOf(node) as RepoPath,
-        nodeId: node.id,
+        ...(node.id.length <= MAX_ID_CHARS ? { nodeId: node.id } : {}),
         kind: 'instruction',
         activation: 'directory',
         load: 'always',
@@ -455,11 +602,18 @@ function cursorStack(ctx: ContextInputs, dir: RepoPath): Stack {
       }),
     );
   }
-  const globbed = globRulesUnder(ctx, dir);
+  const under = ctx.sortedFiles.filter((p) => isWithin(p, dir));
+  const budget = { tests: 0 };
+  const globs = new Map<string, GlobResult>();
   const rules = ctx
     .nodes('rule')
     .filter((n) => attr(n, 'root') === '.cursor' && isWithin(dir, scopeOf(n)))
-    .filter((n) => ruleMode(n) !== 'apply-to-specific-files' || globbed.has(n.id))
+    .filter((n) => {
+      if (ruleMode(n) !== 'apply-to-specific-files') return true;
+      const result = globMatchUnder(n, under, budget);
+      globs.set(n.id, result);
+      return result !== 'none';
+    })
     .sort(
       (a, b) =>
         RULE_MODE_ORDER.indexOf(ruleMode(a)) - RULE_MODE_ORDER.indexOf(ruleMode(b)) ||
@@ -468,17 +622,30 @@ function cursorStack(ctx: ContextInputs, dir: RepoPath): Stack {
   for (const node of rules) {
     const mode = ruleMode(node);
     const nested = scopeOf(node) !== ROOT_DIR;
-    const note = nested
-      ? 'Nested .cursor/rules support is not verified; scope shown as an attribute only.'
-      : RULE_NOTES[mode];
+    const fields = ruleFields(node);
+    const incomplete = globs.get(node.id) === 'incomplete';
+    const problems = [
+      ...(nested
+        ? ['Nested .cursor/rules support is not verified; scope shown as an attribute only.']
+        : []),
+      ...(fields.length > 1
+        ? [
+            `Several activation fields are set (${fields.join(', ')}); their precedence is not documented, shown as ${mode} as the scanner reads it.`,
+          ]
+        : []),
+      ...(incomplete
+        ? ['Whether its globs match a file here was not determined (work or pattern limit).']
+        : []),
+    ];
+    const note = problems.length > 0 ? problems.join(' ') : RULE_NOTES[mode];
     stack.layers.push(
       layer({
         path: pathOf(node) as RepoPath,
-        nodeId: node.id,
+        ...(node.id.length <= MAX_ID_CHARS ? { nodeId: node.id } : {}),
         kind: 'rule',
         activation: mode,
         load: mode === 'always-apply' ? 'always' : 'conditional',
-        verified: !nested,
+        verified: problems.length === 0,
         docRef: nested ? CONTEXT_DOC_REFS.cursorUnverified : CONTEXT_DOC_REFS.cursor,
         ...(note ? { note } : {}),
       }),
@@ -501,8 +668,9 @@ function skillLayers(ctx: ContextInputs, client: Client, dir: RepoPath, stack: S
     const scope = scopeOf(node);
     if (!isWithin(dir, scope)) continue;
     const nested = scope !== ROOT_DIR;
-    // Nested scoping is documented for `.cursor/skills` only.
-    const verified = !nested || (client === 'cursor' && root === '.cursor');
+    // Discovery is documented per root; nested scoping for `.cursor/skills` only. When and whether
+    // a skill's body loads, and precedence among skills, are not documented: `verified` stays false.
+    const discoveryVerified = !nested || (client === 'cursor' && root === '.cursor');
     const docRef =
       root === '.agents'
         ? CONTEXT_DOC_REFS.shared
@@ -514,15 +682,16 @@ function skillLayers(ctx: ContextInputs, client: Client, dir: RepoPath, stack: S
     stack.layers.push(
       layer({
         path: pathOf(node) as RepoPath,
-        nodeId: node.id,
+        ...(node.id.length <= MAX_ID_CHARS ? { nodeId: node.id } : {}),
         kind: 'skill',
         activation: 'on-demand',
         load: 'conditional',
-        verified,
+        verified: false,
+        discoveryVerified,
         docRef,
-        note: verified
-          ? 'Discovered skill; its body loads on demand (activation by description is not modelled).'
-          : `Nested ${root}/skills scoping is not verified for ${client}.`,
+        note: discoveryVerified
+          ? 'Discovery at this root is documented; when its body loads (activation) and precedence among skills are not.'
+          : `Nested ${root}/skills scoping is not verified for ${client}; activation and precedence are not documented either.`,
       }),
     );
   }
@@ -539,7 +708,7 @@ const ORDER: Record<Client, { verified: boolean; docRef: string; note: string }>
   codex: {
     verified: true,
     docRef: CONTEXT_DOC_REFS.codexCap,
-    note: 'Project docs root → directory, at most one per directory (override first), until project_doc_max_bytes; skills are on demand.',
+    note: 'Order verified for project docs only: root → directory, at most one per directory (override first), until project_doc_max_bytes. Skills follow; their activation and relative order are not documented.',
   },
   cursor: {
     verified: false,
@@ -547,6 +716,11 @@ const ORDER: Record<Client, { verified: boolean; docRef: string; note: string }>
     note: 'AGENTS.md root → directory (the more specific file wins, verified); rules by activation mode and path and skills after them — their order relative to AGENTS.md is not documented.',
   },
 };
+
+/** Whether the layer order of a client's stack is documented (shown with packet stacks). */
+export function stackOrderVerified(client: Client): boolean {
+  return ORDER[client].verified;
+}
 
 export interface ContextStackOptions {
   client: Client;
@@ -575,7 +749,7 @@ export async function effectiveContext(
     schemaVersion: ANALYSIS_SCHEMA_VERSION,
     client,
     dir,
-    layers: stack.layers.slice(0, MAX_LIST_ENTRIES),
+    layers: stack.layers.filter((l) => l.path.length <= MAX_PATH_CHARS).slice(0, MAX_LIST_ENTRIES),
     order: ORDER[client],
     notes: [...new Set(stack.notes.map(clampNote))].slice(0, 100),
   } satisfies ContextResponse);
@@ -603,8 +777,10 @@ export function contextDirs(inputs: ContextInputs): RepoPath[] {
 
 /**
  * Packet stacks: per client and directory, the graph nodes loaded unconditionally (`load:
- * 'always'`), in stack order. Conditional layers (glob / description / manual rules, skills) and
- * non-node files are left out, so `same-stack` pairs only join what a client sees together.
+ * 'always'`) **and verified**, in stack order. Conditional layers (glob / description / manual
+ * rules, skills), unverified layers (imports, nested rules, cap-crossing files, ambiguous rules)
+ * and non-node files are left out, so `same-stack` only joins what a client is documented to load
+ * together.
  */
 export async function packetStacks(graph: AgentGraph, source: FileSource): Promise<ContextStack[]> {
   const inputs = await contextInputs(graph, source);
@@ -614,7 +790,9 @@ export async function packetStacks(graph: AgentGraph, source: FileSource): Promi
       const { layers } = await effectiveContext(inputs, { client, dir });
       const nodeIds = [
         ...new Set(
-          layers.filter((l) => l.load === 'always' && l.nodeId).map((l) => l.nodeId as string),
+          layers
+            .filter((l) => l.load === 'always' && l.verified && l.nodeId)
+            .map((l) => l.nodeId as string),
         ),
       ].slice(0, MAX_PARTS);
       if (nodeIds.length > 0) out.push({ client, dir, nodeIds });

@@ -169,6 +169,8 @@ export const ContextLayerSchema = z.object({
   load: z.enum(CONTEXT_LOADS),
   /** True only when docs/supported-formats.md states this loading fact; never assumed. */
   verified: z.boolean(),
+  /** Skills only: whether discovery at this root/scope is documented (activation never is). */
+  discoveryVerified: z.boolean().optional(),
   /** Where the fact (or the nearest documented surface) comes from, e.g. `docs/supported-formats.md#claude`. */
   docRef: DocRef,
   note: Note.optional(),

@@ -15,7 +15,7 @@ import {
 import { redactMcpConfigText, scan } from '../scanner';
 import { ENGINES, type Engine } from '../scanner/engine';
 import { type Aliases, buildAliases } from './analysis-graph';
-import { packetStacks } from './context-stack';
+import { packetStacks, stackOrderVerified } from './context-stack';
 import { detectInjection, type InjectionHit } from './injection';
 import {
   DEFAULT_MAX_PAIRS,
@@ -712,9 +712,10 @@ function partZero(args: {
     {
       title: 'Effective context stacks',
       lines: [
-        '- Per client and directory, the files the client loads unconditionally there, in order (H2.5; conditional rules, skills and unverified layers are left out — `skills-visualizer context` shows them with `verified` flags). Pairs in one stack get `same-stack`.',
+        "- Per client and directory, the files the client is documented to load unconditionally there (H2.5; conditional rules, skills and every unverified layer are left out — `skills-visualizer context` shows them with `verified` flags). Pairs in one stack get `same-stack`. `order=undocumented`: the listed order is the tool's, not a documented precedence.",
         ...args.stacks.map(
-          (s) => `- ${s.client} dir=${json(args.aliases.path(s.dir))} nodes=${json(s.nodeIds)}`,
+          (s) =>
+            `- ${s.client} dir=${json(args.aliases.path(s.dir))} order=${stackOrderVerified(s.client) ? 'documented' : 'undocumented'} nodes=${json(s.nodeIds)}`,
         ),
       ],
       more: 'packet/index.json stacks',

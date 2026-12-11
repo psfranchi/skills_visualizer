@@ -208,7 +208,7 @@ describe('API routes', () => {
     expect(body.layers.slice(0, 3).map((l) => [l.path, l.load, l.verified])).toEqual([
       ['AGENTS.md', 'always', true],
       ['packages/api/AGENTS.md', 'always', true],
-      ['.cursor/rules/core.mdc', 'always', true],
+      ['.cursor/rules/core.mdc', 'always', false],
     ]);
     const root = ContextResponseSchema.parse(
       await (await get(app, '/api/context?client=codex')).json(),
