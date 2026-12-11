@@ -41,6 +41,7 @@ import { Legend } from './Legend';
 import { instructionLoadPath } from './load-path';
 import {
   citedNodeIds,
+  currentMatrixRows,
   type Filters,
   type FindingFilters,
   filtersChangingFit,
@@ -160,6 +161,8 @@ export function App() {
   const [contextClient, setContextClient] = useState<Client>(initial.client);
   const [contextDir, setContextDir] = useState<string>(initial.dir);
   const [matrix, setMatrix] = useState<ContextMatrixResponse | null>(null);
+  /** The graph version `matrix` was computed for (the lens only trusts a current matrix). */
+  const [matrixGraph, setMatrixGraph] = useState<AgentGraph | null>(null);
   const [matrixError, setMatrixError] = useState<string | null>(null);
   const [context, setContext] = useState<ContextResponse | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
@@ -243,6 +246,7 @@ export function App() {
       (m) => {
         if (!live) return;
         setMatrix(m);
+        setMatrixGraph(graph);
         setMatrixError(null);
       },
       (e: unknown) => {
@@ -364,8 +368,10 @@ export function App() {
     );
   }, [annotations, graph, status]);
   const lensDim = useMemo(
-    () => (graph && lens ? lensFilter(graph, matrix?.rows ?? null, lens) : null),
-    [graph, matrix, lens],
+    // While the matrix for this graph version is pending or failed: no definite dimming.
+    () =>
+      graph && lens ? lensFilter(graph, currentMatrixRows(matrix, matrixGraph, graph), lens) : null,
+    [graph, matrix, matrixGraph, lens],
   );
   const matches = useMemo(
     () => (graph ? searchMatches(graph.nodes, filters.search) : null),

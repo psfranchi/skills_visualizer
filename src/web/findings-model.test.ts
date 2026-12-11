@@ -4,6 +4,7 @@ import type { AgentGraph, AgentNode, NodeKind } from '../core';
 import { annotationLanes, annotationViews, arcGeometry } from './annotations';
 import {
   citedNodeIds,
+  currentMatrixRows,
   defaultFindingFilters,
   lensFilter,
   nextFindingSort,
@@ -162,6 +163,17 @@ describe('lensFilter', () => {
     );
     expect(out(unverified, 'codex')).toEqual(['claude-md', 'cursor-mcp']);
     expect([...(lensFilter(graph, unverified, 'codex')?.uncertain ?? [])]).toEqual(['agents-md']);
+  });
+
+  it('uses only a matrix computed for the shown graph version', () => {
+    const next = { ...graph };
+    expect(currentMatrixRows({ rows }, graph, graph)).toBe(rows);
+    // After a rescan, until the refreshed matrix arrives (or when it fails): none.
+    expect(currentMatrixRows({ rows }, graph, next)).toBeNull();
+    expect(lensFilter(next, currentMatrixRows({ rows }, graph, next), 'codex')).toEqual({
+      out: new Set(),
+      uncertain: new Set(),
+    });
   });
 
   it('dims nothing while the matrix is not loaded (no engine guess)', () => {

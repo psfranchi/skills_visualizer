@@ -383,6 +383,18 @@ export function visibleFindings(
   });
 }
 
+/**
+ * Matrix rows the lens may use: only those of a matrix computed for the shown graph version.
+ * While a refresh after a rescan is pending, or failed, this is null (no definite dimming).
+ */
+export function currentMatrixRows<G>(
+  matrix: { rows: ContextMatrixRow[] } | null,
+  matrixGraph: G | null,
+  graph: G,
+): ContextMatrixRow[] | null {
+  return matrix && matrixGraph === graph ? matrix.rows : null;
+}
+
 /** Lens dimming: nodes the lens client does not read, and nodes it may not read (unverified). */
 export interface LensDim {
   out: Set<string>;
