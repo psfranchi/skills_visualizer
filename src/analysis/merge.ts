@@ -144,9 +144,10 @@ export function mergeFindings(
     }
     // H6: re-reported under other rubric text (same version, other hash, e.g. an edited
     // override): the earlier wording and host agreement were judged against rules that no longer
-    // apply, so this run's finding replaces them instead of inheriting them.
+    // apply, so this run's finding replaces them instead of inheriting them. Unknown old hashes
+    // (stored before H5, no manifest entry) count as unchanged: keep the merge.
     const oldHashes = old.rubricHashes ?? citedRubricHashes(old.rubricRefs, previousRubrics);
-    if (!sameHashes(oldHashes, finding.rubricHashes ?? [])) {
+    if (oldHashes.length > 0 && !sameHashes(oldHashes, finding.rubricHashes ?? [])) {
       merged.set(finding.id, { finding, tag: 'updated' });
       continue;
     }

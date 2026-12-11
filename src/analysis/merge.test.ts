@@ -512,4 +512,23 @@ describe('re-report after a rubric hash change (H6 R1)', () => {
     const same = mergeFindings(stored, [codex], packet.index);
     expect(same.findings[0]).toMatchObject({ title: claude.title, hosts: ['claude', 'codex'] });
   });
+
+  it('keeps the merge when the old hashes are unknown (pre-H5 finding, no manifest entry)', async () => {
+    const { rubricHashes: _h, ...legacy } = await npm();
+    const codex = await accept(
+      [
+        ['CLAUDE.md', 'Always use npm.', 'a'],
+        ['AGENTS.md', 'Never use npm.', 'b'],
+      ],
+      { title: 'codex wording' },
+      'codex',
+    );
+    const merged = mergeFindings([legacy], [codex], packet.index);
+    expect(merged.findings[0]).toMatchObject({
+      title: legacy.title,
+      hosts: ['claude', 'codex'],
+      runIds: [...legacy.runIds, ...codex.runIds],
+      rubricHashes: codex.rubricHashes,
+    });
+  });
 });
