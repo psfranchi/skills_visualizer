@@ -98,6 +98,51 @@ describe('layoutClustered', () => {
     expect(moved.edges.e2?.points).toHaveLength(2);
   });
 
+  it('never lets a cluster grown around a pin overlap its siblings (4-cluster repro)', () => {
+    const sizes = { a: 2, b: 6, c: 3, d: 9 };
+    const four = Object.entries(sizes).flatMap(([dir, n]) =>
+      Array.from({ length: n }, (_, i) => node('file', `${dir}/f${i}.md`)),
+    );
+    const fourGraph = { nodes: four, edges: [] };
+    const fourTree = buildClusterTree(four);
+    const before = layoutClustered(fourGraph, fourTree);
+    const dirs = Object.keys(sizes);
+    for (const pinDir of dirs) {
+      // Pin a member where it is now, then collapse an unrelated directory: the others reflow.
+      const id = `${pinDir}/f0.md`;
+      const at = before.nodes[id] as Box;
+      const pinned = { [id]: { x: at.x, y: at.y } };
+      for (const other of dirs.filter((d) => d !== pinDir)) {
+        const after = layoutClustered(fourGraph, fourTree, {
+          pinned,
+          collapsed: new Set([`cluster:${other}`]),
+        });
+        expect(after.nodes[id]).toMatchObject(pinned[id] as object);
+        const boxes = Object.values(after.clusters);
+        for (const [i, x] of boxes.entries()) {
+          for (const y of boxes.slice(i + 1)) expect(overlap(x, y)).toBe(false);
+        }
+        for (const [nodeId, box] of Object.entries(after.nodes)) {
+          if (nodeId === id) continue;
+          const own = `cluster:${nodeId.split('/')[0]}`;
+          for (const c of boxes) if (c.id !== own) expect(overlap(box, c)).toBe(false);
+        }
+      }
+    }
+  });
+
+  it('lays out a 5,000-node cluster without edges quickly (bounded grid search)', () => {
+    const many = Array.from({ length: 5000 }, (_, i) => node('file', `big/f${i}.md`));
+    const manyTree = buildClusterTree(many);
+    const start = performance.now();
+    const out = layoutClustered({ nodes: many, edges: [] }, manyTree);
+    const ms = performance.now() - start;
+    expect(Object.keys(out.nodes)).toHaveLength(5000);
+    const box = out.clusters['cluster:big'] as Box;
+    expect(box.w / box.h).toBeGreaterThan(0.5);
+    expect(ms).toBeLessThan(800);
+  });
+
   it('honours visible ids and is deterministic', () => {
     const visibleIds = new Set(['AGENTS.md', 'docs/a.md', 'docs/b.md']);
     const small = buildClusterTree(nodes.filter((n) => visibleIds.has(n.id)));

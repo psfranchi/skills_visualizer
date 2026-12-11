@@ -89,11 +89,33 @@ interface Placed {
   routes: Map<string, Position[]>;
 }
 
+/** Most column counts {@link gridColumns} measures (each measurement is linear in the items). */
+export const GRID_CANDIDATES = 48;
+
+/**
+ * Column counts worth measuring: all of them for small grids; for large ones a window around the
+ * count a grid of average-sized items would use, sampled to at most {@link GRID_CANDIDATES}.
+ */
+function columnCandidates(items: readonly { w: number; h: number }[], aspect: number): number[] {
+  const n = items.length;
+  if (n <= GRID_CANDIDATES) return Array.from({ length: n }, (_, i) => i + 1);
+  const avgW = items.reduce((sum, i) => sum + i.w, 0) / n + GRID_GAP_X;
+  const avgH = items.reduce((sum, i) => sum + i.h, 0) / n + CARD_BAND;
+  const estimate = Math.sqrt((n * aspect * avgH) / avgW);
+  const lo = Math.max(1, Math.floor(estimate / 2));
+  const hi = Math.min(n, Math.ceil(estimate * 2));
+  const step = Math.max(1, (hi - lo) / (GRID_CANDIDATES - 1));
+  const out = new Set<number>();
+  for (let c = lo; c <= hi; c += step) out.add(Math.round(c));
+  out.add(hi);
+  return [...out].sort((a, b) => a - b);
+}
+
 /** Column count whose grid fits a box of `aspect` best (column widths / row heights vary). */
 export function gridColumns(items: readonly { w: number; h: number }[], aspect = TARGET_ASPECT) {
   let best = 1;
   let bestScore = Number.POSITIVE_INFINITY;
-  for (let cols = 1; cols <= items.length; cols++) {
+  for (const cols of columnCandidates(items, aspect)) {
     const { w, h } = gridSize(items, cols);
     const score = fitCost(w, h, aspect);
     if (score < bestScore - 1e-9) {
@@ -358,6 +380,21 @@ function layoutGroup(
   return { centres, w: packed.w, h: packed.h, routes };
 }
 
+interface Margins {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+
+const NO_MARGINS: Margins = { l: 0, t: 0, r: 0, b: 0 };
+/** Re-layouts that reserve room for pinned members outside their cluster. */
+const PIN_PASSES = 3;
+
+function boxesOverlap(a: Box, b: Box): boolean {
+  return Math.abs(a.x - b.x) * 2 < a.w + b.w - 0.5 && Math.abs(a.y - b.y) * 2 < a.h + b.h - 0.5;
+}
+
 function pairKey(source: string, target: string): string {
   return `${source}\0${target}`;
 }
@@ -397,8 +434,11 @@ export function layoutClustered(
   };
 
   const dagreCache = new Map<string, Placed>();
-  /** Local layout of each expanded cluster (content relative to its top-left), bottom-up. */
-  const measureAll = (aspect: number) => {
+  /**
+   * Local layout of each expanded cluster (content relative to its top-left), bottom-up.
+   * `margins` reserves room around a cluster's content for pinned members dragged outside it.
+   */
+  const measureAll = (aspect: number, margins: ReadonlyMap<string, Margins>) => {
     const contents = new Map<string, Placed>();
     const sizes = new Map<string, { w: number; h: number }>();
     const measure = (id: string): Item => {
@@ -415,9 +455,10 @@ export function layoutClustered(
       ];
       const placed = layoutGroup(items, levelEdges, aspect, dagreCache);
       contents.set(id, placed);
-      const w = Math.max(placed.w, c.label.length * 7.5 + 80) + CLUSTER_PAD * 2;
+      const m = margins.get(id) ?? NO_MARGINS;
+      const w = Math.max(placed.w, c.label.length * 7.5 + 80) + CLUSTER_PAD * 2 + m.l + m.r;
       // The bottom row's close-zoom cards hang below it: keep them inside the box.
-      const h = placed.h + CLUSTER_HEADER + CLUSTER_BOTTOM;
+      const h = placed.h + CLUSTER_HEADER + CLUSTER_BOTTOM + m.t + m.b;
       sizes.set(id, { w, h });
       return { id, cluster: true, w, h };
     };
@@ -428,93 +469,143 @@ export function layoutClustered(
     const top = layoutGroup(topItems, levelEdges, aspect, dagreCache);
     return { contents, sizes, top };
   };
-  let best = measureAll(GRID_ASPECTS[0]);
-  for (const aspect of GRID_ASPECTS.slice(1)) {
-    const next = measureAll(aspect);
-    if (fitCost(next.top.w, next.top.h) < fitCost(best.top.w, best.top.h) - 1e-9) best = next;
-  }
-  const { contents, sizes, top } = best;
 
-  const boxes: Record<string, Box> = {};
-  const clusters: Record<string, ClusterBox> = {};
-  const routes: Record<string, EdgeRoute> = {};
-  const dagreRoutes = new Map<string, Position[]>();
-
-  const place = (group: Placed, ox: number, oy: number) => {
-    for (const [id, pts] of group.routes) {
-      dagreRoutes.set(
-        id,
-        pts.map((p) => ({ x: p.x + ox, y: p.y + oy })),
-      );
+  const arrange = (margins: ReadonlyMap<string, Margins>) => {
+    let best = measureAll(GRID_ASPECTS[0], margins);
+    for (const aspect of GRID_ASPECTS.slice(1)) {
+      const next = measureAll(aspect, margins);
+      if (fitCost(next.top.w, next.top.h) < fitCost(best.top.w, best.top.h) - 1e-9) best = next;
     }
-    for (const [id, centre] of group.centres) {
-      const x = centre.x + ox;
-      const y = centre.y + oy;
-      const c = tree.clusters[id];
-      if (!c) {
-        const size = nodeSize(nameOf.get(id) ?? id);
-        boxes[id] = { x, y, w: size.width, h: size.height };
+    const { contents, sizes, top } = best;
+    const boxes: Record<string, Box> = {};
+    const clusters: Record<string, ClusterBox> = {};
+    const dagreRoutes = new Map<string, Position[]>();
+
+    const place = (group: Placed, ox: number, oy: number) => {
+      for (const [id, pts] of group.routes) {
+        dagreRoutes.set(
+          id,
+          pts.map((p) => ({ x: p.x + ox, y: p.y + oy })),
+        );
+      }
+      for (const [id, centre] of group.centres) {
+        const x = centre.x + ox;
+        const y = centre.y + oy;
+        const c = tree.clusters[id];
+        if (!c) {
+          const size = nodeSize(nameOf.get(id) ?? id);
+          boxes[id] = { x, y, w: size.width, h: size.height };
+          continue;
+        }
+        const size = sizes.get(id) as { w: number; h: number };
+        const isCollapsed = collapsed.has(id);
+        clusters[id] = {
+          id,
+          label: c.label,
+          depth: c.depth,
+          collapsed: isCollapsed,
+          size: c.size,
+          x,
+          y,
+          w: size.w,
+          h: size.h,
+        };
+        const content = contents.get(id);
+        const m = margins.get(id) ?? NO_MARGINS;
+        if (!isCollapsed && content) {
+          place(content, x - size.w / 2 + CLUSTER_PAD + m.l, y - size.h / 2 + CLUSTER_HEADER + m.t);
+        }
+      }
+    };
+    place(top, TOP_MARGIN, TOP_MARGIN);
+
+    const hiddenIn: Record<string, string> = {};
+    for (const node of nodes) {
+      const owner = collapsedOwner(tree, node.id, collapsed);
+      if (owner !== null) {
+        hiddenIn[node.id] = owner;
+        delete boxes[node.id];
         continue;
       }
-      const size = sizes.get(id) as { w: number; h: number };
-      const isCollapsed = collapsed.has(id);
-      clusters[id] = {
-        id,
-        label: c.label,
-        depth: c.depth,
-        collapsed: isCollapsed,
-        size: c.size,
-        x,
-        y,
-        w: size.w,
-        h: size.h,
+      const pin = pinned[node.id];
+      const box = boxes[node.id];
+      if (pin && box) boxes[node.id] = { ...box, x: pin.x, y: pin.y };
+    }
+
+    // Room each expanded cluster needs beyond its box to cover pinned members (children first).
+    const growth = new Map<string, Margins>();
+    const grown = new Map<string, Box>();
+    for (const id of clusterIdsTopDown(tree).reverse()) {
+      const box = clusters[id];
+      const c = tree.clusters[id];
+      if (!box || !c || box.collapsed) continue;
+      const bx0 = box.x - box.w / 2;
+      const by0 = box.y - box.h / 2;
+      const bx1 = box.x + box.w / 2;
+      const by1 = box.y + box.h / 2;
+      let [x0, y0, x1, y1] = [bx0, by0, bx1, by1];
+      const cover = (b: Box) => {
+        x0 = Math.min(x0, b.x - b.w / 2 - CLUSTER_PAD);
+        y0 = Math.min(y0, b.y - b.h / 2 - CLUSTER_HEADER);
+        x1 = Math.max(x1, b.x + b.w / 2 + CLUSTER_PAD);
+        y1 = Math.max(y1, b.y + b.h / 2 + CLUSTER_PAD);
       };
-      const content = contents.get(id);
-      if (!isCollapsed && content) {
-        place(content, x - size.w / 2 + CLUSTER_PAD, y - size.h / 2 + CLUSTER_HEADER);
+      for (const m of c.members) {
+        const b = boxes[m];
+        if (b && pinned[m]) cover(b);
+      }
+      for (const child of c.children) {
+        const b = grown.get(child) ?? clusters[child];
+        if (b) cover(b);
+      }
+      const g = { l: bx0 - x0, t: by0 - y0, r: x1 - bx1, b: y1 - by1 };
+      if (g.l + g.t + g.r + g.b > 0.5) {
+        growth.set(id, g);
+        grown.set(id, { x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 });
       }
     }
+    return { boxes, clusters, dagreRoutes, hiddenIn, growth, grown };
   };
-  place(top, TOP_MARGIN, TOP_MARGIN);
 
-  const hiddenIn: Record<string, string> = {};
-  for (const node of nodes) {
-    const owner = collapsedOwner(tree, node.id, collapsed);
-    if (owner !== null) {
-      hiddenIn[node.id] = owner;
-      delete boxes[node.id];
-      continue;
+  // Pinned members outside their cluster make it grow. The growth is reserved in the packing
+  // (so siblings make room) and the layout re-run, a few times at most: moving clusters moves
+  // where the (absolute) pins fall relative to them.
+  let margins = new Map<string, Margins>();
+  let result = arrange(margins);
+  for (let pass = 0; pass < PIN_PASSES && result.growth.size > 0; pass++) {
+    const next = new Map(margins);
+    for (const [id, g] of result.growth) {
+      const m = next.get(id) ?? NO_MARGINS;
+      next.set(id, { l: m.l + g.l, t: m.t + g.t, r: m.r + g.r, b: m.b + g.b });
     }
-    const pin = pinned[node.id];
-    const box = boxes[node.id];
-    if (pin && box) boxes[node.id] = { ...box, x: pin.x, y: pin.y };
+    margins = next;
+    result = arrange(margins);
   }
-
-  // Expanded clusters grow to cover pinned members that were dragged outside (children first).
-  for (const id of clusterIdsTopDown(tree).reverse()) {
-    const box = clusters[id];
+  const { boxes, clusters, dagreRoutes, hiddenIn } = result;
+  // Growth still left after the passes is applied only where it overlaps no sibling (top-down,
+  // so a cluster that cannot grow keeps its descendants at their packed boxes too).
+  const kept = new Set<string>();
+  for (const id of clusterIdsTopDown(tree)) {
+    const box = result.grown.get(id);
     const c = tree.clusters[id];
-    if (!box || !c || box.collapsed) continue;
-    let x0 = box.x - box.w / 2;
-    let y0 = box.y - box.h / 2;
-    let x1 = box.x + box.w / 2;
-    let y1 = box.y + box.h / 2;
-    const cover = (b: Box, top: number, pad: number) => {
-      x0 = Math.min(x0, b.x - b.w / 2 - pad);
-      y0 = Math.min(y0, b.y - b.h / 2 - top);
-      x1 = Math.max(x1, b.x + b.w / 2 + pad);
-      y1 = Math.max(y1, b.y + b.h / 2 + pad);
-    };
-    for (const m of c.members) {
+    if (!box || !c) continue;
+    if (c.parent !== null && !kept.has(c.parent) && result.grown.has(c.parent)) continue;
+    const siblings = c.parent === null ? tree.roots : (tree.clusters[c.parent]?.children ?? []);
+    const clear = siblings.every((s) => {
+      if (s === id) return true;
+      const other = kept.has(s) ? (result.grown.get(s) as Box) : clusters[s];
+      return !other || !boxesOverlap(box, other);
+    });
+    const members = c.parent === null ? tree.loose : (tree.clusters[c.parent]?.members ?? []);
+    const clearOfMembers = members.every((m) => {
       const b = boxes[m];
-      if (b && pinned[m]) cover(b, CLUSTER_HEADER, CLUSTER_PAD);
-    }
-    for (const child of c.children) {
-      const b = clusters[child];
-      if (b) cover(b, CLUSTER_HEADER, CLUSTER_PAD);
-    }
-    clusters[id] = { ...box, x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 };
+      return !b || pinned[m] !== undefined || !boxesOverlap(box, b);
+    });
+    if (!clear || !clearOfMembers) continue;
+    kept.add(id);
+    clusters[id] = { ...(clusters[id] as ClusterBox), ...box };
   }
+  const routes: Record<string, EdgeRoute> = {};
 
   const endpoint = (id: string): Box | undefined => {
     const owner = hiddenIn[id];
