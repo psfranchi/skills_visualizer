@@ -1112,11 +1112,12 @@ button.link.small {
 
 .minimap-toggle {
   position: absolute;
-  right: 10px;
-  bottom: 10px;
-  z-index: 2;
+  top: 2px;
+  right: 2px;
+  z-index: 1;
   font-size: 12px;
-  padding: 2px 8px;
+  padding: 0 6px;
+  line-height: 18px;
   border-radius: 6px;
   border: 1px solid var(--border-strong);
   background: var(--overlay);
@@ -1124,13 +1125,9 @@ button.link.small {
   cursor: pointer;
 }
 
-.minimap-box .minimap-toggle {
-  top: 2px;
-  right: 2px;
-  bottom: auto;
-  z-index: 1;
-  padding: 0 6px;
-  line-height: 18px;
+.minimap-box.collapsed .minimap-toggle {
+  position: static;
+  padding: 2px 8px;
 }
 
 .minimap {
@@ -2669,6 +2666,11 @@ button.link.small {
 /* Unverified exclusion: only half-faded, never greyed like a definite "not read". */
 .graph-canvas .node.lens-uncertain {
   opacity: 0.6;
+}
+
+/* Search / selection dimming wins: an uncertain non-match is never brighter than others. */
+.graph-canvas .node.lens-uncertain.dimmed {
+  opacity: 0.15;
 }
 
 .stale-swatch {

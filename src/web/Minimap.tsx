@@ -73,79 +73,70 @@ export function Minimap({ layout, store, onPan, onPanEnd }: MinimapProps) {
     onPan(frame.bounds.x + (mx - frame.ox) / frame.s, frame.bounds.y + (my - frame.oy) / frame.s);
   };
   const clusters = Object.values(layout.clusters);
-  if (!open) {
-    return (
-      <button
-        type="button"
-        className="minimap-toggle collapsed"
-        aria-expanded={false}
-        onClick={() => setOpen(true)}
-      >
-        Overview
-      </button>
-    );
-  }
+  // One toggle stays mounted in both states, so keyboard focus stays on it.
   return (
-    <div className="minimap-box">
+    <div className={open ? 'minimap-box' : 'minimap-box collapsed'}>
       <button
         type="button"
         className="minimap-toggle"
-        aria-expanded={true}
-        aria-label="Hide the overview"
-        title="Hide the overview"
-        onClick={() => setOpen(false)}
+        aria-expanded={open}
+        aria-label={open ? 'Hide the overview' : 'Show the overview'}
+        title={open ? 'Hide the overview' : 'Show the overview'}
+        onClick={() => setOpen(!open)}
       >
-        ×
+        {open ? '×' : 'Overview'}
       </button>
-      <svg
-        className="minimap"
-        width={WIDTH}
-        height={HEIGHT}
-        aria-hidden="true"
-        onPointerDown={(event) => {
-          event.currentTarget.setPointerCapture(event.pointerId);
-          pan(event);
-        }}
-        onPointerMove={(event) => {
-          if (event.currentTarget.hasPointerCapture(event.pointerId)) pan(event);
-        }}
-        onLostPointerCapture={() => onPanEnd?.()}
-      >
-        {clusters.map((c) => {
-          const p = toMini(c.x - c.w / 2, c.y - c.h / 2);
-          return (
-            <rect
-              key={c.id}
-              className={`minimap-cluster depth-${Math.min(c.depth, 3)}`}
-              x={p.x}
-              y={p.y}
-              width={c.w * frame.s}
-              height={c.h * frame.s}
-              rx={2}
-            />
-          );
-        })}
-        {Object.entries(layout.nodes).map(([id, b]) => {
-          const p = toMini(b.x - b.w / 2, b.y - b.h / 2);
-          return (
-            <rect
-              key={id}
-              className="minimap-node"
-              x={p.x}
-              y={p.y}
-              width={Math.max(1.5, b.w * frame.s)}
-              height={Math.max(1.5, b.h * frame.s)}
-            />
-          );
-        })}
-        <rect
-          className="minimap-viewport"
-          x={viewport.x}
-          y={viewport.y}
-          width={viewport.w}
-          height={viewport.h}
-        />
-      </svg>
+      {open && (
+        <svg
+          className="minimap"
+          width={WIDTH}
+          height={HEIGHT}
+          aria-hidden="true"
+          onPointerDown={(event) => {
+            event.currentTarget.setPointerCapture(event.pointerId);
+            pan(event);
+          }}
+          onPointerMove={(event) => {
+            if (event.currentTarget.hasPointerCapture(event.pointerId)) pan(event);
+          }}
+          onLostPointerCapture={() => onPanEnd?.()}
+        >
+          {clusters.map((c) => {
+            const p = toMini(c.x - c.w / 2, c.y - c.h / 2);
+            return (
+              <rect
+                key={c.id}
+                className={`minimap-cluster depth-${Math.min(c.depth, 3)}`}
+                x={p.x}
+                y={p.y}
+                width={c.w * frame.s}
+                height={c.h * frame.s}
+                rx={2}
+              />
+            );
+          })}
+          {Object.entries(layout.nodes).map(([id, b]) => {
+            const p = toMini(b.x - b.w / 2, b.y - b.h / 2);
+            return (
+              <rect
+                key={id}
+                className="minimap-node"
+                x={p.x}
+                y={p.y}
+                width={Math.max(1.5, b.w * frame.s)}
+                height={Math.max(1.5, b.h * frame.s)}
+              />
+            );
+          })}
+          <rect
+            className="minimap-viewport"
+            x={viewport.x}
+            y={viewport.y}
+            width={viewport.w}
+            height={viewport.h}
+          />
+        </svg>
+      )}
     </div>
   );
 }

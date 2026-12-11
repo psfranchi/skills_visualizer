@@ -571,6 +571,26 @@ async function runFindings(page, server, root, seedFindings) {
       npm?.citations[0]?.quote,
     await page.locator('.finding-inspector .source mark').textContent(),
   );
+  // The minimap folds and unfolds with one toggle that keeps keyboard focus.
+  const mapToggle = page.locator('.minimap-box .minimap-toggle');
+  if ((await mapToggle.count()) === 1) {
+    await mapToggle.focus();
+    await page.keyboard.press('Enter');
+    const folded = await page.evaluate(() => ({
+      focused: document.activeElement?.classList.contains('minimap-toggle') === true,
+      svg: document.querySelectorAll('svg.minimap').length,
+    }));
+    await page.keyboard.press('Enter');
+    const unfolded = await page.evaluate(() => ({
+      focused: document.activeElement?.classList.contains('minimap-toggle') === true,
+      svg: document.querySelectorAll('svg.minimap').length,
+    }));
+    check(
+      'the minimap toggle folds and unfolds and keeps focus',
+      folded.focused && folded.svg === 0 && unfolded.focused && unfolded.svg === 1,
+      JSON.stringify({ folded, unfolded }),
+    );
+  } else check('the minimap is shown when focused on a finding', false);
   check('selecting writes fnd', (await hash()).includes(`fnd=${npm?.id}`));
   check(
     'the model is labelled self-reported',
