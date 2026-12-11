@@ -246,7 +246,7 @@ describe('validateFindings: run-level rejections', () => {
     expect(result).toMatchObject({ ok: false, reason: 'no-packet' });
   });
 
-  it('enumerates every run-level reason (too-large / invalid-json / resubmit-limit live in the CLI and store)', () => {
+  it('enumerates every run-level reason (too-large / invalid-json / resubmit-limit / rubrics-changed live in the CLI and store)', () => {
     expect(RUN_REJECTION_REASONS).toEqual([
       'too-large',
       'invalid-json',
@@ -256,6 +256,7 @@ describe('validateFindings: run-level rejections', () => {
       'unknown-part',
       'resubmit-limit',
       'results-unreadable',
+      'rubrics-changed',
     ]);
     expect(MAX_SUBMIT_BYTES).toBe(4 * 1024 * 1024);
   });

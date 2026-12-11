@@ -1,6 +1,5 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { SnapshotSource } from '../../analysis/packet';
 import { rubricRules } from '../../analysis/rubric';
 import type { ShippedRubric } from '../../analysis/staleness';
 import {
@@ -14,6 +13,7 @@ import { scan } from '../../scanner';
 import type { Services } from '../app';
 import {
   loadRepoRubrics,
+  overrideReader,
   readAcceptedFindings,
   readManifest,
   readResults,
@@ -43,11 +43,9 @@ export async function createLocalServices(
   let source = await openSource(realRoot);
   let graph: Promise<AgentGraph> | undefined;
   // Shipped rubrics plus the repo's overrides (H6), read per request: an override edit shows
-  // up (as a rubric change) without a restart. Secret-bearing paths are denied before any read.
-  const repoRubrics = () => {
-    const reader = new SnapshotSource(source);
-    return loadRepoRubrics(realRoot, (p) => reader.read(p));
-  };
+  // up (as a rubric change) without a restart. Secret-bearing paths are denied before any read,
+  // and each read is capped.
+  const repoRubrics = () => loadRepoRubrics(realRoot, overrideReader(source));
   const store = new ViewStateStore(viewStateFile(options.stateDir ?? stateBaseDir(), realRoot));
 
   return {
@@ -92,6 +90,18 @@ export async function createLocalServices(
         hash: ref.hash,
       })),
     rubricRules: async () => (await repoRubrics()).rubrics.flatMap(rubricRules),
+    rubricSnapshot: async () => {
+      const { rubrics } = await repoRubrics();
+      return {
+        versions: rubrics.map(({ ref }) => ({
+          id: ref.id,
+          client: ref.client,
+          version: ref.version,
+          hash: ref.hash,
+        })),
+        rules: rubrics.flatMap(rubricRules),
+      };
+    },
     manifest: () => readManifest(realRoot),
     // Both files from one generation; unreadable results serve no findings and an
     // `unreadable` status (the CLI `status` exits 1).

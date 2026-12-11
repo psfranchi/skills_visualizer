@@ -546,6 +546,7 @@ describe('triage and status (H4)', () => {
       rationale: 'r',
       clients: ['codex'],
       rubricRefs: ['cross-client/unclear-or-dangling@2'],
+      rubricHashes: [{ id: 'cross-client', version: 2, hash: 'e'.repeat(64) }],
       confidence: 0.5,
       validatedAt: '2026-12-11T10:00:00.000Z',
       runIds: ['run-1'],
@@ -573,8 +574,16 @@ describe('triage and status (H4)', () => {
         title: 'unclear-or-dangling',
         statement: 's',
         source: 'https://agentskills.io/specification',
+        hash: 'e'.repeat(64),
       },
-      { ref: 'cross-client/other@2', title: 'other', statement: 'not cited' },
+      // Same ref, other rubric hash (edited since the finding was validated): never served.
+      {
+        ref: 'cross-client/unclear-or-dangling@2',
+        title: 'unclear-or-dangling',
+        statement: 'edited text',
+        hash: 'f'.repeat(64),
+      },
+      { ref: 'cross-client/other@2', title: 'other', statement: 'not cited', hash: 'e'.repeat(64) },
     ];
     fake.services.triage = async () => entries;
     fake.services.updateTriage = async (request) => {
@@ -623,7 +632,9 @@ describe('triage and status (H4)', () => {
     expect(writes).toEqual([{ findingId: ID, action: 'dismiss' }]);
     const body = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
     expect(body.triage).toEqual([expect.objectContaining({ findingId: ID, state: 'dismissed' })]);
-    expect(body.rules?.map((r) => r.ref)).toEqual(['cross-client/unclear-or-dangling@2']);
+    expect(body.rules?.map((r) => [r.ref, r.statement])).toEqual([
+      ['cross-client/unclear-or-dangling@2', 's'],
+    ]);
   });
 
   it.each([

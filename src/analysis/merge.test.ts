@@ -486,3 +486,30 @@ describe('H5 review: coverage and rubric hashes', () => {
     );
   });
 });
+
+describe('re-report after a rubric hash change (H6 R1)', () => {
+  it('replaces the earlier wording and host agreement instead of inheriting them', async () => {
+    const claude = await npm();
+    const stored = mergeFindings([], [claude], packet.index).findings;
+    const edited = (claude.rubricHashes ?? []).map((h) => ({ ...h, hash: 'e'.repeat(64) }));
+    const codex = await accept(
+      [
+        ['CLAUDE.md', 'Always use npm.', 'a'],
+        ['AGENTS.md', 'Never use npm.', 'b'],
+      ],
+      { title: 'codex wording under the edited rule' },
+      'codex',
+    );
+    const merged = mergeFindings(stored, [{ ...codex, rubricHashes: edited }], packet.index);
+    expect(merged).toMatchObject({ updated: 1 });
+    expect(merged.findings[0]).toMatchObject({
+      title: 'codex wording under the edited rule',
+      hosts: ['codex'],
+      runIds: codex.runIds,
+      rubricHashes: edited,
+    });
+    // Same hashes: the first author's text and the agreement are kept (unchanged H3 rule).
+    const same = mergeFindings(stored, [codex], packet.index);
+    expect(same.findings[0]).toMatchObject({ title: claude.title, hosts: ['claude', 'codex'] });
+  });
+});

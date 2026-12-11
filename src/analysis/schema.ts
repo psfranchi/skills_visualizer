@@ -456,6 +456,7 @@ export const RUN_REJECTION_REASONS = [
   'unknown-part',
   'resubmit-limit',
   'results-unreadable',
+  'rubrics-changed',
 ] as const;
 export const FINDING_REJECTION_REASONS = [
   'invalid-finding',
@@ -594,6 +595,8 @@ export const RubricRuleSchema = z.object({
   source: z.string().max(2000).optional(),
   /** H6: replaced by a repo override (`config.rubricOverrides`); repo-authored, not shipped. */
   overridden: z.boolean().optional(),
+  /** H6: hash of the rubric this text belongs to; matched with a finding's `rubricHashes`. */
+  hash: Sha256.optional(),
 });
 
 /** How a rubric differs from the one the last analysis used (H5 `status`). */

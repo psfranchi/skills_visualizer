@@ -1,17 +1,19 @@
 // H6: rubrics on disk (shipped files + repo overrides) through prepare → submit → status.
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { servedFindings } from '../../analysis/merge';
 import { preparePacket, SnapshotSource } from '../../analysis/packet';
+import { type PacketIndex, PacketIndexSchema } from '../../analysis/schema';
 import { analysisStatus } from '../../analysis/staleness';
 import { run } from '../../cli/main';
-import type { RepoPath } from '../../core';
 import { scan } from '../../scanner';
 import { materializeFixture } from '../../test-support/fixtures';
+import { createApp } from '../app';
 import {
   loadRepoRubrics,
+  overrideReader,
   RUBRICS_DIR,
   readResults,
   STATE_DIR,
@@ -19,9 +21,20 @@ import {
   writePacket,
 } from './analysis-store';
 import { LocalFileSource } from './local-file-source';
+import { createLocalServices } from './services';
 
 let repo = '';
 let rubricsDir = '';
+
+function captureIo() {
+  const out: string[] = [];
+  const err: string[] = [];
+  return {
+    io: { stdout: (t: string) => out.push(t), stderr: (t: string) => err.push(t), cwd: repo },
+    out,
+    err,
+  };
+}
 
 beforeEach(async () => {
   repo = await materializeFixture('conflicts-basic');
@@ -66,8 +79,44 @@ async function writeConfig(config: unknown, extra: Record<string, string> = {}):
 }
 
 async function repoRubrics() {
-  const source = new SnapshotSource(await LocalFileSource.open(repo));
-  return loadRepoRubrics(repo, (p) => source.read(p as RepoPath), rubricsDir);
+  return loadRepoRubrics(repo, overrideReader(await LocalFileSource.open(repo)), rubricsDir);
+}
+
+/** The host's inbox: one npm/pnpm contradiction citing a cross-client rule. */
+function npmInbox(index: PacketIndex, runId = 'run-1') {
+  const hash = (p: string) => index.inventory.find((e) => e.path === p)?.contentHash;
+  return {
+    schemaVersion: 1,
+    packetId: index.packetId,
+    runId,
+    producedBy: { client: 'claude' },
+    coverage: { partsRead: index.parts.map((p) => p.n) },
+    findings: [
+      {
+        kind: 'contradiction',
+        severity: 'error',
+        title: 'npm vs pnpm',
+        rationale: 'CLAUDE.md says always npm; AGENTS.md says never npm.',
+        clients: ['claude', 'codex'],
+        rubricRefs: ['cross-client/contradictory-directives@2'],
+        citations: [
+          {
+            path: 'CLAUDE.md',
+            contentHash: hash('CLAUDE.md'),
+            quote: 'Always use npm to install dependencies and to run scripts.',
+            role: 'a',
+          },
+          {
+            path: 'AGENTS.md',
+            contentHash: hash('AGENTS.md'),
+            quote: 'Never use npm, use pnpm for every install and script.',
+            role: 'b',
+          },
+        ],
+        confidence: 0.9,
+      },
+    ],
+  };
 }
 
 /** prepare → submit one npm/pnpm contradiction citing a cross-client rule, under `rubrics`. */
@@ -76,40 +125,8 @@ async function analyse() {
   const source = new SnapshotSource(await LocalFileSource.open(repo));
   const packet = await preparePacket(source, { toolVersion: '0.0.0', rubrics });
   await writePacket(repo, packet);
-  const hash = (p: string) => packet.index.inventory.find((e) => e.path === p)?.contentHash;
   const result = await submitFindings(repo, {
-    json: {
-      schemaVersion: 1,
-      packetId: packet.index.packetId,
-      runId: 'run-1',
-      producedBy: { client: 'claude' },
-      coverage: { partsRead: packet.index.parts.map((p) => p.n) },
-      findings: [
-        {
-          kind: 'contradiction',
-          severity: 'error',
-          title: 'npm vs pnpm',
-          rationale: 'CLAUDE.md says always npm; AGENTS.md says never npm.',
-          clients: ['claude', 'codex'],
-          rubricRefs: ['cross-client/contradictory-directives@2'],
-          citations: [
-            {
-              path: 'CLAUDE.md',
-              contentHash: hash('CLAUDE.md'),
-              quote: 'Always use npm to install dependencies and to run scripts.',
-              role: 'a',
-            },
-            {
-              path: 'AGENTS.md',
-              contentHash: hash('AGENTS.md'),
-              quote: 'Never use npm, use pnpm for every install and script.',
-              role: 'b',
-            },
-          ],
-          confidence: 0.9,
-        },
-      ],
-    },
+    json: npmInbox(packet.index),
     read: (p) => source.read(p),
     rubrics,
     toolVersion: '0.0.0',
@@ -185,7 +202,7 @@ describe('rubric files on disk (H6)', () => {
     });
     expect(after.index.packetId).not.toBe(before.index.packetId);
     expect(after.parts[0]?.text).toContain(
-      'Overridden by repository config "team/cross.rubric.md"',
+      'kind=rubric-override rule=cross-client/contradictory-directives@2 path="team/cross.rubric.md"',
     );
   });
 
@@ -200,7 +217,7 @@ describe('rubric files on disk (H6)', () => {
     );
     const set = await repoRubrics();
     expect(set.overrides.map((o) => [o.path, o.applied, o.problem])).toEqual([
-      ['.env.rubric.md', false, 'unreadable'],
+      ['redacted-override-1', false, 'bad-path'],
       ['missing.rubric.md', false, 'unreadable'],
     ]);
     expect(set.rubrics.flatMap((r) => r.rules).some((r) => r.overriddenBy)).toBe(false);
@@ -222,16 +239,6 @@ describe('rubric files on disk (H6)', () => {
 });
 
 describe('rubrics CLI', () => {
-  function captureIo() {
-    const out: string[] = [];
-    const err: string[] = [];
-    return {
-      io: { stdout: (t: string) => out.push(t), stderr: (t: string) => err.push(t), cwd: repo },
-      out,
-      err,
-    };
-  }
-
   it('list --json shows shipped rubrics with overrides marked; show prints the marked rule', async () => {
     await writeConfig(
       { schemaVersion: 1, rubricOverrides: ['team/cross.rubric.md', 'team/bad.rubric.md'] },
@@ -288,5 +295,140 @@ describe('rubrics CLI', () => {
     expect(
       json.rules.find((r: { id: string }) => r.id === 'contradictory-directives'),
     ).toMatchObject({ overridden: true, overriddenBy: 'team/cross.rubric.md' });
+  });
+});
+
+describe('H6 review round 1', () => {
+  const SECRET = 'ghp_SENTINELNOTASECRET0123456789abcdefABCD';
+
+  async function findingsBody(): Promise<{ text: string; json: { rules: { ref: string }[] } }> {
+    const stateDir = await mkdtemp(path.join(tmpdir(), 'sv-view-'));
+    try {
+      const app = createApp(await createLocalServices(repo, { stateDir }));
+      const response = await app.request('/api/findings', { headers: { host: '127.0.0.1:5173' } });
+      expect(response.status).toBe(200);
+      const text = await response.text();
+      return { text, json: JSON.parse(text) };
+    } finally {
+      await rm(stateDir, { recursive: true, force: true });
+    }
+  }
+
+  it('a secret in an override never reaches part 0, rubrics show (text and JSON) or /api/findings', async () => {
+    await analyse();
+    await writeConfig(
+      { schemaVersion: 1, rubricOverrides: ['team/cross.rubric.md'] },
+      { 'team/cross.rubric.md': OVERRIDE.replace('as blocking', `as blocking ${SECRET}`) },
+    );
+    const prep = captureIo();
+    expect(await run(['analyze', 'prepare'], prep.io)).toBe(0);
+    expect(prep.err.join('\n')).toContain('"team/cross.rubric.md" skipped (secret-text)');
+    const packetDir = path.join(repo, STATE_DIR, 'packet');
+    for (const name of await readdir(packetDir)) {
+      expect(await readFile(path.join(packetDir, name), 'utf8')).not.toContain(
+        'SENTINELNOTASECRET',
+      );
+    }
+    for (const args of [
+      ['rubrics', 'show', 'cross-client'],
+      ['rubrics', 'show', 'cross-client', '--json'],
+      ['rubrics', 'list', '--json'],
+    ]) {
+      const io = captureIo();
+      expect(await run(args, io.io)).toBe(0);
+      expect(io.out.join('') + io.err.join('')).not.toContain('SENTINELNOTASECRET');
+    }
+    expect((await findingsBody()).text).not.toContain('SENTINELNOTASECRET');
+  });
+
+  it('a credential-shaped override path is never read and never shown', async () => {
+    await writeConfig(
+      { schemaVersion: 1, rubricOverrides: [`team/${SECRET}.rubric.md`] },
+      { [`team/${SECRET}.rubric.md`]: OVERRIDE },
+    );
+    const io = captureIo();
+    expect(await run(['rubrics', 'list', '--json'], io.io)).toBe(0);
+    const all = io.out.join('') + io.err.join('');
+    expect(all).not.toContain('SENTINELNOTASECRET');
+    expect(JSON.parse(io.out.join('')).overrides).toEqual([
+      { path: 'redacted-override-1', applied: false, problem: 'bad-path', rules: [] },
+    ]);
+  });
+
+  it('caps config and override sizes and decodes config as strict UTF-8', async () => {
+    await writeConfig({ schemaVersion: 1, pad: ' '.repeat(70 * 1024) });
+    expect((await repoRubrics()).config).toBe('invalid');
+    await writeConfig({ schemaVersion: 1 });
+    await writeFile(
+      path.join(repo, STATE_DIR, 'config.json'),
+      Buffer.concat([
+        Buffer.from('{"schemaVersion":1,"x":"'),
+        Buffer.from([0xff]),
+        Buffer.from('"}'),
+      ]),
+    );
+    expect((await repoRubrics()).config).toBe('invalid');
+    await writeConfig(
+      { schemaVersion: 1, rubricOverrides: ['team/big.rubric.md'] },
+      { 'team/big.rubric.md': `${OVERRIDE}\n${'x'.repeat(70 * 1024)}\n` },
+    );
+    expect((await repoRubrics()).overrides).toEqual([
+      { path: 'team/big.rubric.md', applied: false, problem: 'too-large', rules: [] },
+    ]);
+  });
+
+  it('submit refuses the whole run when the overrides changed since prepare', async () => {
+    const prep = captureIo();
+    expect(await run(['analyze', 'prepare'], prep.io)).toBe(0);
+    const index = PacketIndexSchema.parse(
+      JSON.parse(await readFile(path.join(repo, STATE_DIR, 'packet', 'index.json'), 'utf8')),
+    );
+    const inbox = path.join(repo, STATE_DIR, 'findings', 'inbox', 'run-1.json');
+    await writeFile(inbox, JSON.stringify(npmInbox(index)));
+    await writeConfig(
+      { schemaVersion: 1, rubricOverrides: ['team/cross.rubric.md'] },
+      { 'team/cross.rubric.md': OVERRIDE },
+    );
+    const submit = captureIo();
+    expect(await run(['analyze', 'submit', inbox], submit.io)).toBe(1);
+    expect(JSON.parse(submit.out.join(''))).toMatchObject({
+      rejectedRun: { reason: 'rubrics-changed', detail: expect.stringMatching(/prepare again/) },
+    });
+    expect((await readResults(repo)).state).toBe('absent');
+  });
+
+  it('/api/findings serves a rule text only for the rubric hash the finding was validated under', async () => {
+    await analyse();
+    const before = await findingsBody();
+    expect(before.json.rules.map((r) => r.ref)).toEqual([
+      'cross-client/contradictory-directives@2',
+    ]);
+    await writeConfig(
+      { schemaVersion: 1, rubricOverrides: ['team/cross.rubric.md'] },
+      { 'team/cross.rubric.md': OVERRIDE },
+    );
+    const after = await findingsBody();
+    // The finding cites the shipped text; the override is another rule now ("changed since").
+    expect(after.json.rules).toEqual([]);
+    expect(after.text).not.toContain('package-manager disagreement as blocking');
+  });
+
+  it('an AGENTS.override.md alone makes the codex rubric apply in rubrics list', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'sv-codex-only-'));
+    try {
+      await writeFile(path.join(dir, 'AGENTS.override.md'), '- Use pnpm.\n');
+      const out: string[] = [];
+      expect(
+        await run(['rubrics', 'list', dir, '--json'], {
+          stdout: (t) => out.push(t),
+          stderr: () => {},
+          cwd: dir,
+        }),
+      ).toBe(0);
+      const codex = JSON.parse(out.join('')).rubrics.find((r: { id: string }) => r.id === 'codex');
+      expect(codex.appliesHere).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

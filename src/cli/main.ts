@@ -37,6 +37,7 @@ import {
 import { scan } from '../scanner';
 import {
   loadRepoRubrics,
+  overrideReader,
   PACKET_DIR,
   type RubricSet,
   readBaseline,
@@ -325,11 +326,13 @@ async function runAnalyzeSubmit(args: readonly string[], io: CliIo): Promise<num
   }
   const root = path.resolve(io.cwd, parsed.dir);
   // Secret-bearing paths are denied before any read (SnapshotSource).
-  const source = new SnapshotSource(await LocalFileSource.open(root));
+  const local = await LocalFileSource.open(root);
+  const source = new SnapshotSource(local);
   const result = await submitFindings(root, {
     json,
     read: (repoPath) => source.read(repoPath),
-    rubrics: await repoRubrics(root, source, io, 'analyze submit'),
+    // Loaded under the submit lock (H6), so a rubric edit after prepare is caught.
+    rubrics: () => repoRubrics(root, local, io, 'analyze submit'),
     toolVersion: TOOL_VERSION,
   });
   if (!result.ok) return rejectRun(result.reason, result.detail);
@@ -371,6 +374,7 @@ async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
     ...(baseline ? { baseline } : {}),
   });
   await writePacket(root, packet);
+  if (packet.rubricsFallback) io.stderr(`analyze prepare: ${packet.rubricsFallback}.`);
   if (packet.baselineDiscarded) {
     io.stderr(`analyze prepare: ${packet.baselineDiscarded}; packing every file.`);
   }
@@ -538,6 +542,7 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
       triage: triage.state === 'unreadable' ? [] : triage.triage.entries,
       rubrics,
       unpacked: await unpackedNewFiles(graph, manifest, (p) => source.read(p as RepoPath)),
+      paths: await source.list(),
     });
     io.stdout(parsed.json ? `${terminalJson(status)}\n` : formatStatus(status));
     return status.upToDate ? 0 : STATUS_EXIT_STALE;
@@ -575,8 +580,7 @@ async function repoRubrics(
   io: CliIo,
   command: string,
 ): Promise<LoadedRubric[]> {
-  const reader = source instanceof SnapshotSource ? source : new SnapshotSource(source);
-  const set = await loadRepoRubrics(root, (p) => reader.read(p));
+  const set = await loadRepoRubrics(root, overrideReader(source));
   for (const warning of rubricSetWarnings(set)) io.stderr(`${command}: ${warning}`);
   return set.rubrics;
 }
@@ -629,8 +633,9 @@ async function runRubrics(args: readonly string[], io: CliIo): Promise<number> {
     return 2;
   }
   const root = path.resolve(io.cwd, parsed.dir);
-  const source = new SnapshotSource(await LocalFileSource.open(root));
-  const set = await loadRepoRubrics(root, (p) => source.read(p));
+  const local = await LocalFileSource.open(root);
+  const source = new SnapshotSource(local);
+  const set = await loadRepoRubrics(root, overrideReader(local));
   for (const warning of rubricSetWarnings(set)) io.stderr(`rubrics: ${warning}`);
   // Every string may come from a repo override: display form for text, escaped JSON otherwise.
   const text = (value: string) => toDisplayText(value).replace(/[\r\n]+/g, ' ');
@@ -639,6 +644,7 @@ async function runRubrics(args: readonly string[], io: CliIo): Promise<number> {
     const graph = await scan(source);
     const engines = rubricClients(
       graph.nodes.map((n) => ({ engine: n.attributes.engine, path: n.source?.path })),
+      await source.list(),
     );
     const rubrics = set.rubrics.map((r) => ({
       id: r.ref.id,

@@ -25,7 +25,13 @@ import {
   rankPairs,
 } from './pairs';
 import { REDACTED, redactText } from './redact-text';
-import { type LoadedRubric, rubricApplies, rubricClients, rubricDigest } from './rubric';
+import {
+  type LoadedRubric,
+  overrideDataBlocks,
+  rubricApplies,
+  rubricClients,
+  rubricDigest,
+} from './rubric';
 import {
   ANALYSIS_SCHEMA_VERSION,
   COVERAGE_VERSION,
@@ -96,6 +102,8 @@ export interface Packet {
   pairsCapped: boolean;
   /** Why a given baseline was not used (full packet instead), if it was discarded. */
   baselineDiscarded?: string;
+  /** Set when repo rubric overrides were dropped because part 0 could not hold them (H6). */
+  rubricsFallback?: string;
 }
 
 /**
@@ -701,6 +709,23 @@ function safe(value: string): string {
   return redactText(value).text.replace(/[\r\n]+/g, ' ');
 }
 
+/**
+ * Mandatory part-0 head: the fixed protocol, the shipped rubric digests (trusted, tool text
+ * only), then any repo overrides as fenced untrusted data.
+ */
+function rubricHead(
+  packetId: string,
+  nonce: string,
+  partCount: number,
+  rubrics: readonly LoadedRubric[],
+): string {
+  return (
+    protocol(packetId, nonce, partCount) +
+    rubrics.map((r) => `\n${rubricDigest(r)}`).join('') +
+    overrideDataBlocks(rubrics, nonce, (v) => JSON.stringify(safe(v)))
+  );
+}
+
 function partZero(args: {
   packetId: string;
   nonce: string;
@@ -715,9 +740,7 @@ function partZero(args: {
   stacks: readonly ContextStack[];
   cap: number;
 }): string {
-  const head =
-    protocol(args.packetId, args.nonce, args.partCount) +
-    args.rubrics.map((r) => `\n${rubricDigest(r)}`).join('');
+  const head = rubricHead(args.packetId, args.nonce, args.partCount, args.rubrics);
   const json = JSON.stringify;
   const flagged = args.items.filter((i) => i.injection.length > 0);
   const sections: Section[] = [
@@ -778,8 +801,15 @@ function partZero(args: {
 
 // --- Entry points --------------------------------------------------------------------
 
-function relevantRubrics(rubrics: readonly LoadedRubric[], items: readonly Item[]): LoadedRubric[] {
-  const engines = rubricClients(items.map((i) => ({ engine: i.entry.engine, path: i.entry.path })));
+function relevantRubrics(
+  rubrics: readonly LoadedRubric[],
+  items: readonly Item[],
+  paths: readonly string[],
+): LoadedRubric[] {
+  const engines = rubricClients(
+    items.map((i) => ({ engine: i.entry.engine, path: i.entry.path })),
+    paths,
+  );
   return rubrics
     .filter((r) => rubricApplies(r.ref.client, engines))
     .sort((a, b) => compare(a.ref.id, b.ref.id));
@@ -814,7 +844,18 @@ export async function preparePacket(
   const items: Item[] = [];
   for (const { node, path } of inventoryNodes(graph))
     items.push(await readItem(source, aliases, node, path));
-  const rubrics = relevantRubrics(options.rubrics, items);
+  const cap = Math.floor(budgetTokens * CHARS_PER_TOKEN);
+  let rubrics = relevantRubrics(options.rubrics, items, await source.list());
+  // Overrides must not make the mandatory head overflow: measured with placeholder ids of the
+  // final length (part numbers take 3 digits); otherwise fall back to the shipped rules.
+  let rubricsFallback: string | undefined;
+  const headLength = (rs: readonly LoadedRubric[]) =>
+    rubricHead('0'.repeat(64), '0'.repeat(24), MAX_PARTS - 1, rs).length + TRUNCATION_RESERVE;
+  if (rubrics.some((r) => r.shipped) && headLength(rubrics) > cap) {
+    rubrics = rubrics.map((r) => r.shipped ?? r);
+    rubricsFallback =
+      'the repository rubric overrides do not fit part 0 at this budget; the shipped rules were used';
+  }
 
   let baseline = options.baseline;
   let baselineDiscarded: string | undefined;
@@ -879,7 +920,6 @@ export async function preparePacket(
   });
   const relevantPairs = ranked.pairs.filter((p) => changed.has(p.a) || changed.has(p.b));
 
-  const cap = Math.floor(budgetTokens * CHARS_PER_TOKEN);
   const blockCap = cap - partHeader(MAX_PARTS, packetId).length;
   const halfCap = Math.floor(blockCap / 2);
   const views = new Map<string, Views>();
@@ -1014,5 +1054,6 @@ export async function preparePacket(
     pairsCapped: ranked.visitsCapped,
     aliases,
     ...(baselineDiscarded ? { baselineDiscarded } : {}),
+    ...(rubricsFallback ? { rubricsFallback } : {}),
   };
 }

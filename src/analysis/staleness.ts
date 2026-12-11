@@ -119,6 +119,8 @@ export function analysisStatus(input: {
   unreadable?: boolean;
   /** New files `analyze prepare` would omit (see `unpackedNewFiles`); never listed as `added`. */
   unpacked?: ReadonlySet<string>;
+  /** H6: the source's listed paths, so a Codex `AGENTS.override.md` makes the codex rubric apply. */
+  paths?: readonly string[];
 }): StatusResponse {
   const { manifest, graph, findings } = input;
   const dismissed = new Set(
@@ -152,6 +154,7 @@ export function analysisStatus(input: {
   const now = new Map<string, string>();
   const engines = rubricClients(
     graph.nodes.map((n) => ({ engine: n.attributes.engine, path: n.source?.path })),
+    input.paths ?? [],
   );
   for (const node of graph.nodes) {
     const source = node.source;

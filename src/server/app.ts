@@ -94,6 +94,11 @@ export interface Services {
   rubricVersions?(): Promise<ShippedRubric[]>;
   /** Rubric rules (statement, source, `overridden` mark) for the finding inspector. */
   rubricRules?(): Promise<RubricRuleText[]>;
+  /**
+   * H6: versions and rule texts from **one** rubric load, so a response never mixes two
+   * snapshots (an override edited between two reads). Preferred over the two calls above.
+   */
+  rubricSnapshot?(): Promise<{ versions: ShippedRubric[]; rules: RubricRuleText[] }>;
   /** The last analysis' manifest, or null (H4 `/api/status`). */
   manifest?(): Promise<Manifest | null>;
   /**
@@ -256,7 +261,18 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
  * Stored findings with their state re-derived against `graph`, the shipped rubrics and the last
  * analysis' manifest (a rubric whose bytes changed at the same version is `stale-rubric`, H5).
  */
-async function loadServed(services: Services, graph: AgentGraph) {
+/** One rubric snapshot for a request (`rubricSnapshot`, else the two older calls). */
+async function loadRubrics(
+  services: Services,
+): Promise<{ versions: ShippedRubric[] | undefined; rules: RubricRuleText[] }> {
+  if (services.rubricSnapshot) return services.rubricSnapshot();
+  return {
+    versions: await services.rubricVersions?.(),
+    rules: (await services.rubricRules?.()) ?? [],
+  };
+}
+
+async function loadServed(services: Services, graph: AgentGraph, rubricVersions?: ShippedRubric[]) {
   let stored: { manifest: Manifest | null; findings: AcceptedFinding[]; unreadable: boolean };
   if (services.results) {
     const read = await services.results();
@@ -272,7 +288,7 @@ async function loadServed(services: Services, graph: AgentGraph) {
     };
   }
   const { manifest, unreadable } = stored;
-  const rubrics = await services.rubricVersions?.();
+  const rubrics = rubricVersions ?? (await loadRubrics(services)).versions;
   const findings = servedFindings(stored.findings, graph, rubrics, manifest?.rubrics);
   return { findings, manifest, rubrics, unreadable };
 }
@@ -309,9 +325,20 @@ function createApiApp(services: Services, authToken: string | undefined) {
     })
     .get('/findings', async (c) => {
       const graph = await services.graph();
-      const findings = (await loadServed(services, graph)).findings;
-      const cited = new Set(findings.flatMap((f) => f.rubricRefs));
-      const rules = ((await services.rubricRules?.()) ?? []).filter((r) => cited.has(r.ref));
+      const snapshot = await loadRubrics(services);
+      const findings = (await loadServed(services, graph, snapshot.versions)).findings;
+      // A rule's text is served only for the rubric hash a finding was validated under (H6):
+      // after a rubric or override edit the inspector says "changed since", never shows the
+      // new text as the rule that finding cited.
+      const cited = new Set(
+        findings.flatMap((f) =>
+          f.rubricRefs.map((ref) => {
+            const id = ref.slice(0, ref.indexOf('/'));
+            return `${ref}#${f.rubricHashes?.find((h) => h.id === id)?.hash ?? ''}`;
+          }),
+        ),
+      );
+      const rules = snapshot.rules.filter((r) => r.hash && cited.has(`${r.ref}#${r.hash}`));
       const body: FindingsResponse = {
         schemaVersion: ANALYSIS_SCHEMA_VERSION,
         findings: redactSelfReported(findings),
@@ -334,6 +361,7 @@ function createApiApp(services: Services, authToken: string | undefined) {
         unpacked: await unpackedNewFiles(graph, manifest, (p) =>
           services.source().read(p as RepoPath),
         ),
+        paths: await services.source().list(),
       });
       return c.json(body);
     })
