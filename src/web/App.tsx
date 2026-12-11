@@ -934,20 +934,20 @@ export function App() {
       )}
       <div className={`sidebar${annotations ? ' with-tabs' : ''}`}>
         {annotations && (
-          <div className="segmented sidebar-tabs" role="tablist" aria-label="Side panel">
+          <fieldset className="segmented sidebar-tabs">
+            <legend className="visually-hidden">Side panel</legend>
             {(['findings', 'nodes'] as const).map((tab) => (
               <button
                 key={tab}
                 type="button"
-                role="tab"
-                aria-selected={sideTab === tab}
+                aria-pressed={sideTab === tab}
                 className={sideTab === tab ? 'on' : undefined}
                 onClick={() => setSideTab(tab)}
               >
                 {tab === 'findings' ? `AI findings (${shownFindings.length})` : 'Nodes'}
               </button>
             ))}
-          </div>
+          </fieldset>
         )}
         {annotations && sideTab === 'findings' ? (
           <FindingsPanel

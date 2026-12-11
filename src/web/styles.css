@@ -1103,11 +1103,38 @@ button.link.small {
   background: var(--overlay);
 }
 
-.minimap {
+.minimap-box {
   position: absolute;
   right: 10px;
   bottom: 10px;
   z-index: 2;
+}
+
+.minimap-toggle {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 2;
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--overlay);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.minimap-box .minimap-toggle {
+  top: 2px;
+  right: 2px;
+  bottom: auto;
+  z-index: 1;
+  padding: 0 6px;
+  line-height: 18px;
+}
+
+.minimap {
+  display: block;
   background: var(--overlay);
   border: 1px solid var(--border-strong);
   border-radius: 8px;
@@ -3009,4 +3036,9 @@ button.link.small {
   padding: 1px 4px;
   border-radius: 3px;
   background: var(--code-bg);
+}
+
+fieldset.sidebar-tabs {
+  min-width: 0;
+  margin: 8px 8px 0;
 }

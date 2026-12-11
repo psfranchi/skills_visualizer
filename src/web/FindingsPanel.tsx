@@ -231,9 +231,7 @@ export function FindingsPanel(props: FindingsPanelProps) {
                   {' · '}
                   {f.clients.map((c) => CLIENT_LABELS[c]).join(', ')}
                   {hostsAgree(f) && (
-                    <span className="tag agree" title="Reported by several hosts (self-reported)">
-                      {new Set(f.hosts).size} hosts
-                    </span>
+                    <span className="tag agree">{new Set(f.hosts).size} hosts (self-reported)</span>
                   )}
                   {stale && (
                     <span className="tag stale" title="A cited file or rubric changed">
