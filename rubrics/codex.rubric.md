@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: codex
 client: codex
-version: 1
+version: 2
 verifiedAt: 2026-12-11
 sources:
   - title: Codex AGENTS.md docs
@@ -13,7 +13,7 @@ sources:
 
 # Codex rubric
 
-How Codex loads project files. Facts are the ones recorded in `docs/supported-formats.md` (AGENTS.md chain and size cap checked 2026-12-11, skills 2026-10-15). User-level files (`~/.codex`) are not read by this tool.
+How Codex loads project files. Facts are the ones recorded in `docs/supported-formats.md` (AGENTS.md chain and size cap checked 2026-12-11, skills 2026-10-15). User-level files (`~/.codex`) are not read by this tool. Rules with `Verified at: unverified` ask only for what part 0 shows: never assert why Codex loads or skips a file.
 
 ## agents-md-chain
 
@@ -28,7 +28,8 @@ How Codex loads project files. Facts are the ones recorded in `docs/supported-fo
 - **Applies to:** directories with both `AGENTS.override.md` and `AGENTS.md`.
 - **Statement:** Codex uses only the first non-empty file in a directory, so a non-empty `AGENTS.override.md` replaces `AGENTS.md` there; other clients still read that `AGENTS.md`.
 - **Source:** https://learn.chatgpt.com/docs/agent-configuration/agents-md
-- **Check:** The codex stack for a directory omits an `AGENTS.md` that its cursor stack lists, and that file has guidance Codex then misses. Quote it. Kind `client-divergence`. The packet does not say why (override, size cap, unread file): never assert one.
+- **Verified at:** unverified
+- **Check:** Presence only: an `AGENTS.md` listed in a directory's cursor stack is absent from that directory's codex stack in part 0, and has guidance. Quote it; say only that it is absent from the codex stack, never a cause. Kind `client-divergence`.
 - **Severity hint:** `warning`; `info` when the split looks intended.
 
 ## project-doc-size-cap

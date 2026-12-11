@@ -198,6 +198,16 @@ describe('shipped rubrics', () => {
     );
   });
 
+  it('codex/agents-override asks for presence or absence in the codex stack only, never a cause (H6 R2)', async () => {
+    const codex = (await loadShippedRubrics()).find((r) => r.ref.id === 'codex');
+    expect(codex?.ref.version).toBe(2);
+    const rule = codex?.rules.find((r) => r.id === 'agents-override');
+    expect(rule?.verifiedAt).toBe('unverified');
+    expect(rule?.check).toMatch(/^Presence only: .* absent from that directory's codex stack/);
+    expect(rule?.check).toContain('never a cause');
+    expect(rule?.check).not.toMatch(/because|replaced|size cap|unread/i);
+  });
+
   it('rubricRules gives the viewer each rule with its statement and source', async () => {
     const rubric = (await loadShippedRubrics()).find((r) => r.ref.id === 'cross-client');
     if (!rubric) throw new Error('no cross-client rubric');
