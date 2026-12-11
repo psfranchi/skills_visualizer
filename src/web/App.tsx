@@ -38,10 +38,13 @@ import { ContextStackView } from './ContextStackView';
 import { chooseRenderer, parseRendererOverride } from './canvas-scene';
 import { loadedByText, ringSegments } from './client-matrix';
 import { CLIENT_LABELS, contextDirChoices, dirOfPath } from './context-model';
+import { ExportDialog } from './ExportDialog';
+import { type ExportFormat, exportFileName, formatBytes, graphJson } from './export';
+import { downloadBlob, renderExportSvg, svgToPng } from './export-dom';
 import { FindingInspector } from './FindingInspector';
 import { FindingsPanel } from './FindingsPanel';
 import { type Camera, type CameraTarget, GraphCanvas, type Viewport } from './GraphCanvas';
-import type { ClusterView, NodeAction } from './graph-render';
+import type { ClusterView, NodeAction, RenderInput } from './graph-render';
 import { HoverCard } from './HoverCard';
 import { Inspector } from './Inspector';
 import { Legend } from './Legend';
@@ -190,6 +193,12 @@ export function App() {
   );
   const [camera, setCamera] = useState<Camera>({ token: 0, target: { type: 'fit' } });
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportStatus, setExportStatus] = useState<{
+    busy: boolean;
+    message: string | null;
+    error: boolean;
+  }>({ busy: false, message: null, error: false });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pins = usePinPersistence(setError);
@@ -786,6 +795,65 @@ export function App() {
     setFindingsData((current) => (current ? { ...current, triage: entries } : current));
   };
 
+  /** The graph as the canvas draws it (also what an SVG / PNG export renders). */
+  const renderInput: RenderInput & { layout: typeof layout } = {
+    ringSegments: rings,
+    nodes: shownNodes,
+    edges: shownEdges,
+    layout,
+    clusters: clusterViews,
+    clusterOf: tree.clusterOf,
+    matches,
+    focusIds,
+    selectedId,
+    severities,
+    flowEdgeIds,
+    pinnedIds,
+    diagnosticCounts,
+    annotations: annotationLayer,
+    selectedFindingId: selectedFinding?.id ?? null,
+    findingBadges,
+    staleNodeIds,
+    lensDim,
+    renderer: chooseRenderer(Object.keys(layout.nodes).length, rendererOverride),
+  };
+
+  const runExport = async (format: ExportFormat, includeAnnotations: boolean) => {
+    setExportStatus({ busy: true, message: null, error: false });
+    // Let the dialog paint "Exporting…" before a large export blocks the main thread.
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    try {
+      const name = exportFileName(meta?.displayName ?? 'repo', format, new Date());
+      let blob: Blob;
+      if (format === 'json') {
+        blob = new Blob(
+          [graphJson(graph, { annotations: includeAnnotations, findings: shownFindings })],
+          { type: 'application/json' },
+        );
+      } else {
+        const live = document.querySelector<SVGSVGElement>('.graph-frame svg.graph-canvas');
+        if (!live) throw new Error('The graph is not drawn.');
+        const svg = renderExportSvg(live, renderInput);
+        blob =
+          format === 'svg'
+            ? new Blob([svg.markup], { type: 'image/svg+xml' })
+            : await svgToPng(svg);
+      }
+      downloadBlob(blob, name);
+      setExportStatus({
+        busy: false,
+        message: `Saved ${name} (${formatBytes(blob.size)}).`,
+        error: false,
+      });
+    } catch (e) {
+      setExportStatus({
+        busy: false,
+        message: e instanceof Error ? e.message : 'Export failed.',
+        error: true,
+      });
+    }
+  };
+
   const zoomToLevel = (level: 'far' | 'mid' | 'close') =>
     moveCamera({ type: 'scale', k: scaleForLevel(level) });
 
@@ -882,6 +950,15 @@ export function App() {
       case 'unpin':
         if (selectedId) onUnpin(selectedId);
         return;
+      case 'export':
+        setExportStatus({ busy: false, message: null, error: false });
+        setExportOpen(true);
+        return;
+      case 'export-svg':
+      case 'export-png':
+      case 'export-json':
+        void runExport(value.slice('export-'.length) as ExportFormat, false);
+        return;
     }
   };
 
@@ -922,6 +999,10 @@ export function App() {
         onResetLayout={onResetLayout}
         onRescan={onRescan}
         onOpenPalette={() => setPaletteOpen(true)}
+        onExport={() => {
+          setExportStatus({ busy: false, message: null, error: false });
+          setExportOpen(true);
+        }}
         theme={theme.preference}
         onCycleTheme={theme.cycle}
         annotations={annotations}
@@ -990,25 +1071,7 @@ export function App() {
       </div>
       <main className={`canvas view-${view}`}>
         <GraphCanvas
-          renderer={chooseRenderer(Object.keys(layout.nodes).length, rendererOverride)}
-          ringSegments={rings}
-          nodes={shownNodes}
-          edges={shownEdges}
-          layout={layout}
-          clusters={clusterViews}
-          clusterOf={tree.clusterOf}
-          matches={matches}
-          focusIds={focusIds}
-          selectedId={selectedId}
-          severities={severities}
-          flowEdgeIds={flowEdgeIds}
-          pinnedIds={pinnedIds}
-          diagnosticCounts={diagnosticCounts}
-          annotations={annotationLayer}
-          selectedFindingId={selectedFinding?.id ?? null}
-          findingBadges={findingBadges}
-          staleNodeIds={staleNodeIds}
-          lensDim={lensDim}
+          {...renderInput}
           onSelectFinding={selectFinding}
           camera={camera}
           onViewportChange={onViewportChange}
@@ -1097,6 +1160,13 @@ export function App() {
       )}
       {paletteOpen && (
         <CommandPalette items={items} onRun={runPalette} onClose={() => setPaletteOpen(false)} />
+      )}
+      {exportOpen && (
+        <ExportDialog
+          status={exportStatus}
+          onExport={(format, annotationsToo) => void runExport(format, annotationsToo)}
+          onClose={() => setExportOpen(false)}
+        />
       )}
     </div>
   );

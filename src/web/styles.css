@@ -1311,6 +1311,77 @@ button.link.small {
   background: var(--backdrop);
 }
 
+/* Export dialog (UI5). */
+.export-dialog {
+  width: min(560px, 92vw);
+  margin: 14vh auto auto;
+  padding: 0;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  box-shadow: 0 16px 48px var(--shadow);
+}
+
+.export-dialog::backdrop {
+  background: var(--backdrop);
+}
+
+.export-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+}
+
+.export-box h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.export-formats {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.export-formats li {
+  display: grid;
+  grid-template-columns: 112px 1fr;
+  gap: 12px;
+  align-items: center;
+}
+
+.export-note {
+  margin: 0;
+  font-size: 12px;
+}
+
+.export-status {
+  min-height: 1.3em;
+  margin: 0;
+}
+
+.export-status.error {
+  color: var(--text-error);
+}
+
+.export-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Off-screen host the SVG export is rendered and styled in (never seen; animations cancelled). */
+.graph-export-host {
+  position: fixed;
+  top: 0;
+  left: -200000px;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .palette-box {
   display: flex;
   flex-direction: column;

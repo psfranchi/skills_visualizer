@@ -107,6 +107,25 @@ export function paletteItems(ctx: PaletteContext): PaletteItem[] {
       label: filters.severities.has('info') ? 'Hide info diagnostics' : 'Show info diagnostics',
       keywords: 'severity',
     },
+    { id: 'cmd:export', group: 'command', label: 'Export…', keywords: 'download save' },
+    {
+      id: 'cmd:export-svg',
+      group: 'command',
+      label: 'Export as SVG',
+      keywords: 'download save image vector',
+    },
+    {
+      id: 'cmd:export-png',
+      group: 'command',
+      label: 'Export as PNG (2×)',
+      keywords: 'download save image raster picture',
+    },
+    {
+      id: 'cmd:export-json',
+      group: 'command',
+      label: 'Export graph JSON',
+      keywords: 'download save data',
+    },
     { id: 'cmd:all-kinds', group: 'filter', label: 'Show all kinds' },
     { id: 'cmd:all-engines', group: 'filter', label: 'Show all engines' },
   ];

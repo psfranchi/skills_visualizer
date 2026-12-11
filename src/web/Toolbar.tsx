@@ -19,6 +19,8 @@ interface ToolbarProps {
   onResetLayout(): void;
   onRescan(): void;
   onOpenPalette(): void;
+  /** Opens the export dialog (SVG, PNG, graph JSON). */
+  onExport(): void;
   theme: ThemePreference;
   onCycleTheme(): void;
   /** AI annotation layer (H4): off by default. */
@@ -62,6 +64,7 @@ export function Toolbar({
   onResetLayout,
   onRescan,
   onOpenPalette,
+  onExport,
   theme,
   onCycleTheme,
   annotations,
@@ -233,6 +236,9 @@ export function Toolbar({
             </button>
             <button type="button" onClick={onResetLayout}>
               Reset layout
+            </button>
+            <button type="button" onClick={onExport}>
+              Export
             </button>
           </>
         )}

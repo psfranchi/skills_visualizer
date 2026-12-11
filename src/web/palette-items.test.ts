@@ -35,6 +35,15 @@ describe('paletteItems', () => {
     expect(items.find((i) => i.id === 'node:file:docs/a.md')?.detail).toBe('docs/a.md');
   });
 
+  it('offers the exports (dialog, SVG, PNG, graph JSON), found by "export"', () => {
+    const items = paletteItems(base);
+    const ids = items.map((i) => i.id);
+    for (const id of ['cmd:export', 'cmd:export-svg', 'cmd:export-png', 'cmd:export-json']) {
+      expect(ids).toContain(id);
+    }
+    expect(rankPalette(items, 'export png')[0]?.id).toBe('cmd:export-png');
+  });
+
   it('offers files, directories, commands and filters', () => {
     const ids = paletteItems(base).map((i) => i.id);
     expect(ids).toContain('node:file:docs/a.md');
