@@ -254,13 +254,18 @@ describe('preparePacket', () => {
     const secretDir = ['ghp', '_SENTINELNOTASECRET0P1234abcd'].join('');
     const packet = await prepare(
       new MemoryFileSource({
-        'AGENTS.md': `See [x](docs/${secretDir}/notes.md).\n`,
+        'AGENTS.md': `See [x](docs/${secretDir}/notes.md) and [e](docs/${secretDir}/.env).\n`,
         [`docs/${secretDir}/notes.md`]: '- Always do it.\n',
+        [`docs/${secretDir}/.env`]: 'A=1\n',
       }),
     );
-    const alias = packet.index.inventory.find((e) => e.path.startsWith('redacted-path/'));
-    expect(alias).toMatchObject({ inclusion: 'omitted', flags: ['secret-bearing'] });
-    expect(alias?.nodeId).toMatch(/^redacted:[0-9a-f]{16}$/);
+    const aliases = packet.index.inventory.filter((e) => e.path.startsWith('redacted-path/'));
+    // Both the Markdown file and the denylisted .env under the credential-shaped folder.
+    expect(aliases).toHaveLength(2);
+    for (const alias of aliases) {
+      expect(alias).toMatchObject({ inclusion: 'omitted', flags: ['secret-bearing'] });
+      expect(alias.nodeId).toMatch(/^redacted:[0-9a-f]{16}(?:-\d+)?$/);
+    }
     expect(JSON.stringify(packet.index)).not.toContain('SENTINEL');
     expect(packet.parts.map((p) => p.text).join('')).not.toContain('SENTINEL');
   });

@@ -14,6 +14,7 @@ import {
 } from '../core';
 import { redactMcpConfigText, scan } from '../scanner';
 import { ENGINES, type Engine } from '../scanner/engine';
+import { type Aliases, buildAliases } from './analysis-graph';
 import { detectInjection, type InjectionHit } from './injection';
 import {
   DEFAULT_MAX_PAIRS,
@@ -86,6 +87,8 @@ export interface Packet {
   changed: string[];
   /** Pairs found before the `maxPairs` cut. */
   pairsTotal: number;
+  /** Public names for node ids and paths (shared with the analysis graph). */
+  aliases: Aliases;
   /** True when the pairwise comparison hit its visit cap (some pairs may be missing). */
   pairsCapped: boolean;
   /** Why a given baseline was not used (full packet instead), if it was discarded. */
@@ -224,7 +227,12 @@ function inventoryNodes(graph: AgentGraph): { node: AgentNode; path: RepoPath }[
     .map(([path, node]) => ({ node, path: path as RepoPath }));
 }
 
-async function readItem(source: FileSource, node: AgentNode, path: RepoPath): Promise<Item> {
+async function readItem(
+  source: FileSource,
+  aliases: Aliases,
+  node: AgentNode,
+  path: RepoPath,
+): Promise<Item> {
   const base = {
     path,
     nodeId: node.id,
@@ -249,26 +257,15 @@ async function readItem(source: FileSource, node: AgentNode, path: RepoPath): Pr
     directivesOnly: false,
   });
 
+  if (aliases.path(path) !== path || aliases.id(node.id) !== node.id) {
+    // The path or id itself looks like it carries a credential: never publish it or the file.
+    return omitted('path looks like it contains a secret; not packed', ['secret-bearing'], {
+      path: aliases.path(path),
+      nodeId: aliases.id(node.id),
+    });
+  }
   if (isSecretBearingPath(path)) {
     return omitted('secret-bearing path; never read or packed', ['secret-bearing']);
-  }
-  if (redactText(path).text !== path || redactText(node.id).text !== node.id) {
-    // The path itself looks like it carries a credential: never publish it or the file.
-    const alias = (await sha256Hex(new TextEncoder().encode(`${node.id}\u0000${path}`))).slice(
-      0,
-      16,
-    );
-    return {
-      ...omitted('path looks like it contains a secret; not packed', ['secret-bearing']),
-      entry: {
-        ...base,
-        path: `redacted-path/${alias}`,
-        nodeId: `redacted:${alias}`,
-        inclusion: 'omitted',
-        omittedReason: 'path looks like it contains a secret; not packed',
-        flags: ['secret-bearing'],
-      },
-    };
   }
   const bytes = await source.read(path);
   if (!bytes) return omitted('file could not be read');
@@ -667,6 +664,7 @@ function partZero(args: {
   pairsTotal: number;
   pairsCapped: boolean;
   graph: AgentGraph;
+  aliases: Aliases;
   cap: number;
 }): string {
   const head =
@@ -700,7 +698,9 @@ function partZero(args: {
     {
       title: 'Deterministic diagnostics (scanner; codes only, read the cited lines in the data)',
       lines: args.graph.diagnostics.map((d) => {
-        const where = d.path ? ` ${json(safe(d.path))}${d.span ? `:${d.span.line}` : ''}` : '';
+        const where = d.path
+          ? ` ${json(args.aliases.path(d.path))}${d.span ? `:${d.span.line}` : ''}`
+          : '';
         return `- [${d.severity}] ${safe(d.code)}${where}`;
       }),
       more: 'packet/graph.json diagnostics',
@@ -759,9 +759,10 @@ export async function preparePacket(
   }
 
   const graph = await scan(source);
+  const aliases = await buildAliases(graph);
   const items: Item[] = [];
   for (const { node, path } of inventoryNodes(graph))
-    items.push(await readItem(source, node, path));
+    items.push(await readItem(source, aliases, node, path));
   const rubrics = relevantRubrics(options.rubrics, items);
 
   let baseline = options.baseline;
@@ -902,6 +903,7 @@ export async function preparePacket(
     pairsTotal: relevantPairs.length,
     pairsCapped: ranked.visitsCapped,
     graph,
+    aliases,
     cap,
   });
   const partFile = (n: number) => `part-${String(n).padStart(3, '0')}.md`;
@@ -941,6 +943,7 @@ export async function preparePacket(
       .sort(compare),
     pairsTotal: relevantPairs.length,
     pairsCapped: ranked.visitsCapped,
+    aliases,
     ...(baselineDiscarded ? { baselineDiscarded } : {}),
   };
 }

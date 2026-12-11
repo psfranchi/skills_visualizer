@@ -149,7 +149,7 @@ export async function writePacket(root: string, packet: Packet): Promise<void> {
   try {
     await state.createFile(
       path.join(staging, 'graph.json'),
-      `${JSON.stringify(analysisGraph(packet.graph), null, 2)}\n`,
+      `${JSON.stringify(analysisGraph(packet.graph, packet.aliases), null, 2)}\n`,
     );
     for (const part of packet.parts) {
       await state.createFile(path.join(staging, part.file), part.text);
