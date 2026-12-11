@@ -1014,7 +1014,9 @@ export function App() {
       ) : (
         annotations &&
         status &&
-        (status.state === 'stale' || (status.state === 'fresh' && status.upToDate === false)) && (
+        (status.state === 'stale' ||
+          status.state === 'unreadable' ||
+          (status.state === 'fresh' && status.upToDate === false)) && (
           <p className="banner analysis-banner" role="status">
             <span className="stale-swatch" aria-hidden="true" />
             {statusSummary(status)} <span className="muted">Re-run:</span>{' '}

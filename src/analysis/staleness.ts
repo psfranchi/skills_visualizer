@@ -3,11 +3,12 @@
 // counts. Shared by `/api/status` and the `status` CLI. Pure: no node:* imports.
 import { type AgentGraph, isSecretBearingPath } from '../core';
 import { isCredentialShaped } from './analysis-graph';
-import { inventoryNodes, isPackableOwner } from './packet';
+import { inventoryNodes, isPackableOwner, wouldPack } from './packet';
 import { rubricApplies } from './rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
+  COVERAGE_VERSION,
   MAX_LIST_ENTRIES,
   MAX_RUBRIC_CHANGES,
   type Manifest,
@@ -114,6 +115,10 @@ export function analysisStatus(input: {
   triage: readonly TriageEntry[];
   /** Rubrics shipped now; when absent (hosted modes), rubric changes are not reported. */
   rubrics?: readonly ShippedRubric[];
+  /** The stored results exist but cannot be read: state `unreadable` (H5). */
+  unreadable?: boolean;
+  /** New files `analyze prepare` would omit (see `unpackedNewFiles`); never listed as `added`. */
+  unpacked?: ReadonlySet<string>;
 }): StatusResponse {
   const { manifest, graph, findings } = input;
   const dismissed = new Set(
@@ -133,7 +138,7 @@ export function analysisStatus(input: {
   if (!manifest) {
     return {
       ...base,
-      state: 'never',
+      state: input.unreadable ? 'unreadable' : 'never',
       upToDate: false,
       runs: 0,
       added: [],
@@ -167,7 +172,7 @@ export function analysisStatus(input: {
   for (const [path, hash] of now) {
     const old = before.get(path);
     if (old === undefined) {
-      if (packable.has(path)) added.push(path);
+      if (packable.has(path) && !input.unpacked?.has(path)) added.push(path);
     } else if (old !== hash) changed.push(path);
   }
   for (const path of before.keys()) if (!now.has(path)) removed.push(path);
@@ -175,7 +180,11 @@ export function analysisStatus(input: {
   // Changed and removed files are already counted above.
   const unanalyzed = rows
     .filter(
-      (f) => f.covered === false && f.inclusion !== 'omitted' && now.get(f.path) === f.contentHash,
+      (f) =>
+        // Coverage from before H5 rules is not trusted (`coverageVersion`).
+        (f.covered !== true || manifest.coverageVersion !== COVERAGE_VERSION) &&
+        f.inclusion !== 'omitted' &&
+        now.get(f.path) === f.contentHash,
     )
     .map((f) => f.path);
   const rubricChanged = input.rubrics
@@ -202,4 +211,27 @@ export function analysisStatus(input: {
     },
     rubricChanged: rubricChanged.slice(0, MAX_RUBRIC_CHANGES),
   };
+}
+
+/**
+ * Files not in the manifest that `analyze prepare` would still omit (prose-only linked Markdown,
+ * binary or unreadable files), so `status` does not call them `added`. Reads only those new
+ * files (at most `MAX_LIST_ENTRIES`), never hidden paths.
+ */
+export async function unpackedNewFiles(
+  graph: AgentGraph,
+  manifest: Manifest | null,
+  read: (path: string) => Promise<Uint8Array | null>,
+): Promise<Set<string>> {
+  const unpacked = new Set<string>();
+  if (!manifest) return unpacked;
+  const known = new Set(manifest.files.map((f) => f.path));
+  let reads = 0;
+  for (const { node, path } of inventoryNodes(graph)) {
+    if (known.has(path) || hidden(path) || !isPackableOwner(node, path)) continue;
+    if (++reads > MAX_LIST_ENTRIES) break;
+    const bytes = await read(path);
+    if (!bytes || !wouldPack(node, path, bytes)) unpacked.add(path);
+  }
+  return unpacked;
 }

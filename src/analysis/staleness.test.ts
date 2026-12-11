@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { MemoryFileSource } from '../core';
+import { MemoryFileSource, type RepoPath } from '../core';
 import { scan } from '../scanner';
 import { readFixtureFiles } from '../test-support/fixtures';
 import { loadShippedRubrics } from '../test-support/rubrics';
@@ -7,7 +7,7 @@ import { buildManifest, servedFindings } from './merge';
 import { type Packet, preparePacket } from './packet';
 import type { LoadedRubric } from './rubric';
 import { type AcceptedFinding, type Manifest, StatusResponseSchema } from './schema';
-import { analysisStatus, type ShippedRubric, statusSummary } from './staleness';
+import { analysisStatus, type ShippedRubric, statusSummary, unpackedNewFiles } from './staleness';
 import { validateFindings } from './validate';
 
 async function graphOf(files: Record<string, string>) {
@@ -386,6 +386,53 @@ describe('analysisStatus review fixes (H5 R1)', () => {
     );
     expect(status.added).toEqual(['docs/guide.md']);
     expect(status.state).toBe('stale');
+  });
+
+  it('added excludes new files prepare would omit (prose-only linked Markdown)', async () => {
+    const before = {
+      'AGENTS.md': '- See [the guide](docs/guide.md) and [notes](docs/notes.md).\n',
+    };
+    const { manifest } = await analysed(before);
+    const after = {
+      ...before,
+      'docs/guide.md': '- Always run the tests.\n',
+      'docs/notes.md': 'Just some prose about the project history, nothing to follow.\n',
+    };
+    const source = new MemoryFileSource(after);
+    const graph = await scan(source);
+    const unpacked = await unpackedNewFiles(graph, manifest, (p) => source.read(p as RepoPath));
+    expect([...unpacked]).toEqual(['docs/notes.md']);
+    const status = analysisStatus({ manifest, graph, findings: [], triage: [], unpacked });
+    expect(status.added).toEqual(['docs/guide.md']);
+    // And prepare indeed omits the prose-only file.
+    const packet = await preparePacket(source, { toolVersion: '0.0.0', rubrics });
+    expect(packet.index.inventory.find((e) => e.path === 'docs/notes.md')?.inclusion).toBe(
+      'omitted',
+    );
+    expect(packet.index.inventory.find((e) => e.path === 'docs/guide.md')?.inclusion).toBe(
+      'directives',
+    );
+  });
+
+  it('manifests written before H5 count nothing as covered', async () => {
+    const files = { 'AGENTS.md': '- a\n' };
+    const { manifest } = await analysed(files);
+    const { coverageVersion: _v, ...legacy } = manifest;
+    const status = await statusFor(files, legacy);
+    expect(status).toMatchObject({ state: 'fresh', upToDate: false, unanalyzed: ['AGENTS.md'] });
+  });
+
+  it('unreadable results are their own state', async () => {
+    const graph = await scan(new MemoryFileSource({ 'AGENTS.md': '- a\n' }));
+    const status = analysisStatus({
+      manifest: null,
+      graph,
+      findings: [],
+      triage: [],
+      unreadable: true,
+    });
+    expect(status).toMatchObject({ state: 'unreadable', upToDate: false });
+    expect(statusSummary(status)).toContain('unreadable');
   });
 
   it('unanalyzed includes packed directives the host skipped', async () => {

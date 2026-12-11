@@ -6,6 +6,9 @@ import type { StatusResponse } from './schema';
 export function statusSummary(status: StatusResponse): string {
   const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   if (status.state === 'never') return 'No analysis yet.';
+  if (status.state === 'unreadable') {
+    return 'The stored analysis is unreadable; move .skills-visualizer/results aside and re-run it.';
+  }
   if (status.upToDate) return 'Analysis is up to date.';
   const files = status.counts.changed + status.counts.added + status.counts.removed;
   const parts: string[] = [];
