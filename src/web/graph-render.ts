@@ -321,9 +321,13 @@ export function renderGraph(
   callbacks: { current: RenderCallbacks },
 ): void {
   const mode = input.renderer ?? 'svg';
+  /** Item that had keyboard focus when the renderer switched (focus moves to its replacement). */
+  let refocus: string | null | undefined;
   if (renderers.get(root) !== mode) {
     // Switching renderer: full nodes and proxies have different children, so start clean.
     if (renderers.has(root)) {
+      const active = root.ownerDocument.activeElement;
+      if (active && root.contains(active)) refocus = roving.get(root)?.focused ?? null;
       select(root).selectAll('*').interrupt('layout').interrupt('exit');
       select(root).selectAll(':scope > *').remove();
     }
@@ -516,7 +520,16 @@ export function renderGraph(
   state.order = order;
   state.elements = elements;
   roving.set(root, state);
-  updateTabStops(state, rovingTabStop(order, state.focused, input.selectedId));
+  const stop = rovingTabStop(order, state.focused, input.selectedId);
+  updateTabStops(state, stop);
+  if (refocus !== undefined) {
+    // The focused item was replaced: focus its new element, or the tab stop when filtering
+    // removed it (the selection, else the first item), so keyboard users keep their place.
+    const target = rovingTabStop(order, refocus, input.selectedId);
+    const el = target === null ? undefined : elements.get(target);
+    if (el) el.focus({ preventScroll: true });
+    else root.ownerSVGElement?.focus({ preventScroll: true });
+  }
   if (canvas) {
     nodeSel.each(function (d) {
       moveAttr(this, 'transform', `translate(${d.box.x},${d.box.y})`, 0, always);

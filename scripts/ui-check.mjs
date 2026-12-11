@@ -964,6 +964,50 @@ async function runCanvas(page, server) {
     await settle();
   } else check('a node proxy to drag lies in view', false);
 
+  // Focus survives a renderer switch: with the threshold at the expanded node count, collapsing
+  // a cluster from the keyboard drops below it (canvas -> SVG) and expanding goes back.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=svg`);
+  await page.waitForSelector('.graph-canvas g.node');
+  const expanded = await page.locator('.graph-canvas g.node').count();
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=${expanded}`);
+  await page.waitForSelector('.graph-canvas[data-renderer=canvas] g.cluster-header');
+  await settle();
+  const focusedHeader = () =>
+    page.evaluate(() => {
+      const el = document.activeElement;
+      return el?.classList.contains('cluster-header')
+        ? (el.querySelector('.cluster-name')?.textContent ?? '')
+        : null;
+    });
+  await page.keyboard.press('Shift');
+  await page.locator('.graph-canvas g.cluster-header').first().focus();
+  const header = await focusedHeader();
+  await page.keyboard.press('Enter');
+  await page
+    .waitForSelector('.graph-canvas[data-renderer=svg]', { timeout: 5_000 })
+    .catch(() => {});
+  await settle(300);
+  const afterCollapse = await focusedHeader();
+  const collapsedMode = await page.locator('svg.graph-canvas').getAttribute('data-renderer');
+  await page.keyboard.press('Enter');
+  await page
+    .waitForSelector('.graph-canvas[data-renderer=canvas]', { timeout: 5_000 })
+    .catch(() => {});
+  await settle(300);
+  const afterExpand = await focusedHeader();
+  const expandedMode = await page.locator('svg.graph-canvas').getAttribute('data-renderer');
+  check(
+    'keyboard focus stays on the cluster header across renderer switches',
+    header !== null &&
+      collapsedMode === 'svg' &&
+      expandedMode === 'canvas' &&
+      afterCollapse === header &&
+      afterExpand === header,
+    `${header} -> ${collapsedMode} ${afterCollapse} -> ${expandedMode} ${afterExpand}`,
+  );
+
   // Touch: a one-finger drag on a drawn node moves and pins it (D3 hands the drag a TouchEvent,
   // resolved by its identifier); touch is emulated through CDP for this part only.
   const cdp = await page.context().newCDPSession(page);
