@@ -42,6 +42,45 @@ export interface ClusteredLayout extends LayoutResult {
 
 export interface ClusteredLayoutOptions extends LayoutOptions {
   collapsed?: ReadonlySet<string>;
+  /**
+   * Incremental layout (UI5): group layouts kept across calls, keyed by a structural hash of
+   * each group (its items with their sizes, the edges among them, the grid aspect). A filter
+   * change or rescan then re-lays out only the clusters whose structure changed (and their
+   * ancestors, whose items' sizes changed).
+   */
+  cache?: LayoutCache;
+}
+
+/** Group layouts reused across {@link layoutClustered} calls (see `ClusteredLayoutOptions.cache`). */
+export interface LayoutCache {
+  readonly entries: Map<string, Placed>;
+  readonly limit: number;
+  /** Lookups since creation: a hit reused a group layout, a miss computed one. */
+  readonly stats: { hits: number; misses: number };
+}
+
+/** Most group layouts a cache keeps (least recently used are dropped first). */
+export const LAYOUT_CACHE_LIMIT = 4096;
+
+export function createLayoutCache(limit = LAYOUT_CACHE_LIMIT): LayoutCache {
+  return { entries: new Map(), limit, stats: { hits: 0, misses: 0 } };
+}
+
+/**
+ * 53-bit string hash (cyrb53): structural keys can be long (every member id), so the cache
+ * stores this instead. Collisions are negligible at the cache's size.
+ */
+export function structuralHash(text: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${text.length}`;
 }
 
 /** Inner padding of a cluster box; the header band holds the title and toggle. */
@@ -80,7 +119,7 @@ interface Item {
   h: number;
 }
 
-interface Placed {
+export interface Placed {
   /** Item centres relative to the block's top-left. */
   centres: Map<string, Position>;
   w: number;
@@ -263,7 +302,8 @@ function shelf(blocks: readonly Placed[], order: readonly number[], limit: numbe
  */
 function packBlocks(blocks: readonly Placed[]): Packing {
   if (blocks.length === 0) return { offsets: [], w: 0, h: 0 };
-  const widest = Math.max(...blocks.map((b) => b.w));
+  let widest = 0;
+  for (const b of blocks) widest = Math.max(widest, b.w);
   const total = blocks.reduce((sum, b) => sum + b.w + BLOCK_GAP, 0);
   const given = blocks.map((_, i) => i);
   const byHeight = [...given].sort(
@@ -311,37 +351,91 @@ function components(items: readonly Item[], edges: readonly LevelEdge[]): Item[]
   return [...groups.values()];
 }
 
+/** Level edges indexed by source, with their position in the full list (Dagre input order). */
+type EdgeIndex = ReadonlyMap<string, readonly (LevelEdge & { order: number })[]>;
+
+function indexEdges(edges: readonly LevelEdge[]): EdgeIndex {
+  const index = new Map<string, (LevelEdge & { order: number })[]>();
+  edges.forEach((e, order) => {
+    const list = index.get(e.source);
+    if (list) list.push({ ...e, order });
+    else index.set(e.source, [{ ...e, order }]);
+  });
+  return index;
+}
+
+/** Edges with both ends among `ids`, in the order of the full edge list. */
+function edgesAmong(ids: ReadonlySet<string>, index: EdgeIndex): LevelEdge[] {
+  const found: (LevelEdge & { order: number })[] = [];
+  for (const id of ids) {
+    for (const e of index.get(id) ?? []) if (ids.has(e.target)) found.push(e);
+  }
+  return found
+    .sort((a, b) => a.order - b.order)
+    .map(({ id, source, target }) => ({ id, source, target }));
+}
+
 /**
  * Lays out the items of one group (a cluster's content or the top level). Node items joined by
  * edges go to Dagre per component; lone nodes form a grid; sub-clusters are blocks of their own.
+ * The result depends only on the items (ids, kinds, sizes, order), the edges among the node
+ * items and the aspect, so it is cached under a hash of exactly those.
  */
 function layoutGroup(
   items: readonly Item[],
-  edges: readonly LevelEdge[],
+  edgeIndex: EdgeIndex,
   aspect: number,
-  cache: Map<string, Placed>,
+  cache: LayoutCache,
 ): Placed {
   const nodes = items.filter((i) => !i.cluster);
   const nodeIds = new Set(nodes.map((n) => n.id));
-  const levelEdges = edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
+  const levelEdges = edgesAmong(nodeIds, edgeIndex);
+  const key = structuralHash(
+    `g${aspect}|${items.map((i) => `${i.cluster ? 'c' : 'n'}${i.id}\0${i.w}x${i.h}`).join('\n')}` +
+      `|${levelEdges.map((e) => `${e.id}\0${e.source}\0${e.target}`).join('\n')}`,
+  );
+  const cached = cache.entries.get(key);
+  if (cached) {
+    cache.stats.hits++;
+    // Most recently used last: eviction drops from the front.
+    cache.entries.delete(key);
+    cache.entries.set(key, cached);
+    return cached;
+  }
+  cache.stats.misses++;
+  const placed = layoutGroupUncached(items, nodes, levelEdges, aspect, cache);
+  cache.entries.set(key, placed);
+  while (cache.entries.size > cache.limit) {
+    const oldest = cache.entries.keys().next().value;
+    if (oldest === undefined) break;
+    cache.entries.delete(oldest);
+  }
+  return placed;
+}
+
+function layoutGroupUncached(
+  items: readonly Item[],
+  nodes: readonly Item[],
+  levelEdges: readonly LevelEdge[],
+  aspect: number,
+  cache: LayoutCache,
+): Placed {
   const comps = components(nodes, levelEdges);
   const connected = comps.filter((c) => c.length > 1).sort((a, b) => b.length - a.length);
   const lone = comps.filter((c) => c.length === 1).flat();
   const blocks: Placed[] = [];
   for (const comp of connected) {
     const ids = new Set(comp.map((i) => i.id));
-    const key = comp
-      .map((i) => i.id)
-      .sort()
-      .join('\n');
-    let block = cache.get(key);
+    const compEdges = levelEdges.filter((e) => ids.has(e.source));
+    // Dagre blocks are shared across groups and aspects (Dagre ignores the aspect).
+    const key = structuralHash(
+      `d|${comp.map((i) => `${i.id}\0${i.w}x${i.h}`).join('\n')}` +
+        `|${compEdges.map((e) => `${e.id}\0${e.source}\0${e.target}`).join('\n')}`,
+    );
+    let block = cache.entries.get(key);
     if (!block) {
-      block = dagreBlock(
-        comp,
-        levelEdges.filter((e) => ids.has(e.source)),
-        aspect,
-      );
-      cache.set(key, block);
+      block = dagreBlock(comp, compEdges, aspect);
+      cache.entries.set(key, block);
     }
     blocks.push(block);
   }
@@ -434,7 +528,9 @@ export function layoutClustered(
     return { id, cluster: false, w: size.width, h: size.height };
   };
 
-  const dagreCache = new Map<string, Placed>();
+  // Without a caller's cache, one per call still shares Dagre blocks across the aspects tried.
+  const cache = options.cache ?? createLayoutCache();
+  const edgeIndex = indexEdges(levelEdges);
   /**
    * Local layout of each expanded cluster (content relative to its top-left), bottom-up.
    * `margins` reserves room around a cluster's content for pinned members dragged outside it.
@@ -454,7 +550,7 @@ export function layoutClustered(
         ...c.members.filter((m) => ids.has(m)).map(nodeItem),
         ...c.children.map(measure),
       ];
-      const placed = layoutGroup(items, levelEdges, aspect, dagreCache);
+      const placed = layoutGroup(items, edgeIndex, aspect, cache);
       contents.set(id, placed);
       const m = margins.get(id) ?? NO_MARGINS;
       const w = Math.max(placed.w, c.label.length * 7.5 + 80) + CLUSTER_PAD * 2 + m.l + m.r;
@@ -467,7 +563,7 @@ export function layoutClustered(
       ...tree.loose.filter((m) => ids.has(m)).map(nodeItem),
       ...tree.roots.map(measure),
     ];
-    const top = layoutGroup(topItems, levelEdges, aspect, dagreCache);
+    const top = layoutGroup(topItems, edgeIndex, aspect, cache);
     return { contents, sizes, top };
   };
 
