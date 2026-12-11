@@ -50,6 +50,7 @@ Repo-relative `path:line` only (no local paths). Briefs ask reviewers for short 
 
 - Claude reviewers: `claude -p --agent <reviewer|security|verifier> --model <opus|sonnet> --output-format json --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(pnpm check),Bash(pnpm test:*)"` with the brief on stdin. The JSON gives cost and usage for the log.
 - Codex reviewers: `scripts/codex-vetted exec -s read-only -c model_reasoning_effort="<effort>" -o <file> -` (effort: `high` for R1 and escalations, `medium` for R2 fix checks) with the brief on stdin. `-o` keeps **only the final message**; the transcript must never go into a PR comment. Token count: the `tokens used` line of the run output.
+- **CI first:** reviewers and the verifier start with `gh pr checks <n>` (GitHub Actions `CI`: `pnpm check` + `pnpm build`, plus shellcheck / `bash -n` / `agentic_sync.py --check` on the scripts). When CI is green on the PR head, skip local `pnpm check` / `pnpm build` and run only targeted commands (e.g. a single `pnpm test <file>`). When CI is red, read the failing job log (`gh run view <run-id> --log-failed`) before anything else.
 - In a git worktree, Codex loads project hooks from the **main checkout**, so the main checkout must be up to date with `main` (verified 2026-12-11; see `review-log.md` notes).
 
 ## What we measure (per PR, in `review-log.md`)
