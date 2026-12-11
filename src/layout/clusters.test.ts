@@ -27,6 +27,7 @@ describe('homeDir', () => {
     expect(homeDir(node('agent', '.claude/agents/builder.md'))).toBe('.claude/agents');
     expect(homeDir(node('instruction', 'AGENTS.md'))).toBe('.');
     expect(homeDir(node('directory', '.'))).toBe('.');
+    expect(homeDir(node('directory', 'packages/api'))).toBe('packages/api');
     expect(homeDir({ id: 'x', kind: 'file', name: 'x', attributes: {} })).toBe('.');
   });
 });

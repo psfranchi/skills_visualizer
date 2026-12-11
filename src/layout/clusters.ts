@@ -59,7 +59,8 @@ function stringAttr(node: ClusterNode, key: string): string | null {
 
 /**
  * Directory a node is grouped under. Skills are folders (`skills/<name>/SKILL.md`), so a skill
- * lives in the folder that holds the skill folders; everything else in the directory of its file.
+ * lives in the folder that holds the skill folders; a directory node in itself; everything else in
+ * the directory of its file.
  */
 export function homeDir(node: ClusterNode): string {
   const path = node.source?.path ?? stringAttr(node, 'path');
@@ -68,6 +69,8 @@ export function homeDir(node: ClusterNode): string {
     const dir = stringAttr(node, 'dir') ?? dirname(path as RepoPath);
     return dirname(dir as RepoPath);
   }
+  // A directory node belongs to its own cluster (it dissolves into the parent when alone).
+  if (node.kind === 'directory') return path;
   return dirname(path as RepoPath);
 }
 

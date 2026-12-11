@@ -45,15 +45,25 @@ export interface ClusteredLayoutOptions extends LayoutOptions {
 }
 
 /** Inner padding of a cluster box; the header band holds the title and toggle. */
-export const CLUSTER_PAD = 16;
-export const CLUSTER_HEADER = 30;
+export const CLUSTER_PAD = 12;
+/** Tall enough for a zoomed-out (screen-constant, larger) title without touching sub-clusters. */
+export const CLUSTER_HEADER = 40;
 export const COLLAPSED_HEIGHT = 58;
 /** Space under each node row for close-zoom cards (description, globs, badges). */
-export const CARD_BAND = 38;
-const GRID_GAP_X = 26;
-const BLOCK_GAP = 34;
+export const CARD_BAND = 30;
+const GRID_GAP_X = 18;
+const BLOCK_GAP = 26;
 const TOP_MARGIN = 20;
-const TARGET_ASPECT = 1.7;
+/** Aspect (width / height) the packing aims at: a landscape canvas beside two side panels. */
+const TARGET_ASPECT = 1.4;
+
+/**
+ * Size of the box of aspect `aspect` that a `w` × `h` layout needs: what a fit-to-view zoom
+ * scales by, so minimising it maximises the fitted zoom.
+ */
+function fitCost(w: number, h: number, aspect = TARGET_ASPECT): number {
+  return Math.max(w / aspect, h);
+}
 
 export function collapsedSize(label: string): { width: number; height: number } {
   return { width: Math.min(300, Math.max(176, label.length * 8 + 96)), height: COLLAPSED_HEIGHT };
@@ -75,13 +85,13 @@ interface Placed {
   routes: Map<string, Position[]>;
 }
 
-/** Column count whose grid is closest to `TARGET_ASPECT` (column widths / row heights vary). */
+/** Column count whose grid fits a box of `aspect` best (column widths / row heights vary). */
 export function gridColumns(items: readonly { w: number; h: number }[], aspect = TARGET_ASPECT) {
   let best = 1;
   let bestScore = Number.POSITIVE_INFINITY;
   for (let cols = 1; cols <= items.length; cols++) {
     const { w, h } = gridSize(items, cols);
-    const score = Math.abs(Math.log(w / h / aspect));
+    const score = fitCost(w, h, aspect);
     if (score < bestScore - 1e-9) {
       best = cols;
       bestScore = score;
@@ -109,9 +119,16 @@ function gridSize(items: readonly { w: number; h: number }[], cols: number) {
   return { w, h };
 }
 
+/**
+ * Aspects tried for the member grids. Wider grids fill the parent's rows better, taller ones its
+ * columns; which wins depends on the repository, so the layout tries each and keeps the one that
+ * fits the canvas aspect best (cheap: Dagre components are cached across tries).
+ */
+const GRID_ASPECTS = [1.4, 2, 2.6, 3.2, 4] as const;
+
 /** Row-major grid; each cell's item is centred horizontally on its column, top-aligned in its row. */
-function gridBlock(items: readonly Item[]): Placed {
-  const cols = gridColumns(items);
+function gridBlock(items: readonly Item[], aspect: number): Placed {
+  const cols = gridColumns(items, aspect);
   const { widths, heights } = gridDims(items, cols);
   const xs: number[] = [];
   let x = 0;
@@ -139,7 +156,7 @@ function gridBlock(items: readonly Item[]): Placed {
 }
 
 /** Dagre (left → right) for one connected component; falls back to a grid if Dagre throws. */
-function dagreBlock(items: readonly Item[], edges: readonly LevelEdge[]): Placed {
+function dagreBlock(items: readonly Item[], edges: readonly LevelEdge[], aspect: number): Placed {
   const g = new dagre.graphlib.Graph({ multigraph: true });
   g.setGraph({
     rankdir: 'LR',
@@ -155,7 +172,7 @@ function dagreBlock(items: readonly Item[], edges: readonly LevelEdge[]): Placed
   try {
     dagre.layout(g);
   } catch {
-    return gridBlock(items);
+    return gridBlock(items, aspect);
   }
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
@@ -186,28 +203,62 @@ function dagreBlock(items: readonly Item[], edges: readonly LevelEdge[]): Placed
   return { centres, w: maxX - minX, h: maxY - minY, routes };
 }
 
-/** Shelf packing in the given order, rows no wider than a width aiming at `TARGET_ASPECT`. */
-function packBlocks(blocks: readonly Placed[]): { offsets: Position[]; w: number; h: number } {
-  const area = blocks.reduce((sum, b) => sum + (b.w + BLOCK_GAP) * (b.h + BLOCK_GAP), 0);
-  const widest = Math.max(0, ...blocks.map((b) => b.w));
-  const limit = Math.max(widest, Math.sqrt(area * TARGET_ASPECT));
-  const offsets: Position[] = [];
+interface Packing {
+  offsets: Position[];
+  w: number;
+  h: number;
+}
+
+/** Shelf packing in `order`, wrapping rows at `limit`. */
+function shelf(blocks: readonly Placed[], order: readonly number[], limit: number): Packing {
+  const offsets: Position[] = new Array(blocks.length);
   let x = 0;
   let y = 0;
   let rowH = 0;
   let w = 0;
-  for (const block of blocks) {
+  for (const i of order) {
+    const block = blocks[i] as Placed;
     if (x > 0 && x + block.w > limit) {
       y += rowH + BLOCK_GAP;
       x = 0;
       rowH = 0;
     }
-    offsets.push({ x, y });
+    offsets[i] = { x, y };
     x += block.w + BLOCK_GAP;
     rowH = Math.max(rowH, block.h);
     w = Math.max(w, x - BLOCK_GAP);
   }
   return { offsets, w, h: y + rowH };
+}
+
+/**
+ * Shelf packing that keeps the given order or sorts by height (whichever fits better), trying a
+ * range of row widths and keeping the one with the smallest {@link fitCost}.
+ */
+function packBlocks(blocks: readonly Placed[]): Packing {
+  if (blocks.length === 0) return { offsets: [], w: 0, h: 0 };
+  const widest = Math.max(...blocks.map((b) => b.w));
+  const total = blocks.reduce((sum, b) => sum + b.w + BLOCK_GAP, 0);
+  const given = blocks.map((_, i) => i);
+  const byHeight = [...given].sort(
+    (a, b) => (blocks[b] as Placed).h - (blocks[a] as Placed).h || a - b,
+  );
+  let best: Packing | null = null;
+  let bestCost = Number.POSITIVE_INFINITY;
+  const steps = 16;
+  for (const order of [given, byHeight]) {
+    for (let s = 0; s <= steps; s++) {
+      const limit = widest + ((total - widest) * s) / steps;
+      const packed = shelf(blocks, order, limit);
+      // Prefer the given (alphabetical) order unless sorting saves more than 3 %.
+      const cost = fitCost(packed.w, packed.h) * (order === given ? 1 : 1.03);
+      if (cost < bestCost - 1e-9) {
+        best = packed;
+        bestCost = cost;
+      }
+    }
+  }
+  return best as Packing;
 }
 
 interface LevelEdge {
@@ -238,7 +289,12 @@ function components(items: readonly Item[], edges: readonly LevelEdge[]): Item[]
  * Lays out the items of one group (a cluster's content or the top level). Node items joined by
  * edges go to Dagre per component; lone nodes form a grid; sub-clusters are blocks of their own.
  */
-function layoutGroup(items: readonly Item[], edges: readonly LevelEdge[]): Placed {
+function layoutGroup(
+  items: readonly Item[],
+  edges: readonly LevelEdge[],
+  aspect: number,
+  cache: Map<string, Placed>,
+): Placed {
   const nodes = items.filter((i) => !i.cluster);
   const nodeIds = new Set(nodes.map((n) => n.id));
   const levelEdges = edges.filter((e) => nodeIds.has(e.source) && nodeIds.has(e.target));
@@ -248,17 +304,30 @@ function layoutGroup(items: readonly Item[], edges: readonly LevelEdge[]): Place
   const blocks: Placed[] = [];
   for (const comp of connected) {
     const ids = new Set(comp.map((i) => i.id));
-    blocks.push(
-      dagreBlock(
+    const key = comp
+      .map((i) => i.id)
+      .sort()
+      .join('\n');
+    let block = cache.get(key);
+    if (!block) {
+      block = dagreBlock(
         comp,
         levelEdges.filter((e) => ids.has(e.source)),
-      ),
-    );
+        aspect,
+      );
+      cache.set(key, block);
+    }
+    blocks.push(block);
   }
   if (lone.length > 0) {
     // Keep the caller's order (kind, then name) inside the grid.
     const order = new Map(nodes.map((n, i) => [n.id, i]));
-    blocks.push(gridBlock(lone.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0))));
+    blocks.push(
+      gridBlock(
+        lone.sort((a, b) => (order.get(a.id) ?? 0) - (order.get(b.id) ?? 0)),
+        aspect,
+      ),
+    );
   }
   for (const item of items) {
     if (!item.cluster) continue;
@@ -323,33 +392,43 @@ export function layoutClustered(
     return { id, cluster: false, w: size.width, h: size.height };
   };
 
+  const dagreCache = new Map<string, Placed>();
   /** Local layout of each expanded cluster (content relative to its top-left), bottom-up. */
-  const contents = new Map<string, Placed>();
-  const sizes = new Map<string, { w: number; h: number }>();
-  const measure = (id: string): Item => {
-    const c = tree.clusters[id];
-    if (!c) return { id, cluster: true, w: 0, h: 0 };
-    if (collapsed.has(id)) {
-      const s = collapsedSize(c.label);
-      sizes.set(id, { w: s.width, h: s.height });
-      return { id, cluster: true, w: s.width, h: s.height };
-    }
-    const items = [
-      ...c.members.filter((m) => ids.has(m)).map(nodeItem),
-      ...c.children.map(measure),
+  const measureAll = (aspect: number) => {
+    const contents = new Map<string, Placed>();
+    const sizes = new Map<string, { w: number; h: number }>();
+    const measure = (id: string): Item => {
+      const c = tree.clusters[id];
+      if (!c) return { id, cluster: true, w: 0, h: 0 };
+      if (collapsed.has(id)) {
+        const s = collapsedSize(c.label);
+        sizes.set(id, { w: s.width, h: s.height });
+        return { id, cluster: true, w: s.width, h: s.height };
+      }
+      const items = [
+        ...c.members.filter((m) => ids.has(m)).map(nodeItem),
+        ...c.children.map(measure),
+      ];
+      const placed = layoutGroup(items, levelEdges, aspect, dagreCache);
+      contents.set(id, placed);
+      const w = Math.max(placed.w, c.label.length * 7.5 + 80) + CLUSTER_PAD * 2;
+      const h = placed.h + CLUSTER_HEADER + CLUSTER_PAD;
+      sizes.set(id, { w, h });
+      return { id, cluster: true, w, h };
+    };
+    const topItems = [
+      ...tree.loose.filter((m) => ids.has(m)).map(nodeItem),
+      ...tree.roots.map(measure),
     ];
-    const placed = layoutGroup(items, levelEdges);
-    contents.set(id, placed);
-    const w = Math.max(placed.w, c.label.length * 7.5 + 80) + CLUSTER_PAD * 2;
-    const h = placed.h + CLUSTER_HEADER + CLUSTER_PAD;
-    sizes.set(id, { w, h });
-    return { id, cluster: true, w, h };
+    const top = layoutGroup(topItems, levelEdges, aspect, dagreCache);
+    return { contents, sizes, top };
   };
-  const topItems = [
-    ...tree.loose.filter((m) => ids.has(m)).map(nodeItem),
-    ...tree.roots.map(measure),
-  ];
-  const top = layoutGroup(topItems, levelEdges);
+  let best = measureAll(GRID_ASPECTS[0]);
+  for (const aspect of GRID_ASPECTS.slice(1)) {
+    const next = measureAll(aspect);
+    if (fitCost(next.top.w, next.top.h) < fitCost(best.top.w, best.top.h) - 1e-9) best = next;
+  }
+  const { contents, sizes, top } = best;
 
   const boxes: Record<string, Box> = {};
   const clusters: Record<string, ClusterBox> = {};
