@@ -370,6 +370,23 @@ export function shapeAnchor(kind: NodeKind, w: number, h: number): ShapeAnchor {
         ],
       };
     }
+    case 'folder': {
+      // Follows the recessed top: the tab sits on the left, the body top is `tabH` lower.
+      const tab = Math.min(48, w * 0.35);
+      const tabH = 6;
+      const top = y0 + tabH;
+      return {
+        origin,
+        polygon: [
+          { x: x0, y: y0 },
+          { x: x0 + tab - tabH, y: y0 },
+          { x: x0 + tab, y: top },
+          { x: x1, y: top },
+          { x: x1, y: y1 },
+          { x: x0, y: y1 },
+        ],
+      };
+    }
     case 'socket':
     case 'plug': {
       const left = x0 + (shape === 'plug' ? 8 : 0);
@@ -452,6 +469,27 @@ export function clipRoute(
   const first = middle[0] ?? b.origin;
   const last = middle[middle.length - 1] ?? a.origin;
   return [boundaryPoint(a, first), ...middle, boundaryPoint(b, last)];
+}
+
+/**
+ * Self-loop drawn on the rendered shape: leaves the outline's top a little left of the anchor
+ * origin, arcs above it, and returns a little right of it (so loops on compact marks touch the
+ * mark, not the empty layout box). `index` stacks several loops on one node.
+ */
+export function selfLoopOnShape(node: PlacedNode, index = 0): Point[] {
+  const anchor = placedAnchor(node);
+  const compact = COMPACT.has(KIND_SHAPE[node.kind]);
+  const spread = compact
+    ? nodeGeometry(node.kind, node.box.w, node.box.h).ring.r * 0.7
+    : node.box.w / 4;
+  const topAt = (x: number): Point => {
+    const from = { x, y: anchor.origin.y };
+    return boundaryPoint({ origin: from, polygon: anchor.polygon }, { x, y: from.y - 1 });
+  };
+  const start = topAt(anchor.origin.x - spread);
+  const end = topAt(anchor.origin.x + spread);
+  const peak = Math.min(start.y, end.y) - (compact ? 14 : 20) - 10 * index;
+  return [start, { x: start.x, y: peak }, { x: end.x, y: peak }, end];
 }
 
 /** `translate(x,y)` of an SVG transform attribute, or null. */

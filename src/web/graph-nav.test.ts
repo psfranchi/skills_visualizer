@@ -12,6 +12,17 @@ describe('roving focus', () => {
     expect(order).toEqual(['a', 'b', 'c']);
   });
 
+  it('buckets rows first, so overlapping 25 px bands still give one consistent order', () => {
+    // a–b and b–c are each within 25 px, a–c is not: a pairwise comparator is intransitive here.
+    const boxes = [
+      { id: 'c', x: 0, y: 40 },
+      { id: 'b', x: 100, y: 20 },
+      { id: 'a', x: 200, y: 0 },
+    ];
+    expect(readingOrder(boxes)).toEqual(['b', 'a', 'c']);
+    expect(readingOrder([...boxes].reverse())).toEqual(['b', 'a', 'c']);
+  });
+
   it('moves with arrows / Home / End and clamps at the ends', () => {
     expect(rovingStep(order, 'a', 'ArrowDown')).toBe('b');
     expect(rovingStep(order, 'b', 'ArrowRight')).toBe('c');

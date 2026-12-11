@@ -6,11 +6,27 @@ export interface NavBox {
   y: number;
 }
 
-/** Reading order for roving focus: top to bottom, then left to right (rows within 25 px). */
+/** Nodes whose centres are within this many pixels of a row's first node share the row. */
+export const ROW_BAND = 25;
+
+/**
+ * Reading order for roving focus: rows top to bottom, then left to right within a row. Rows are
+ * bucketed first (a row starts at the topmost remaining node and takes every node within
+ * {@link ROW_BAND} of it), so the order is a consistent total order even when bands overlap.
+ */
 export function readingOrder(boxes: readonly NavBox[]): string[] {
-  return [...boxes]
-    .sort((a, b) => (Math.abs(a.y - b.y) > 25 ? a.y - b.y : a.x - b.x || a.id.localeCompare(b.id)))
-    .map((b) => b.id);
+  const byY = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
+  const order: string[] = [];
+  let i = 0;
+  while (i < byY.length) {
+    const top = (byY[i] as NavBox).y;
+    let j = i;
+    while (j < byY.length && (byY[j] as NavBox).y - top <= ROW_BAND) j++;
+    const row = byY.slice(i, j).sort((a, b) => a.x - b.x || a.id.localeCompare(b.id));
+    for (const box of row) order.push(box.id);
+    i = j;
+  }
+  return order;
 }
 
 /** Next focused id for a key, or null when the key does not move focus. Clamps at the ends. */

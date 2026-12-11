@@ -10,6 +10,7 @@ import {
   parseTranslate,
   polylineMidpoint,
   ruleBorder,
+  selfLoopOnShape,
   shapeAnchor,
   shapePaths,
   truncateLabel,
@@ -191,5 +192,35 @@ describe('shape anchoring', () => {
     expect(parseTranslate('translate(4 5)')).toEqual({ x: 4, y: 5 });
     expect(parseTranslate(null)).toBeNull();
     expect(parseTranslate('scale(2)')).toBeNull();
+  });
+});
+
+describe('issue #17 anchors', () => {
+  it('stops edges at the recessed folder top, not at the box rectangle', () => {
+    const anchor = shapeAnchor('directory', 180, 50);
+    // Straight up from the right half: the body top is 6 px below the box top.
+    const hit = boundaryPoint(anchor, { x: 0, y: -100 });
+    expect(hit.y).toBeCloseTo(-19);
+  });
+
+  it('draws self-loops on the rendered shape (file dot, not the empty layout box)', () => {
+    const node = { kind: 'file' as const, box: { x: 100, y: 100, w: 160, h: 50 } };
+    const loop = selfLoopOnShape(node);
+    const ring = nodeGeometry('file', 160, 50).ring;
+    const start = loop[0] as { x: number; y: number };
+    const end = loop[loop.length - 1] as { x: number; y: number };
+    // Both ends sit on the ring around the dot, which is at the left of the box.
+    for (const p of [start, end]) {
+      expect(Math.hypot(p.x - (100 + ring.x), p.y - (100 + ring.y))).toBeLessThan(ring.r + 1.5);
+    }
+    expect(Math.min(...loop.map((p) => p.y))).toBeLessThan(start.y - 10);
+    // Stacked loops rise higher.
+    const second = selfLoopOnShape(node, 1);
+    expect((second[1] as { y: number }).y).toBeLessThan((loop[1] as { y: number }).y);
+  });
+
+  it('starts card self-loops on the top edge', () => {
+    const loop = selfLoopOnShape({ kind: 'skill', box: { x: 0, y: 0, w: 200, h: 50 } });
+    expect((loop[0] as { y: number }).y).toBeCloseTo(-25);
   });
 });

@@ -13,6 +13,7 @@ import {
   parseTranslate,
   polylineMidpoint,
   ruleBorder,
+  selfLoopOnShape,
   truncateLabel,
 } from './shapes';
 import { edgeStyle, motionDuration, SEVERITY_GLYPH } from './theme';
@@ -45,6 +46,8 @@ interface NodeDatum {
 interface EdgeDatum {
   edge: AgentEdge;
   points: Position[];
+  /** Position among the self-loops of one node (0 for other edges). */
+  loopIndex: number;
 }
 
 const pathOf = line<Position>()
@@ -138,15 +141,19 @@ function updateTabStops(nodeLayer: SVGGElement, stop: string | null): void {
     .attr('tabindex', (d) => (d.node.id === stop ? 0 : -1));
 }
 
-/** Route between the rendered shapes (self-loops keep their layout route). */
+/** Route between the rendered shapes; self-loops are drawn on the shape outline too. */
 function edgePoints(
   edge: AgentEdge,
   layoutPoints: readonly Position[],
   nodes: ReadonlyMap<string, NodeDatum>,
+  loopIndex = 0,
 ): Position[] {
   const source = nodes.get(edge.source);
   const target = nodes.get(edge.target);
-  if (!source || !target || edge.source === edge.target) return [...layoutPoints];
+  if (!source || !target) return [...layoutPoints];
+  if (edge.source === edge.target) {
+    return selfLoopOnShape({ kind: source.node.kind, box: source.box }, loopIndex);
+  }
   return clipRoute(
     layoutPoints,
     { kind: source.node.kind, box: source.box },
@@ -176,9 +183,16 @@ export function renderGraph(
     return box ? [{ node, box }] : [];
   });
   const nodeById = new Map(nodeData.map((d) => [d.node.id, d]));
+  const loops = new Map<string, number>();
   const edgeData: EdgeDatum[] = input.edges.flatMap((edge) => {
     const route = input.layout.edges[edge.id];
-    return route ? [{ edge, points: edgePoints(edge, route.points, nodeById) }] : [];
+    if (!route) return [];
+    let loopIndex = 0;
+    if (edge.source === edge.target) {
+      loopIndex = loops.get(edge.source) ?? 0;
+      loops.set(edge.source, loopIndex + 1);
+    }
+    return [{ edge, loopIndex, points: edgePoints(edge, route.points, nodeById, loopIndex) }];
   });
   /**
    * Focus wins over search for graph dimming: the selection neighborhood stays bright
@@ -364,6 +378,16 @@ export function shouldPin(dx: number, dy: number): boolean {
 }
 
 /**
+ * Transform a pressed-but-not-dragged node must resume toward: the layout destination recorded
+ * before the press interrupted its tween, when the node is not drawn there. Null otherwise.
+ */
+export function strandedTarget(recorded: string | undefined, drawn: string | null): string | null {
+  if (!recorded?.startsWith('transform:')) return null;
+  const destination = recorded.slice('transform:'.length);
+  return destination === drawn ? null : destination;
+}
+
+/**
  * Dragging moves the node and its edges (drawn straight between the rendered shapes); release
  * pins it. A drag that interrupts a layout tween starts from where the node is drawn.
  */
@@ -373,11 +397,14 @@ function dragBehavior(
 ) {
   let totalX = 0;
   let totalY = 0;
+  /** Layout destination of the pressed node before the press interrupted its tween. */
+  let destination: string | undefined;
   return drag<SVGGElement, NodeDatum>()
     .clickDistance(CLICK_DISTANCE)
     .on('start', function (event, d) {
       totalX = 0;
       totalY = 0;
+      destination = targets.get(this);
       select(this).interrupt('layout');
       const drawn = parseTranslate(this.getAttribute('transform'));
       if (drawn) d.box = { ...d.box, x: drawn.x, y: drawn.y };
@@ -402,7 +429,7 @@ function dragBehavior(
         .selectAll<SVGGElement, EdgeDatum>('g.edge:not(.exiting)')
         .filter((e) => e.edge.source === d.node.id || e.edge.target === d.node.id)
         .each(function (e) {
-          const points = edgePoints(e.edge, e.edge.source === e.edge.target ? e.points : [], nodes);
+          const points = edgePoints(e.edge, [], nodes, e.loopIndex);
           const g = select(this);
           const path = pathOf(points) ?? '';
           g.selectAll<SVGPathElement, unknown>('path').each(function () {
@@ -416,10 +443,19 @@ function dragBehavior(
           label.interrupt('layout').attr('transform', position);
         });
     })
-    .on('end', (_event, d) => {
+    .on('end', function (_event, d) {
       if (shouldPin(totalX, totalY)) {
         callbacks.current.onPin(d.node.id, { x: d.box.x, y: d.box.y });
+        return;
       }
+      // A press (or a sub-threshold drag) during a layout tween must not strand the node: send it
+      // on to its layout destination; otherwise a re-render asking for the same target is a no-op.
+      const resume = strandedTarget(destination, this.getAttribute('transform'));
+      if (resume === null) return;
+      const at = parseTranslate(resume);
+      if (at) d.box = { ...d.box, x: at.x, y: at.y };
+      targets.delete(this);
+      moveAttr(this, 'transform', resume, motionDuration(prefersReducedMotion()), always);
     });
 }
 
