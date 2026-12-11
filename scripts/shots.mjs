@@ -7,7 +7,9 @@
  * starts the built static server on a free port (127.0.0.1), opens system Chromium through
  * playwright-core, and writes light + dark PNGs of the graph to `shots/` (gitignored):
  * overview, a node selected (path to its nearest instruction), a hover card, the command palette,
- * the far zoom level, every directory collapsed, and a close zoom (cards) with the legend collapsed.
+ * the far zoom level, every directory collapsed, and a close zoom (cards) with the legend collapsed;
+ * UI3: the context stack for Claude / Codex / Cursor at the root and in a nested directory, the
+ * client matrix, and a close zoom on multi-client rings.
  *
  * Chromium: absolute `CHROMIUM_PATH`, else `/snap/bin/chromium` (verified executable). When
  * none is found the script prints a note and exits 0, so it never fails a machine without a
@@ -27,6 +29,9 @@ const REPO = fileURLToPath(new URL('..', import.meta.url));
 const DEFAULT_TARGETS = ['fixture:conflicts-basic', '.'];
 const VIEWPORT = { width: 1600, height: 1000 };
 const SETTLE_MS = 900;
+/** Nested directory shown in the context stack shots, per target slug (default: none). */
+const NESTED_DIRS = { 'conflicts-basic': 'packages/api', repo: 'src/web' };
+const CLIENTS = ['claude', 'codex', 'cursor'];
 
 function parseArgs(argv) {
   const options = { build: true, out: path.join(REPO, 'shots'), targets: [] };
@@ -159,6 +164,15 @@ async function freshPage(page, server) {
   await page.waitForTimeout(SETTLE_MS);
 }
 
+/** Fresh page opened on a view-state fragment (a new document, so the app decodes it at start). */
+async function openHash(page, server, hash, ready) {
+  await page.goto('about:blank');
+  await page.goto(`${server.url}#${hash}`);
+  await page.waitForSelector(ready, { timeout: 30_000 });
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(SETTLE_MS / 2);
+}
+
 async function shootTarget(browser, target, stateDir, options, written) {
   const steps = [];
   try {
@@ -239,6 +253,35 @@ async function shootTarget(browser, target, stateDir, options, written) {
           await page.mouse.move(0, 0);
           await page.waitForTimeout(SETTLE_MS);
           await shot('-zoom');
+          break;
+        }
+      }
+
+      // UI3: context stacks (root and a nested directory), the client matrix, rings close up.
+      const nested = NESTED_DIRS[slug(target)];
+      for (const dir of nested ? ['.', nested] : ['.']) {
+        for (const client of CLIENTS) {
+          const dirParam = dir === '.' ? '' : `&dir=${encodeURIComponent(dir)}`;
+          await openHash(
+            page,
+            server,
+            `view=context&cl=${client}${dirParam}`,
+            '.context-view .stack, .context-view .view-empty:not(:has-text("Loading"))',
+          );
+          await shot(`-context-${client}${dir === '.' ? '' : '-nested'}`);
+        }
+      }
+      await openHash(page, server, 'view=matrix', '.matrix tbody tr');
+      await shot('-matrix');
+      // Rings: skills several clients load (hatched = unverified), legend open with the key.
+      await freshPage(page, server);
+      await page.click('.legend summary');
+      await page.waitForTimeout(200);
+      for (const selector of ['g.node.multi-client.kind-skill', 'g.node.multi-client']) {
+        if (await zoomInto(page, selector, 84)) {
+          await page.mouse.move(0, 0);
+          await page.waitForTimeout(SETTLE_MS);
+          await shot('-rings');
           break;
         }
       }
