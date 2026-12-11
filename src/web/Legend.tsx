@@ -112,7 +112,8 @@ function RingIcon({ engine }: { engine: string }) {
 }
 
 /**
- * Complete key for the graph (shapes, engine rings, rule borders, edges, severity, theme),
+ * Complete key for the graph (shapes, engine rings, rule borders, edges, severity, directories,
+ * theme),
  * docked under the canvas so it never covers nodes. Collapsible; the state is remembered.
  */
 export function Legend() {
@@ -205,9 +206,32 @@ export function Legend() {
           </ul>
         </section>
         <section className="legend-group">
-          <h2>Theme</h2>
+          <h2>Box = directory</h2>
           <ul>
-            <li>light · dark · system (toolbar)</li>
+            <li title="Click a directory title (or focus it and press Enter) to collapse / expand it">
+              <svg className="legend-cluster" width="26" height="16" aria-hidden="true">
+                <rect x="1" y="1" width="24" height="14" rx="3" />
+              </svg>
+              <span>click title to collapse</span>
+            </li>
+            <li title="A soft ring in the severity colour marks directories whose files have warnings or errors; the title counts them">
+              <svg className="legend-cluster halo" width="26" height="16" aria-hidden="true">
+                <rect x="2" y="2" width="22" height="12" rx="3" />
+              </svg>
+              <span>ring = issues inside</span>
+            </li>
+          </ul>
+        </section>
+        <section className="legend-group">
+          <h2>Zoom · theme · commands</h2>
+          <ul>
+            <li title="Zoomed out: directories with counts and halos. Mid: shapes and names. Close: cards with description, globs and badges.">
+              counts → names → cards
+            </li>
+            <li title="Theme toggle in the toolbar: system, light, dark">theme: toolbar</li>
+            <li>
+              <kbd>/</kbd> <kbd>Ctrl K</kbd> palette
+            </li>
           </ul>
         </section>
       </div>
