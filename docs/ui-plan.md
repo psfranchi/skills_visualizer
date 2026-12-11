@@ -151,3 +151,40 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 - **Colour:** no new palette. Arcs and badges reuse the validated severity ramp (graph) and the severity inks (context stack), always with a glyph or the "AI" mark, so severity is never colour alone; stale uses texture (45° hatch, broken dash), the lens uses fading (opacity + greyscale), never a new hue.
 - **Conflict arcs as a separate view** (an arc diagram over all files) is not built: the graph arcs and the context stack arcs cover it; revisit with UI5.
 - **Checks:** `pnpm ui-check` asserts the H4 acceptance in a browser (DOM identical after annotations on / off, arcs equal the findings' cited pairs, no node moves, exact span, lens, stale, dismiss across reload and re-run, context arcs). Screenshots: `docs/screenshots/h4/`.
+
+## UI5 notes (2026-12-11)
+
+- **Renderer switch:** from 400 drawn nodes (`CANVAS_THRESHOLD`, `src/web/canvas-scene.ts`) the graph view draws on a `<canvas>`; below it, SVG as before. `?render=svg`, `?render=canvas` or `?render=<n>` (a threshold) override it; it is a query parameter, not part of the hash state, so it never enters history or shared view state. `pnpm ui-check` uses `?render=canvas` on `fixtures/conflicts-basic`.
+- **Canvas mode = raster + SVG overlay.** The canvas (`canvas-draw.ts`) draws cluster boxes and halos, edges (dash, width, opacity, arrowheads; kind labels at close zoom) and nodes (shapes, rule borders, engine rings and client slots, names cut to fit, captions, severity and finding badges, pins, stale hatch, close-zoom cards), with the SVG renderer's semantic zoom and dimming rules. Every colour is a CSS token read from the graph element (re-read when `data-theme` changes); `canvas-draw.test.ts` asserts that no colour literal is ever painted. The SVG keeps:
+  - one invisible proxy per node (`g.node` + hit rect): roving tab stop, arrow / Home / End, Enter, O / F / P, `aria-label`, `aria-describedby` to the hover card, the pan-into-view on keyboard focus, and the hover card's anchor;
+  - cluster headers (toggle buttons in the same reading order);
+  - the edges of the selection and its load path (animated flow, selection arrowheads);
+  - the AI annotation arcs; the lens and stale classes stay on the proxies, the canvas draws the fading.
+- **Pointer input in canvas mode** goes through a D3 quadtree over the node boxes (`hitTest`): hover opens the hover card, click selects, and a press on a node drags it (d3-drag on the SVG; the zoom filter skips presses that hit a node). A release past the click distance pins, as in SVG mode. Nodes win over the overlay (annotation arcs, selection edges), matching the SVG paint order. Proxies and overlay edges take no pointer events.
+- **What canvas mode does not do (deviations):** no layout tweens (positions jump; the SVG overlay jumps with them), no native `<title>` tooltips on edges and nodes (the hover card and the inspector carry that text), and while a node is dragged its selection edges are drawn by the canvas (the overlay copies hide until release). The lens's `grayscale` filter stays SVG-only (≤ 400 nodes); the canvas greys lens-out nodes by drawing their rings and badges in the muted ink.
+- **Incremental layout:** `layoutClustered` takes a `LayoutCache` (the app keeps one for its lifetime). Each group layout (a cluster's content or the top level) is cached under a 53-bit hash of exactly what determines it: its items in order with their sizes, the edges among its nodes, and the grid aspect tried. Dagre blocks are cached the same way. A filter change, collapse or rescan therefore re-lays out only clusters whose structure changed, plus ancestors whose child box sizes changed. LRU, 32,768 entries (a 2,000-node layout stores about 4,000). The cached result is identical to an uncached run (tested).
+- **Measured** (`src/web/scale-perf.test.ts`, synthetic 2,203 nodes / 2,608 edges / 807 clusters from `src/test-support/synthetic-repo.ts`):
+  - layout about 0.5 s, scene build + first canvas frame about 30 ms
+  - CI budget 8 s for layout + first frame: generous for shared runners; an accidental quadratic step still fails it
+  - relayout after a filter change: 33 ms instead of 423 ms cold; 4,035 groups reused, 5 recomputed
+  - in Chromium (`pnpm ui-check`): first canvas frame about 2.5 s after navigation, including the scan and the fetch; budget 20 s. A full redraw at the fitted overview takes about 22 ms.
+- **Hot spots removed:** the remaining `Math.min(...spread)` / `Math.max(...spread)` (fit-to-cited-nodes camera, block packing) are loops now. No per-node SVG shadow filters were left (UI1 removed them).
+- **Export** (toolbar "Export", palette "Export…", "Export as SVG", "Export as PNG (2×)", "Export graph JSON"):
+  - **SVG:** the whole graph as currently shown (filters, collapse, selection and load path, lens, AI layer if on), not the camera viewport. The SVG renderer draws it off screen whatever the live renderer is (both renderers give byte-identical exports, checked). Computed styles are inlined, so the current theme's tokens are baked in and the file needs no stylesheet. A background in the theme's canvas colour is added, and hidden elements are dropped.
+  - **SVG safety:** the tree is sanitized (`sanitizeSvgTree`): allowlisted elements and attributes only, `url()` only to local `#ids`; no script, `foreignObject`, `image`, `use`, links, handlers, `data-*`, aria or tabindex. The serialized markup is then checked again as text (`svgTextProblems`, markup only, since text content is escaped). A failing check refuses the export.
+  - **PNG:** the SVG rasterized at 2×, or less when the canvas would pass 16,384 px a side or 120 Mpx (the 2,000-node graph exports at about 1.7×, 13,527 × 8,871 px, in about 5.6 s; its SVG is 6.8 MB in 2.4 s).
+  - **Graph JSON:** the served graph, which is already the public, redacted graph (secret-bearing files are never read, MCP values are redacted). AI annotation edges are left out unless "Include AI annotations" is ticked; ticking it also adds the findings shown. Nothing else from the browser is added.
+  - Files are named `skills-graph-<repo>-<yyyy-mm-dd>.<ext>`.
+- **CI visual job** (`visual` in `.github/workflows/ci.yml`, read-only permissions, 25 min timeout):
+  - installs Chromium with `pnpm exec playwright-core install --with-deps chromium`; the browser revision is pinned by the lockfile's `playwright-core`, and no browser action is used
+  - points `CHROMIUM_PATH` at that Chromium, builds, then runs `pnpm ui-check --require-browser` and `pnpm shots --require-browser` for `fixtures/conflicts-basic` plus the UI5 shots of `synthetic:2000`. `--require-browser` turns "no browser" into a failure in CI; locally the scripts still skip without one.
+  - **Deviation:** the screenshot artifact upload is not added. No SHA-pinned `actions/upload-artifact` could be obtained without querying a repository outside `psfranchi/*`, and this repo takes no unpinned third-party action. The job lists the PNGs; the workflow comment says where the pinned step goes.
+- **Shots:** `pnpm shots --only ui5 fixture:conflicts-basic synthetic:2000` (`synthetic:<n>` serves a generated repo). Screenshots: `docs/screenshots/ui5/`.
+- **Tests:**
+  - `canvas-scene.test.ts`: renderer choice and override parsing, scene states, overlay edges, a quadtree hit test against brute force on 600 random boxes, drag moves
+  - `canvas-draw.test.ts`: tokens only, culling, overlay edges skipped, semantic zoom text, alphas
+  - `export.test.ts`: sanitizer, text check, style inlining, PNG scale, graph JSON, file names
+  - `clustered.test.ts`: cache identity, only changed clusters recomputed, LRU bound
+  - `synthetic-repo.test.ts` and `scale-perf.test.ts`
+  - `pnpm ui-check` adds the canvas-mode, export and scale checks
+- **Not built:** a separate conflict-arc view (UI4 deferral; still covered by the graph and context-stack arcs) and WebGL.
