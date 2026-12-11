@@ -72,4 +72,17 @@ describe('edgeLabel', () => {
       ),
     ).toBe('Glob / paths apply');
   });
+
+  it('labels reserved ai-finding annotation edges as unverified AI output', () => {
+    expect(
+      edgeLabel(
+        edge({
+          relation: 'annotation',
+          evidence: 'annotation',
+          linkKind: 'ai-finding',
+          explanation: 'host model finding',
+        }),
+      ),
+    ).toBe('AI annotation (unverified)');
+  });
 });
