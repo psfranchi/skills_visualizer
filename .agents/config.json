@@ -1,0 +1,16 @@
+{
+  "attribution": "off",
+  "commit_guard": "on",
+  "workflow": "full",
+  "push_guard": "off",
+  "destructive_guard": "on",
+  "rewrite_guard": "on",
+  "commit_block": "off",
+  "dispatch": {
+    "advisor": [
+      "ai-quota",
+      "advise",
+      "--json"
+    ]
+  }
+}

@@ -13,14 +13,32 @@ describe('smoke: scanning this repository', async () => {
   it('finds its own skills, agents, rules, and AGENTS.md', () => {
     for (const id of [
       'instruction:AGENTS.md',
+      'instruction:CLAUDE.md',
+      'skill:.agents/skills/stack-commands',
+      'agent:.claude/agents/builder.md',
       'skill:.cursor/skills/stack-commands',
       'skill:.cursor/skills/explore-codebase',
       'agent:.cursor/agents/builder.md',
-      'rule:.cursor/rules/00-core.mdc',
+      'rule:.cursor/rules/00-contract.mdc',
       'rule:.cursor/rules/90-stack.mdc',
     ]) {
       expect(ids, id).toContain(id);
     }
+  });
+
+  it('reports same-name skills/agents across roots as shadowing (.cursor wins)', () => {
+    // Cursor loads .cursor/, .agents/, .claude/ and .codex/ roots, so the
+    // per-client mirrors of a skill or agent really do collide by name.
+    const flagged = new Set(graph.diagnostics.map((d) => `${d.code} ${d.nodeId}`));
+    expect(flagged).toContain('skill-shadowed skill:.agents/skills/stack-commands');
+    expect(flagged).toContain('agent-shadowed agent:.claude/agents/builder.md');
+    expect(flagged).not.toContain('skill-shadowed skill:.cursor/skills/stack-commands');
+    expect(flagged).not.toContain('agent-shadowed agent:.cursor/agents/builder.md');
+  });
+
+  it('skips agentic_base installer state under .agentic/', () => {
+    expect(graph.nodes.filter((n) => n.id.includes('.agentic/'))).toEqual([]);
+    expect(graph.diagnostics.filter((d) => d.path?.startsWith('.agentic/'))).toEqual([]);
   });
 
   it('does not treat overlays/*/SKILL.md as skills', () => {

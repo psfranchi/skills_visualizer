@@ -13,6 +13,8 @@ export const IGNORED_DIR_NAMES = [
   '.next',
   '.venv',
   'vendor',
+  // agentic_base installer state (backups, caches); not live agent config.
+  '.agentic',
 ] as const;
 
 const IGNORED = new Set<string>(IGNORED_DIR_NAMES);

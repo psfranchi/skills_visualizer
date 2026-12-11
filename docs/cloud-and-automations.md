@@ -14,7 +14,7 @@ This template does **not** require Automations (or Cloud Agents) to work. Adopt 
 
 ## Same contract when committed
 
-When `AGENTS.md`, `.cursor/rules/`, agents, skills, and hooks are committed in the app:
+When `AGENTS.md`, `.agents/` and the generated client config (`CLAUDE.md`, `.claude/`, `.cursor/`, `.codex/`) are committed in the app:
 
 - Cloud Agents and Automations that check out that repo should follow the **same** orchestration contract and failClosed hooks.
 - Do not expect a different “cloud-only” SDLC — keep one source of truth in-repo.

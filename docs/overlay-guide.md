@@ -9,7 +9,7 @@ overlays/_template/                 # empty instructions only — copy this
 overlays/<stack>/                   # created later by fill-stack-overlay
   AGENTS.stack.md
   rules/
-    stack.mdc                       # → .cursor/rules/90-stack.mdc
+    stack.mdc                       # → .cursor/rules/90-stack.mdc (rendered by the sync)
   skills/
     stack-commands/SKILL.md
 ```
@@ -31,8 +31,8 @@ After `adopt-base` (or whenever the app has no `90-stack.mdc` yet):
 
 ## What does not belong
 
-- Role definitions — `.cursor/agents/`
-- Global SDLC / safety — `.cursor/rules/00-*.mdc` / `10-*.mdc`
+- Role definitions — `.agents/agents/`
+- Global SDLC / safety — `AGENTS.md`
 - Hard-coded facts about some other project you once used
 
 ## Manual fallback
@@ -40,10 +40,11 @@ After `adopt-base` (or whenever the app has no `90-stack.mdc` yet):
 ```bash
 cp -R overlays/_template overlays/<stack>
 # edit the three files, then:
-cp overlays/<stack>/rules/stack.mdc .cursor/rules/90-stack.mdc
-rm -f .cursor/rules/90-stack-placeholder.mdc
-# Required — Cursor indexes .cursor/skills reliably; overlay copy alone is insufficient:
-cp -R overlays/<stack>/skills/stack-commands .cursor/skills/stack-commands
+# Required — agents read skills from .agents/skills (rendered to every client by the sync):
+cp -R overlays/<stack>/skills/stack-commands .agents/skills/stack-commands
+python3 scripts/agentic_sync.py
 ```
 
-Update `AGENTS.md` **Stack** section to match (point at both overlay source and `.cursor/skills/stack-commands/`).
+The sync renders `rules/stack.mdc` → `.cursor/rules/90-stack.mdc` (only while exactly one real overlay exists), removes an unmodified `90-stack-placeholder.mdc`, and adds `@overlays/<stack>/AGENTS.stack.md` to `CLAUDE.md`. Edit the overlay rule, never `90-stack.mdc`.
+
+Update `AGENTS.md` **Stack** section to match (point at both overlay source and `.agents/skills/stack-commands/`).

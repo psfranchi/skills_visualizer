@@ -7,7 +7,17 @@
   },
   "files": {
     "ignoreUnknown": true,
-    "includes": ["**", "!!**/fixtures", "!!**/dist", "!!**/.cursor", "!!**/overlays", "!!**/docs"]
+    "includes": [
+      "**",
+      "!!**/fixtures",
+      "!!**/dist",
+      "!!**/.cursor",
+      "!!**/.agents",
+      "!!**/.claude",
+      "!!**/.codex",
+      "!!**/overlays",
+      "!!**/docs"
+    ]
   },
   "formatter": {
     "enabled": true,

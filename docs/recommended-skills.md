@@ -8,6 +8,7 @@ Skills teach **when/how** to do a recurring workflow. Agents encode **roles**. K
 |-------|---------|
 | `explore-codebase` | Spawn explore for search/research; save builder context |
 | `adopt-base` | Install this template into an app |
+| `herdr-crew` | Visible role agents in herdr panes (on ask) |
 | `fill-stack-overlay` | Detect stack → `overlays/<stack>/` |
 | `ship-checklist` | Pre-merge gate |
 | `pr-review` | Structured review output (critical / suggestion / nit) |
@@ -15,7 +16,7 @@ Skills teach **when/how** to do a recurring workflow. Agents encode **roles**. K
 | `add-test` | Smallest failing/locking test in the project’s style |
 | `migrate-schema` | Expand/contract, rollback, backfill checklist (commands from overlay) |
 
-Communication “caveman” / status compression is **in-repo** (`20-communication` + agent files) — not a separate skill and **not** an external pack to install.
+Communication “caveman” / status compression is **in-repo** (`.agents/rules/communication.md` + agent files) — not a separate skill and **not** an external pack to install.
 
 ## High-value skills to add (custom or adopt)
 
@@ -31,15 +32,15 @@ Create these when the pain shows up twice; don’t invent a zoo up front.
 
 ## Hooks vs skills
 
-Project hooks (`.cursor/hooks.json` + `.cursor/hooks/*`) **enforce** dangerous-git gates and secret scans (failClosed). Skills do not replace them.
+Project hooks (`.agents/hooks/*`, wired per client by the sync) **enforce** dangerous-git gates and secret scans. Skills do not replace them.
 
 For ship complements: use Cursor skills **`review-bugbot`** / **`review-security`** (`/review-bugbot`, `/review-security`) after the in-repo `reviewer` / `security` / `verifier` crew — optional, not required.
 
-Optional MCP / external tools (GitHub, tickets, observability): see [`docs/mcp.md`](mcp.md). Do not bake project servers into `.cursor/mcp.json` by default.
+Optional MCP / external tools (GitHub, tickets, observability): see [`docs/mcp.md`](mcp.md). Do not bake project servers into an MCP config by default.
 
-## Cursor / ecosystem skills worth adopting
+## Ecosystem skills worth adopting
 
-- Stack-specific commands (your overlay’s `stack-commands` — always; also under `.cursor/skills/stack-commands/`)
+- Stack-specific commands (your overlay’s `stack-commands` — always; copied to `.agents/skills/stack-commands/`, then sync)
 - Official Cursor skills you already use (e.g. create-rule, create-skill) — keep **personal** if not shared
 - `review-bugbot` / `review-security` — optional ship-gate complements when available
 
@@ -51,9 +52,9 @@ Optional MCP / external tools (GitHub, tickets, observability): see [`docs/mcp.m
 
 ## How to add a custom skill
 
-1. `.cursor/skills/<name>/SKILL.md` with a **trigger-rich** `description`
+1. `.agents/skills/<name>/SKILL.md` with a **trigger-rich** `description`, then `python3 scripts/agentic_sync.py`
 2. Steps + output shape; point at overlay commands for test/lint
 3. Mention it in `AGENTS.md` or this file if it’s part of the lean loop / ship gate
 4. Re-run `adopt-base` / copy into apps that need it
 
-Rule of thumb: **agent** = who (role + permissions); **skill** = how/when for a repeatable procedure. Default path ends after build (STOP; suggest R/S/V). Plan deny → Task `planner`. No auto R/S/V after build.
+Rule of thumb: **agent** = who (role + permissions); **skill** = how/when for a repeatable procedure. Default path ends after build (STOP; suggest R/S/V). Plan deny → `planner`. No auto R/S/V after build.

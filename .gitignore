@@ -5,3 +5,5 @@
 /.vitest/
 *.log
 .env*
+.agentic/
+__pycache__/

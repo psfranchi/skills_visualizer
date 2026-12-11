@@ -1,0 +1,24 @@
+#!/bin/sh
+# Repo-local push guard (agentic_base 0.8.1 has no per-remote allowlist; push_guard is off).
+# Allows only fast-forward, non-delete pushes to github.com psfranchi/skills_visualizer.
+# Install: cp scripts/git-hooks/pre-push "$(git rev-parse --git-common-dir)/hooks/pre-push"
+# Accident guard, not a security boundary (git push --no-verify skips it).
+url="$2"
+zero=0000000000000000000000000000000000000000
+case "$url" in
+  git@github.com:psfranchi/skills_visualizer|git@github.com:psfranchi/skills_visualizer.git|\
+  https://github.com/psfranchi/skills_visualizer|https://github.com/psfranchi/skills_visualizer.git|\
+  ssh://git@github.com/psfranchi/skills_visualizer|ssh://git@github.com/psfranchi/skills_visualizer.git) ;;
+  *) echo "pre-push: blocked push to '$url' (only psfranchi/skills_visualizer allowed)" >&2; exit 1 ;;
+esac
+while read -r _local_ref local_sha remote_ref remote_sha; do
+  if [ "$local_sha" = "$zero" ]; then
+    echo "pre-push: blocked deletion of $remote_ref" >&2; exit 1
+  fi
+  if [ "$remote_sha" != "$zero" ]; then
+    if ! git cat-file -e "$remote_sha^{commit}" 2>/dev/null || ! git merge-base --is-ancestor "$remote_sha" "$local_sha"; then
+      echo "pre-push: blocked non-fast-forward (force) push to $remote_ref" >&2; exit 1
+    fi
+  fi
+done
+exit 0
