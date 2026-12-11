@@ -131,6 +131,11 @@ describe('effectiveContext — Claude @imports (unverified)', () => {
     expect(JSON.stringify(response)).not.toContain('SENTINEL-NOT-A-SECRET');
   });
 
+  it('keeps notes within the schema limit for very long unresolved imports', async () => {
+    const response = await stackOf(memory({ 'CLAUDE.md': `@${'a/'.repeat(400)}x.md\n` }), 'claude');
+    expect(response.notes.some((n) => n.length === 500 && n.endsWith('…'))).toBe(true);
+  });
+
   it('stops at the import depth limit and says so', async () => {
     const files: Record<string, string> = { 'CLAUDE.md': '@d1.md\n' };
     for (let i = 1; i <= 8; i++) files[`d${i}.md`] = `@d${i + 1}.md\n`;

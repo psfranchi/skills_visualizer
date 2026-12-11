@@ -31,6 +31,7 @@ import {
   type ContextResponse,
   ContextResponseSchema,
   type ContextStack,
+  MAX_LIST_ENTRIES,
   MAX_PARTS,
 } from './schema';
 
@@ -81,6 +82,8 @@ function scopeOf(node: AgentNode): RepoPath {
 export class ContextInputs {
   readonly files: Set<string>;
   readonly byPath = new Map<string, AgentNode>();
+  /** `.claude/rules/**` Markdown files (not graph nodes), sorted. */
+  readonly claudeRules: { path: RepoPath; scope: RepoPath }[] = [];
   readonly #bytes = new Map<string, Promise<Uint8Array | null>>();
 
   constructor(
@@ -89,6 +92,13 @@ export class ContextInputs {
     files: readonly RepoPath[],
   ) {
     this.files = new Set(files);
+    for (const path of [...files].sort(compare)) {
+      const match = matchRoot(path, ['.claude']);
+      const name = basename(path);
+      if (match?.rest[0] !== 'rules' || match.rest.length < 2) continue;
+      if (!(name.endsWith('.md') || name.endsWith('.mdc')) || isSecretBearingPath(path)) continue;
+      this.claudeRules.push({ path, scope: match.scope });
+    }
     for (const node of graph.nodes) {
       const path = pathOf(node);
       if (path && node.kind !== 'directory' && node.kind !== 'mcp-server') {
@@ -126,6 +136,11 @@ export class ContextInputs {
 interface Stack {
   layers: ContextLayer[];
   notes: string[];
+}
+
+/** Notes quote repo paths and `@` text; keep them within the schema's 500 chars. */
+function clampNote(note: string): string {
+  return note.length <= 500 ? note : `${note.slice(0, 499)}…`;
 }
 
 function layer(fields: ContextLayer): ContextLayer {
@@ -209,12 +224,8 @@ async function claudeImports(
 }
 
 async function claudeRules(ctx: ContextInputs, dir: RepoPath, stack: Stack): Promise<void> {
-  for (const path of [...ctx.files].sort(compare) as RepoPath[]) {
-    const match = matchRoot(path, ['.claude']);
-    const name = basename(path);
-    if (match?.rest[0] !== 'rules' || match.rest.length < 2) continue;
-    if (!(name.endsWith('.md') || name.endsWith('.mdc')) || !isWithin(dir, match.scope)) continue;
-    if (isSecretBearingPath(path)) continue;
+  for (const { path, scope } of ctx.claudeRules) {
+    if (!isWithin(dir, scope)) continue;
     const text = await ctx.text(path);
     const fm = text === null ? undefined : parseMarkdown(text).frontmatter;
     const scoped = fm?.status === 'ok' && fm.data.paths !== undefined;
@@ -564,9 +575,9 @@ export async function effectiveContext(
     schemaVersion: ANALYSIS_SCHEMA_VERSION,
     client,
     dir,
-    layers: stack.layers,
+    layers: stack.layers.slice(0, MAX_LIST_ENTRIES),
     order: ORDER[client],
-    notes: [...new Set(stack.notes)].slice(0, 100),
+    notes: [...new Set(stack.notes.map(clampNote))].slice(0, 100),
   } satisfies ContextResponse);
 }
 
