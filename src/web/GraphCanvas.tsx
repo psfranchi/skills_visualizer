@@ -1,7 +1,7 @@
 import { drag, select, type ZoomBehavior, type ZoomTransform, zoom, zoomIdentity } from 'd3';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import type { ClusteredLayout } from '../layout';
-import { drawScene, readTokens, type Tokens } from './canvas-draw';
+import { coveredClusters, drawScene, readTokens, type Tokens } from './canvas-draw';
 import {
   buildScene,
   createFrameScheduler,
@@ -14,6 +14,7 @@ import {
 import { fitTransform, needsPan } from './graph-nav';
 import {
   applyLabelScale,
+  type ClusterView,
   type EdgeDatumLike,
   layoutBounds,
   type RenderCallbacks,
@@ -150,6 +151,8 @@ export function GraphCanvas({
   const labelCache = useRef(new Map<string, string>());
   const hoverId = useRef<string | null>(null);
   const firstDraw = useRef(false);
+  /** Clusters with a summary pill in the last frame (newline-joined ids). */
+  const summarizedRef = useRef('');
 
   /** Draws the canvas now (canvas mode) or clears it (SVG mode). */
   const drawNow = useCallback(() => {
@@ -179,7 +182,7 @@ export function GraphCanvas({
     }
     const { tokens, hatch } = tokensRef.current;
     const started = performance.now();
-    drawScene(
+    const stats = drawScene(
       ctx,
       scene,
       { k, x, y, width, height, dpr },
@@ -200,6 +203,15 @@ export function GraphCanvas({
       },
     );
     canvas.dataset.drawMs = (performance.now() - started).toFixed(1);
+    // Titles step aside only where a summary pill replaces them (see styles.css).
+    const summarizedKey = stats.summarized.join('\n');
+    if (summarizedKey !== summarizedRef.current && rootRef.current) {
+      summarizedRef.current = summarizedKey;
+      const covered = coveredClusters(scene.clusters, stats.summarized);
+      select(rootRef.current)
+        .selectAll<SVGGElement, ClusterView>('g.cluster-head')
+        .classed('summarized', (c) => covered.has(c.box.id));
+    }
     // The first frame counts only once something was drawn into a real viewport.
     if (!firstDraw.current && width > 0 && height > 0 && scene.nodes.length > 0) {
       firstDraw.current = true;
@@ -552,6 +564,8 @@ export function GraphCanvas({
     renderGraph(rootRef.current, next, callbacks);
     lastInput.current = next;
     sceneRef.current = renderer === 'canvas' ? buildScene(next) : null;
+    // New or re-joined cluster heads: re-apply the summary classes on the next frame.
+    summarizedRef.current = '\u0000';
     labelCache.current.clear();
     if (
       renderer === 'canvas' &&

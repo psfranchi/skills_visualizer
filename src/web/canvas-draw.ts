@@ -97,6 +97,8 @@ export interface DrawStats {
   level: ZoomLevel;
   /** Directory summaries drawn (far zoom, below {@link SUMMARY_BELOW}). */
   summaries: number;
+  /** Clusters that got a summary pill (their titles, and their sub-clusters', step aside). */
+  summarized: string[];
 }
 
 /** Graph-space rectangle visible in the view (plus a margin for labels and cards). */
@@ -167,7 +169,14 @@ export function drawScene(
     view.dpr * view.y,
   );
   const rect = visibleRect(view);
-  const stats: DrawStats = { nodes: 0, edges: 0, clusters: 0, level, summaries: 0 };
+  const stats: DrawStats = {
+    nodes: 0,
+    edges: 0,
+    clusters: 0,
+    level,
+    summaries: 0,
+    summarized: [],
+  };
   for (const c of scene.clusters) {
     const b = c.box;
     if (!intersects(rect, b.x - b.w / 2, b.y - b.h / 2, b.x + b.w / 2, b.y + b.h / 2)) continue;
@@ -196,7 +205,10 @@ export function drawScene(
     ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
     const screen = { x0: 0, y0: 0, x1: view.width, y1: view.height };
     for (const c of summaryClusters(scene.clusters, visibleRect(view, 0))) {
-      if (drawSummary(ctx, c, view, screen, tokens)) stats.summaries++;
+      if (drawSummary(ctx, c, view, screen, tokens)) {
+        stats.summaries++;
+        stats.summarized.push(c.box.id);
+      }
     }
   }
   return stats;
@@ -229,6 +241,34 @@ export function summaryClusters(clusters: readonly ClusterView[], rect: Rect): C
     visible = below;
   }
   return visible;
+}
+
+/**
+ * Clusters whose titles a summary replaces: the summarized ones and everything inside them.
+ * Titles of groups that got no pill (too small, collapsed, off the summary level) stay.
+ */
+export function coveredClusters(
+  clusters: readonly Pick<ClusterView, 'box' | 'parent'>[],
+  summarized: readonly string[],
+): Set<string> {
+  const covered = new Set(summarized);
+  if (covered.size === 0) return covered;
+  const parentOf = new Map(clusters.map((c) => [c.box.id, c.parent]));
+  for (const c of clusters) {
+    const seen = new Set<string>();
+    for (
+      let p = c.parent;
+      p !== null && p !== undefined && !seen.has(p);
+      p = parentOf.get(p) ?? null
+    ) {
+      seen.add(p);
+      if (covered.has(p)) {
+        covered.add(c.box.id);
+        break;
+      }
+    }
+  }
+  return covered;
 }
 
 /** Screen pixels of a directory summary (name, then count and issues). */

@@ -1466,6 +1466,27 @@ async function runScale(context, startStaticServer, steps, origins) {
     timing.firstDraw > 0 && timing.firstDraw < SCALE_FIRST_DRAW_MS,
     `${Math.round(timing.firstDraw)} ms`,
   );
+  // Far zoom: titles step aside only where a summary pill replaces them.
+  await page.waitForTimeout(400);
+  const titles = await page.evaluate(() => {
+    const heads = [...document.querySelectorAll('.graph-canvas g.cluster-head')];
+    const hidden = (h) => {
+      const t = h.querySelector('.cluster-title');
+      return t ? getComputedStyle(t).opacity === '0' : false;
+    };
+    return {
+      heads: heads.length,
+      summarized: heads.filter((h) => h.classList.contains('summarized')).length,
+      hiddenWithoutPill: heads.filter((h) => !h.classList.contains('summarized') && hidden(h))
+        .length,
+      shownWithPill: heads.filter((h) => h.classList.contains('summarized') && !hidden(h)).length,
+    };
+  });
+  check(
+    'at far zoom only titles covered by a summary pill step aside',
+    titles.summarized > 0 && titles.hiddenWithoutPill === 0 && titles.shownWithPill === 0,
+    JSON.stringify(titles),
+  );
   // Zoom in and select through the quadtree.
   const frame = await page.locator('svg.graph-canvas').boundingBox();
   if (frame) {

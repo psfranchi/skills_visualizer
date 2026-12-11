@@ -3,6 +3,7 @@ import type { AgentEdge, AgentNode } from '../core';
 import type { LayoutResult } from '../layout';
 import {
   CANVAS_TOKENS,
+  coveredClusters,
   type DrawEnv,
   drawScene,
   edgeAlpha,
@@ -248,7 +249,43 @@ describe('directory summaries (far zoom)', () => {
     const stats = drawScene(far.ctx, scene, view(SUMMARY_BELOW * 0.8), env());
     expect(stats.summaries).toBe(2);
     expect(far.texts).toEqual(expect.arrayContaining(['api', 'web', '9 nodes']));
+    expect(stats.summarized).toEqual(['api', 'web']);
     const near = recorder();
-    expect(drawScene(near.ctx, scene, view(SUMMARY_BELOW * 1.2), env()).summaries).toBe(0);
+    const zoomedIn = drawScene(near.ctx, scene, view(SUMMARY_BELOW * 1.2), env());
+    expect(zoomedIn.summaries).toBe(0);
+    expect(zoomedIn.summarized).toEqual([]);
+  });
+
+  it('leaves groups without a pill (too small, collapsed and short) out of the summarized set', () => {
+    const scene = buildScene({
+      ...input,
+      clusters: [
+        cluster('api', null, -2000),
+        {
+          ...cluster('tiny', null, 2000, 60),
+          box: { ...cluster('tiny', null, 2000, 60).box, h: 58, collapsed: true },
+        },
+      ] as never,
+    });
+    const view = { k: SUMMARY_BELOW * 0.8, x: 800, y: 500, width: 1600, height: 1000, dpr: 1 };
+    expect(drawScene(recorder().ctx, scene, view, env()).summarized).toEqual(['api']);
+  });
+
+  it('covers the summarized groups and everything inside them', () => {
+    const tree = [
+      cluster('packages', null, 0),
+      cluster('api', 'packages', 0),
+      cluster('api-src', 'api', 0),
+      cluster('web', 'packages', 0),
+      cluster('docs', null, 0),
+    ];
+    expect([...coveredClusters(tree as never, ['api'])].sort()).toEqual(['api', 'api-src']);
+    expect([...coveredClusters(tree as never, ['packages'])].sort()).toEqual([
+      'api',
+      'api-src',
+      'packages',
+      'web',
+    ]);
+    expect(coveredClusters(tree as never, []).size).toBe(0);
   });
 });
