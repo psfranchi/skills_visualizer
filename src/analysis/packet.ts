@@ -15,6 +15,7 @@ import {
 import { redactMcpConfigText, scan } from '../scanner';
 import { ENGINES, type Engine } from '../scanner/engine';
 import { type Aliases, buildAliases } from './analysis-graph';
+import { packetStacks } from './context-stack';
 import { detectInjection, type InjectionHit } from './injection';
 import {
   DEFAULT_MAX_PAIRS,
@@ -27,6 +28,7 @@ import { REDACTED, redactText } from './redact-text';
 import type { LoadedRubric } from './rubric';
 import {
   ANALYSIS_SCHEMA_VERSION,
+  type ContextStack,
   FINDING_KINDS,
   type Inclusion,
   type InventoryEntry,
@@ -666,6 +668,7 @@ function partZero(args: {
   pairsCapped: boolean;
   graph: AgentGraph;
   aliases: Aliases;
+  stacks: readonly ContextStack[];
   cap: number;
 }): string {
   const head =
@@ -708,7 +711,12 @@ function partZero(args: {
     },
     {
       title: 'Effective context stacks',
-      lines: ['- Not computed yet (H2.5); judge pairs by the loading facts in the rubric.'],
+      lines: [
+        '- Per client and directory, the files the client loads unconditionally there, in order (H2.5; conditional rules, skills and unverified layers are left out — `skills-visualizer context` shows them with `verified` flags). Pairs in one stack get `same-stack`.',
+        ...args.stacks.map(
+          (s) => `- ${s.client} dir=${json(args.aliases.path(s.dir))} nodes=${json(s.nodeIds)}`,
+        ),
+      ],
       more: 'packet/index.json stacks',
     },
     {
@@ -761,6 +769,10 @@ export async function preparePacket(
 
   const graph = await scan(source);
   const aliases = await buildAliases(graph);
+  // Credential-looking ids are aliased and omitted from the inventory; keep them out of stacks too.
+  const stacks = (await packetStacks(graph, source))
+    .map((s) => ({ ...s, nodeIds: s.nodeIds.filter((id) => aliases.id(id) === id) }))
+    .filter((s) => s.nodeIds.length > 0 && aliases.path(s.dir) === s.dir);
   const items: Item[] = [];
   for (const { node, path } of inventoryNodes(graph))
     items.push(await readItem(source, aliases, node, path));
@@ -802,6 +814,7 @@ export async function preparePacket(
               .sort((x, y) => compare(x.join('\u0000'), y.join('\u0000')))
           : null,
         graph: { nodes: graph.nodes, edges: graph.edges, diagnostics: graph.diagnostics },
+        stacks,
       }),
     ),
   );
@@ -822,6 +835,7 @@ export async function preparePacket(
   }));
   const ranked = rankPairs(candidates, {
     edges: graph.edges,
+    stacks,
     maxPairs: Number.MAX_SAFE_INTEGER,
     ...(baseline ? { focus: changed } : {}),
   });
@@ -905,6 +919,7 @@ export async function preparePacket(
     pairsCapped: ranked.visitsCapped,
     graph,
     aliases,
+    stacks,
     cap,
   });
   const partFile = (n: number) => `part-${String(n).padStart(3, '0')}.md`;
@@ -930,7 +945,7 @@ export async function preparePacket(
     budgetTokens,
     rubrics: rubrics.map((r) => r.ref),
     inventory: items.map((i) => i.entry),
-    stacks: [],
+    stacks,
     pairs,
     parts: indexParts,
   } satisfies PacketIndex);

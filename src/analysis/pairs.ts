@@ -56,7 +56,7 @@ export interface RankedPair {
 
 export interface RankPairsOptions {
   edges: readonly AgentEdge[];
-  /** Effective stacks (H2.5); nodes sharing a stack get `same-stack`. Empty until H2.5. */
+  /** Effective stacks (H2.5, `packetStacks`); nodes sharing a stack get `same-stack`. */
   stacks?: readonly ContextStack[];
   maxPairs?: number;
   /**
