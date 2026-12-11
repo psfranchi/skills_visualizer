@@ -11,7 +11,7 @@ import { toDisplayText } from '../analysis/text-safety';
 import { CLIENT_LABELS } from './context-model';
 import { KIND_LABELS } from './FindingsPanel';
 import { SourceView } from './Inspector';
-import { citationFocus, hostsAgree, safeHref } from './model';
+import { citationFocus, citedRule, hostsAgree, safeHref } from './model';
 import { SEVERITY_GLYPH } from './theme';
 
 interface FindingInspectorProps {
@@ -228,9 +228,8 @@ export function FindingInspector(props: FindingInspectorProps) {
           <h3>Rubric rules</h3>
           <ul className="finding-rules">
             {finding.rubricRefs.map((ref) => {
-              const rubricId = ref.slice(0, ref.indexOf('/'));
-              const hash = finding.rubricHashes?.find((h) => h.id === rubricId)?.hash ?? '';
-              const rule = props.rules.get(`${ref}#${hash}`);
+              const cited = citedRule(finding, ref, props.rules);
+              const rule = 'rule' in cited ? cited.rule : undefined;
               const href = rule?.source ? safeHref(rule.source) : null;
               return (
                 <li key={ref}>
@@ -251,7 +250,9 @@ export function FindingInspector(props: FindingInspectorProps) {
                     </>
                   ) : (
                     <div className="muted">
-                      This rule changed or was removed since the finding was validated.
+                      {'missing' in cited && cited.missing === 'unavailable'
+                        ? 'Original rule text unavailable (the finding does not record its rubric hash).'
+                        : 'This rule changed or was removed since the finding was validated.'}
                     </div>
                   )}
                 </li>
