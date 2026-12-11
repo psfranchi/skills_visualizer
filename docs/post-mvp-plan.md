@@ -148,7 +148,7 @@ Today’s Cursor adapter already **discovers** `.claude` / `.codex` / `.agents` 
 - Export graph JSON / PNG
 - Hosted upload
 - User-level config (`~/.cursor`)
-- Optional AI **annotations** only (`evidence: annotation`, off by default)
+- Optional AI **annotations** only (`evidence: annotation`, off by default) → superseded by [`host-ai-plan.md`](host-ai-plan.md) (2026-12-11)
 
 ---
 
