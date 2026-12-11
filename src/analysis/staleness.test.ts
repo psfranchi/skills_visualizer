@@ -90,7 +90,13 @@ describe('analysisStatus', () => {
     expect(JSON.stringify(status)).not.toContain(secretDir);
     expect(JSON.stringify(status)).not.toContain('AbCdEf0123456789XyZ0123');
     expect(status.changed).toEqual(['AGENTS.md']);
-    expect(status.counts).toEqual({ added: 0, changed: 1, removed: 0, unanalyzed: 0 });
+    expect(status.counts).toEqual({
+      added: 0,
+      changed: 1,
+      removed: 0,
+      unanalyzed: 0,
+      rubricChanged: 0,
+    });
   });
 });
 
@@ -312,5 +318,153 @@ describe('analysisStatus on conflicts-basic (H5)', () => {
       }),
     );
     expect(status).toMatchObject({ state: 'fresh', upToDate: true, added: [], changed: [] });
+  });
+});
+
+// --- PR #33 review round 1 -------------------------------------------------------------------
+
+describe('analysisStatus review fixes (H5 R1)', () => {
+  let rubrics: LoadedRubric[] = [];
+  beforeAll(async () => {
+    rubrics = await loadShippedRubrics();
+  });
+
+  async function analysed(
+    files: Record<string, string>,
+    partsRead?: (index: Packet['index']) => number[],
+  ) {
+    const source = new MemoryFileSource(files);
+    const packet = await preparePacket(source, { toolVersion: '0.0.0', rubrics });
+    const manifest = buildManifest({
+      index: packet.index,
+      previous: null,
+      runId: 'run-1',
+      partsRead: partsRead ? partsRead(packet.index) : packet.index.parts.map((p) => p.n),
+      toolVersion: '0.0.0',
+      configHash: 'b'.repeat(64),
+      now: '2026-12-11T10:00:00.000Z',
+    });
+    return { packet, manifest };
+  }
+
+  async function statusFor(
+    files: Record<string, string>,
+    manifest: Manifest,
+    findings: AcceptedFinding[] = [],
+    shipped: ShippedRubric[] = rubrics.map((r) => r.ref),
+  ) {
+    const graph = await scan(new MemoryFileSource(files));
+    return analysisStatus({
+      manifest,
+      graph,
+      findings: servedFindings(findings, graph, shipped, manifest.rubrics),
+      triage: [],
+      rubrics: shipped,
+    });
+  }
+
+  it('freshness follows the latest analysis; a historical stale finding is counted, not blocking', async () => {
+    const files = { 'AGENTS.md': '- Never use npm.\n' };
+    const { manifest } = await analysed(files);
+    const old = {
+      id: 'f'.repeat(64),
+      state: 'stale',
+      rubricRefs: [],
+      citations: [{ path: 'AGENTS.md', contentHash: 'c'.repeat(64), nodeId: 'x' }],
+    } as unknown as AcceptedFinding;
+    const status = await statusFor(files, manifest, [old]);
+    expect(status).toMatchObject({ state: 'fresh', upToDate: true, findings: { stale: 1 } });
+    expect(statusSummary(status)).toBe('Analysis is up to date.');
+  });
+
+  it('added uses the packet rules: a newly created linked Markdown file counts', async () => {
+    const before = { 'AGENTS.md': '- See [the guide](docs/guide.md).\n' };
+    const { manifest } = await analysed(before);
+    const status = await statusFor(
+      { ...before, 'docs/guide.md': '- Always run the tests.\n' },
+      manifest,
+    );
+    expect(status.added).toEqual(['docs/guide.md']);
+    expect(status.state).toBe('stale');
+  });
+
+  it('unanalyzed includes packed directives the host skipped', async () => {
+    const files = {
+      'AGENTS.md': '- See [the guide](docs/guide.md).\n',
+      'docs/guide.md': '- Always run the tests.\n',
+    };
+    const { manifest } = await analysed(files);
+    const skipped: Manifest = {
+      ...manifest,
+      files: manifest.files.map((f) => (f.path === 'docs/guide.md' ? { ...f, covered: false } : f)),
+    };
+    expect(manifest.files.find((f) => f.path === 'docs/guide.md')?.inclusion).toBe('directives');
+    const status = await statusFor(files, skipped);
+    expect(status).toMatchObject({
+      state: 'fresh',
+      upToDate: false,
+      unanalyzed: ['docs/guide.md'],
+    });
+  });
+
+  it('a state directory in any letter case is never scanned', async () => {
+    const files = { 'AGENTS.md': '- a\n' };
+    const { manifest } = await analysed(files);
+    const status = await statusFor(
+      {
+        ...files,
+        '.Skills-Visualizer/AGENTS.md': '- planted\n',
+        'sub/.SKILLS-VISUALIZER/.claude/skills/x/SKILL.md': '---\nname: x\ndescription: X.\n---\n',
+      },
+      manifest,
+    );
+    expect(status).toMatchObject({ state: 'fresh', upToDate: true, added: [] });
+  });
+
+  it('serves only shipped-grammar rubric ids; others are redacted', async () => {
+    const files = { 'AGENTS.md': '- a\n' };
+    const { manifest } = await analysed(files);
+    const restored: Manifest = {
+      ...manifest,
+      rubrics: [
+        ...manifest.rubrics,
+        { id: 'Bad Id; rm -rf', version: 1, hash: 'a'.repeat(64) },
+        { id: 'ghp_SENTINELNOTASECRET0123456789abcdef', version: 1, hash: 'a'.repeat(64) },
+      ],
+    };
+    const status = await statusFor(files, restored);
+    expect(status.rubricChanged?.map((r) => r.id).sort()).toEqual([
+      'redacted-rubric-1',
+      'redacted-rubric-2',
+    ]);
+    const json = JSON.stringify(StatusResponseSchema.parse(status));
+    expect(json).not.toContain('rm -rf');
+    expect(json).not.toContain('SENTINELNOTASECRET');
+  });
+
+  it('screens the displayed form of a path too (credential split by a zero-width space)', async () => {
+    const split = 'ghp_SENTINELNOTASECRET​0123456789abcdef/AGENTS.md';
+    const { manifest } = await analysed({ 'AGENTS.md': '- a\n' });
+    const status = await statusFor({ 'AGENTS.md': '- a\n', [split]: '- b\n' }, manifest);
+    expect(status.added).toEqual([]);
+    expect(JSON.stringify(status)).not.toContain('SENTINELNOTASECRET');
+  });
+
+  it('caps the rubric-change list and keeps the total', async () => {
+    const files = { 'AGENTS.md': '- a\n' };
+    const { manifest } = await analysed(files);
+    const many: Manifest = {
+      ...manifest,
+      rubrics: Array.from({ length: 1000 }, (_, i) => ({
+        id: `r${String(i).padStart(4, '0')}`,
+        version: 1,
+        hash: 'a'.repeat(64),
+      })),
+    };
+    const status = await statusFor(files, many);
+    expect(status.counts.rubricChanged).toBe(1001);
+    expect(status.rubricChanged).toHaveLength(100);
+    expect(StatusResponseSchema.safeParse(status).success).toBe(true);
+    expect(statusSummary(status)).toContain('1001 rubrics changed');
   });
 });

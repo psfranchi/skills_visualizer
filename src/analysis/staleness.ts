@@ -3,19 +3,22 @@
 // counts. Shared by `/api/status` and the `status` CLI. Pure: no node:* imports.
 import { type AgentGraph, isSecretBearingPath } from '../core';
 import { isCredentialShaped } from './analysis-graph';
+import { inventoryNodes, isPackableOwner } from './packet';
 import { rubricApplies } from './rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
   MAX_LIST_ENTRIES,
+  MAX_RUBRIC_CHANGES,
   type Manifest,
   RUBRIC_CHANGES,
+  RUBRIC_ID,
   type StatusResponse,
   type TriageEntry,
 } from './schema';
+import { toDisplayText } from './text-safety';
 
-/** Node kinds whose files an analysis packs (the H2 inventory's owning kinds). */
-const ANALYSED_KINDS = new Set(['instruction', 'rule', 'agent', 'skill', 'mcp-config']);
+export { statusSummary } from './status-text';
 
 /** How a user refreshes the analysis; the host model then reads the packet and submits again. */
 export const RERUN_COMMANDS = [
@@ -23,9 +26,19 @@ export const RERUN_COMMANDS = [
   'skills-visualizer analyze submit .skills-visualizer/findings/inbox/<runId>.json',
 ] as const;
 
-/** Paths never listed: secret-bearing files and paths the packet would alias as credential-like. */
+/**
+ * Paths never listed: secret-bearing files and paths the packet would alias as credential-like,
+ * checked on the stored form and on the displayed form (invisible characters removed), so a
+ * credential split by zero-width characters is caught too.
+ */
 function hidden(path: string): boolean {
-  return isSecretBearingPath(path) || isCredentialShaped(path);
+  const shown = toDisplayText(path);
+  return (
+    isSecretBearingPath(path) ||
+    isCredentialShaped(path) ||
+    isSecretBearingPath(shown) ||
+    isCredentialShaped(shown)
+  );
 }
 
 function capped(paths: string[]): string[] {
@@ -74,15 +87,22 @@ export function rubricChanges(
     }
   }
   const order = (c: RubricChange) => RUBRIC_CHANGES.indexOf(c.change);
-  return changes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : order(a) - order(b)));
+  changes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : order(a) - order(b)));
+  // A restored or hand-edited manifest can hold any id: serve only the shipped id grammar.
+  let n = 0;
+  return changes.map((c) =>
+    RUBRIC_ID.test(c.id) && !isCredentialShaped(c.id) ? c : { ...c, id: `redacted-rubric-${++n}` },
+  );
 }
 
 /**
- * `fresh` / `stale` / `never` for the current graph: files added, changed or removed since the
- * manifest (agent files only: the kinds an analysis packs; secret-bearing and credential-shaped
- * paths never listed), rubric changes (when `rubrics` is given), packed files no read part
- * covered (`unanalyzed`), and finding counts (`findings` must already carry their served
- * state, see `servedFindings`; dismissed comes from triage).
+ * `fresh` / `stale` / `never` for the current graph against the **latest** analysis: files added,
+ * changed or removed since the manifest (`added` only for files `analyze prepare` would pack;
+ * secret-bearing and credential-shaped paths never listed), rubric changes (when `rubrics` is
+ * given), packed files no read part covered (`unanalyzed`). Finding counts (`findings` must
+ * already carry their served state, see `servedFindings`) are reported but do not decide the
+ * state: a finding from an earlier analysis that cites an old file version stays `stale` in the
+ * store after a complete re-analysis, and must not keep the repo stale forever.
  *
  * Only the scanned repo is compared: `.skills-visualizer/` is an ignored directory, so writes
  * there (packets, findings, triage, reports) never make the analysis stale.
@@ -120,13 +140,11 @@ export function analysisStatus(input: {
       changed: [],
       removed: [],
       unanalyzed: [],
-      counts: { added: 0, changed: 0, removed: 0, unanalyzed: 0 },
+      counts: { added: 0, changed: 0, removed: 0, unanalyzed: 0, rubricChanged: 0 },
       rubricChanged: [],
     };
   }
   const now = new Map<string, string>();
-  /** Paths an analysis would pack as agent files (only these count as `added` / `unanalyzed`). */
-  const agentFiles = new Set<string>();
   const engines = new Set<string>();
   for (const node of graph.nodes) {
     const engine = node.attributes.engine;
@@ -134,8 +152,13 @@ export function analysisStatus(input: {
     const source = node.source;
     if (!source || hidden(source.path) || isCredentialShaped(node.id)) continue;
     if (!now.has(source.path)) now.set(source.path, source.contentHash);
-    if (ANALYSED_KINDS.has(node.kind)) agentFiles.add(source.path);
   }
+  /** Paths `analyze prepare` would pack (same owner and eligibility rules as the inventory). */
+  const packable = new Set(
+    inventoryNodes(graph)
+      .filter(({ node, path }) => isPackableOwner(node, path))
+      .map(({ path }) => path as string),
+  );
   const rows = manifest.files.filter((f) => !hidden(f.path));
   const before = new Map(rows.map((f) => [f.path, f.contentHash]));
   const added: string[] = [];
@@ -144,27 +167,21 @@ export function analysisStatus(input: {
   for (const [path, hash] of now) {
     const old = before.get(path);
     if (old === undefined) {
-      if (agentFiles.has(path)) added.push(path);
+      if (packable.has(path)) added.push(path);
     } else if (old !== hash) changed.push(path);
   }
   for (const path of before.keys()) if (!now.has(path)) removed.push(path);
-  // Packed (not omitted) at the hash still on disk, but in no part the host read. Changed and
-  // removed files are already counted above; omitted ones (scripts, binary) cannot be analysed.
+  // Packed (not omitted) at the hash still on disk, but not covered by the parts the host read.
+  // Changed and removed files are already counted above.
   const unanalyzed = rows
     .filter(
-      (f) =>
-        f.covered === false &&
-        f.inclusion !== 'omitted' &&
-        agentFiles.has(f.path) &&
-        now.get(f.path) === f.contentHash,
+      (f) => f.covered === false && f.inclusion !== 'omitted' && now.get(f.path) === f.contentHash,
     )
     .map((f) => f.path);
   const rubricChanged = input.rubrics
     ? rubricChanges(manifest.rubrics, input.rubrics, engines)
     : [];
-  const stale =
-    added.length + changed.length + removed.length + rubricChanged.length > 0 ||
-    findingCounts.stale > 0;
+  const stale = added.length + changed.length + removed.length + rubricChanged.length > 0;
   return {
     ...base,
     state: stale ? 'stale' : 'fresh',
@@ -181,22 +198,8 @@ export function analysisStatus(input: {
       changed: changed.length,
       removed: removed.length,
       unanalyzed: unanalyzed.length,
+      rubricChanged: rubricChanged.length,
     },
-    rubricChanged,
+    rubricChanged: rubricChanged.slice(0, MAX_RUBRIC_CHANGES),
   };
-}
-
-/** One line per fact, for the `status` CLI and the viewer banner. */
-export function statusSummary(status: StatusResponse): string {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  if (status.state === 'never') return 'No analysis yet.';
-  const files = status.counts.changed + status.counts.added + status.counts.removed;
-  const parts: string[] = [];
-  if (files > 0) parts.push(`${plural(files, 'file')} changed since analysis`);
-  if (status.findings.stale > 0) parts.push(`${plural(status.findings.stale, 'finding')} stale`);
-  const rubrics = status.rubricChanged?.length ?? 0;
-  if (rubrics > 0) parts.push(`${plural(rubrics, 'rubric')} changed`);
-  const unanalyzed = status.counts.unanalyzed ?? 0;
-  if (unanalyzed > 0) parts.push(`${plural(unanalyzed, 'file')} not analysed yet`);
-  return parts.length > 0 ? `${parts.join(', ')}.` : 'Analysis is up to date.';
 }

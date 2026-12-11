@@ -220,8 +220,17 @@ interface Item {
   directivesOnly: boolean;
 }
 
+/**
+ * Whether `analyze prepare` packs this inventory owner (when readable as UTF-8): scripts and
+ * non-Markdown referenced files are always omitted. H5 `status` uses the same rule for `added`.
+ */
+export function isPackableOwner(node: AgentNode, path: string): boolean {
+  if (node.kind === 'script') return false;
+  return node.kind !== 'file' || TEXT_FILE.test(path);
+}
+
 /** One owning node per source path (first by kind priority, then id); directories and MCP servers skip. */
-function inventoryNodes(graph: AgentGraph): { node: AgentNode; path: RepoPath }[] {
+export function inventoryNodes(graph: AgentGraph): { node: AgentNode; path: RepoPath }[] {
   const byPath = new Map<string, AgentNode>();
   for (const node of graph.nodes) {
     // Denied (secret-bearing) files are never read, so their nodes have no `source`.

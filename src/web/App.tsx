@@ -8,7 +8,7 @@ import type {
   StatusResponse,
   TriageAction,
 } from '../analysis/schema';
-import { statusSummary } from '../analysis/staleness';
+import { statusSummary } from '../analysis/status-text';
 import { type AgentGraph, type AgentNode, NODE_KINDS, type NodeKind, type RepoPath } from '../core';
 import {
   buildClusterTree,
