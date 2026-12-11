@@ -59,8 +59,12 @@ export interface LayoutCache {
   readonly stats: { hits: number; misses: number };
 }
 
-/** Most group layouts a cache keeps (least recently used are dropped first). */
-export const LAYOUT_CACHE_LIMIT = 4096;
+/**
+ * Most group layouts a cache keeps (least recently used are dropped first). One layout of a
+ * 2,000-node repository stores about 4,000 (each cluster once per tried grid aspect), so this
+ * holds several filter / collapse states of it.
+ */
+export const LAYOUT_CACHE_LIMIT = 32_768;
 
 export function createLayoutCache(limit = LAYOUT_CACHE_LIMIT): LayoutCache {
   return { entries: new Map(), limit, stats: { hits: 0, misses: 0 } };

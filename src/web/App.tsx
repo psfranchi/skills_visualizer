@@ -9,7 +9,13 @@ import type {
   TriageAction,
 } from '../analysis/schema';
 import { type AgentGraph, type AgentNode, NODE_KINDS, type NodeKind, type RepoPath } from '../core';
-import { buildClusterTree, clusterAncestors, clusterIdsTopDown, layoutClustered } from '../layout';
+import {
+  buildClusterTree,
+  clusterAncestors,
+  clusterIdsTopDown,
+  createLayoutCache,
+  layoutClustered,
+} from '../layout';
 import type { Meta } from '../server/app';
 import { editableSkillPaths, nodeIsEditable } from '../source-editing';
 import { annotationViews } from './annotations';
@@ -29,6 +35,7 @@ import {
 import { ClientMatrix } from './ClientMatrix';
 import { CommandPalette } from './CommandPalette';
 import { ContextStackView } from './ContextStackView';
+import { chooseRenderer, parseRendererOverride } from './canvas-scene';
 import { loadedByText, ringSegments } from './client-matrix';
 import { CLIENT_LABELS, contextDirChoices, dirOfPath } from './context-model';
 import { FindingInspector } from './FindingInspector';
@@ -187,6 +194,10 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const pins = usePinPersistence(setError);
   const theme = useTheme();
+  /** Group layouts kept across relayouts (filters, collapse, rescan): only changed clusters rerun. */
+  const [layoutCache] = useState(createLayoutCache);
+  /** `?render=svg|canvas|<threshold>` (checks, screenshots); otherwise by node count. */
+  const [rendererOverride] = useState(() => parseRendererOverride(window.location.search));
   /** Value to persist after the next pinned render; null means no pending save. */
   const pendingSave = useRef<Pins | null>(null);
   /** Last viewport reported by the canvas (URL `z`); not React state, zooming never re-renders. */
@@ -418,6 +429,7 @@ export function App() {
             visibleEdgeIds: visible.edgeIds,
             pinned,
             collapsed,
+            cache: layoutCache,
           })
         : null,
     [graph, visibleKey, tree, pinned, collapsedKey],
@@ -978,6 +990,7 @@ export function App() {
       </div>
       <main className={`canvas view-${view}`}>
         <GraphCanvas
+          renderer={chooseRenderer(Object.keys(layout.nodes).length, rendererOverride)}
           ringSegments={rings}
           nodes={shownNodes}
           edges={shownEdges}

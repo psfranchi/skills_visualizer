@@ -633,6 +633,23 @@ button.link.small {
   cursor: grabbing;
 }
 
+/*
+ * Canvas mode (UI5, large graphs): the raster under the SVG draws clusters, nodes and edges;
+ * the SVG keeps invisible node proxies (focus, keyboard, aria) and the overlay. Pointer hits go
+ * through a quadtree, so proxies and overlay edges take no pointer events.
+ */
+.graph-raster {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.graph-raster canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 @keyframes graph-fade-in {
   from {
     opacity: 0;
@@ -648,6 +665,13 @@ button.link.small {
 .graph-canvas .node {
   cursor: pointer;
   outline: none;
+}
+
+.graph-canvas.canvas-mode .node,
+.graph-canvas.canvas-mode .edge {
+  pointer-events: none;
+  animation: none;
+  transition: none;
 }
 
 .graph-canvas .node .node-hit {
