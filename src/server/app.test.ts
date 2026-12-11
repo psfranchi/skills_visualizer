@@ -4,20 +4,14 @@ import {
   decodeUtf8Strict,
   emptyViewState,
   type GraphViewState,
+  isSecretBearingPath,
   sha256Hex,
   WritableMemoryFileSource,
 } from '../core';
 import { scan } from '../scanner';
 import { readFixtureFiles } from '../test-support/fixtures';
 import { LEAK_MARKER, leakyMcpJson } from '../test-support/leaky-mcp';
-import {
-  createApp,
-  type FileResponse,
-  hostnameOf,
-  isSecretBearingPath,
-  type RawFile,
-  type Services,
-} from './app';
+import { createApp, type FileResponse, hostnameOf, type RawFile, type Services } from './app';
 
 const ORIGIN = 'http://127.0.0.1:5173';
 const HOST = '127.0.0.1:5173';

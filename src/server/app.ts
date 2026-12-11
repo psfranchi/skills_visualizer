@@ -10,6 +10,8 @@ import {
   type GraphDiagnostic,
   type GraphViewState,
   GraphViewStateSchema,
+  isMcpConfigPath,
+  isSecretBearingPath,
   normalizeRepoPath,
   publicGraph,
   type RepoPath,
@@ -70,14 +72,6 @@ const ALLOWED_HOSTNAMES = new Set(['127.0.0.1', 'localhost']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const MAX_BODY_BYTES = 1024 * 1024;
 
-/** Basenames that may hold credentials; never served even when the graph references them. */
-const SECRET_BEARING_FILE =
-  /^(?:\.env(?:\..*)?|.*\.env|\.envrc|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.pgpass|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials.*|secrets\..*|.*\.(?:pem|key|p12|pfx|keystore|jks|ppk|tfvars|tfstate(?:\.backup)?))$/i;
-/** Agent / tool configs that may hold tokens; identified by their parent folder. */
-const SECRET_BEARING_CONFIG =
-  /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|\.codex\/config\.toml|\.gemini\/settings\.json|\.docker\/config\.json|\.kube\/config)$/i;
-/** MCP configs are served re-serialized without secrets. */
-const MCP_CONFIG_FILE = /^\.?mcp\.json$/i;
 /** File / script nodes are servable only when something references them for sure. */
 const SERVABLE_EVIDENCE = new Set(['explicit', 'derived']);
 
@@ -88,14 +82,6 @@ export function hostnameOf(host: string | undefined): string | null {
   } catch {
     return null;
   }
-}
-
-function basename(path: string): string {
-  return path.slice(path.lastIndexOf('/') + 1);
-}
-
-export function isSecretBearingPath(path: string): boolean {
-  return SECRET_BEARING_FILE.test(basename(path)) || SECRET_BEARING_CONFIG.test(path);
 }
 
 function error(c: Context, status: 400 | 401 | 403 | 404 | 413 | 415 | 500, message: string) {
@@ -174,7 +160,7 @@ async function parseEditInput(
     return error(c, 400, 'Invalid path');
   }
   if (isSecretBearingPath(path)) return error(c, 403, 'File may contain secrets');
-  if (MCP_CONFIG_FILE.test(basename(path))) return error(c, 403, 'MCP config is not editable');
+  if (isMcpConfigPath(path)) return error(c, 403, 'MCP config is not editable');
   return { path, expectedHash: body.expectedHash, newText: body.newText };
 }
 
@@ -200,9 +186,7 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
     if (path === undefined) continue;
     if ((node.kind === 'file' || node.kind === 'script') && !referenced.has(node.id)) continue;
     const redact =
-      node.kind === 'mcp-config' ||
-      node.kind === 'mcp-server' ||
-      MCP_CONFIG_FILE.test(basename(path));
+      node.kind === 'mcp-config' || node.kind === 'mcp-server' || isMcpConfigPath(path);
     paths.set(path, { redact: redact || (paths.get(path)?.redact ?? false) });
   }
   return paths;

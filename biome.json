@@ -46,7 +46,13 @@
   },
   "overrides": [
     {
-      "includes": ["src/core/**", "src/scanner/**", "src/layout/**", "src/source-editing/**"],
+      "includes": [
+        "src/core/**",
+        "src/scanner/**",
+        "src/layout/**",
+        "src/source-editing/**",
+        "src/analysis/**"
+      ],
       "linter": {
         "rules": {
           "correctness": {

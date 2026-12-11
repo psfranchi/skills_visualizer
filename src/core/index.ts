@@ -10,6 +10,7 @@ export * from './overlay-file-source';
 export * from './paths';
 export * from './public-graph';
 export * from './schema';
+export * from './secret-paths';
 export * from './text';
 export * from './view-state';
 export * from './writable-memory-file-source';

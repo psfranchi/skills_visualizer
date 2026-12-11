@@ -19,7 +19,10 @@ export const RELATIONS = ['contains', 'references', 'applies-to', 'annotation'] 
 
 export const EVIDENCE = ['explicit', 'derived', 'inferred', 'annotation'] as const;
 
-/** Stable edge label tag set by the scanner (UI must not parse `explanation`). */
+/**
+ * Stable edge label tag set by the scanner (UI must not parse `explanation`).
+ * `ai-finding` is reserved for host-AI annotation edges; `scan` never emits it.
+ */
 export const LINK_KINDS = [
   'markdown-link',
   'mention',
@@ -28,6 +31,7 @@ export const LINK_KINDS = [
   'glob-apply',
   'applies-scope',
   'other',
+  'ai-finding',
 ] as const;
 
 export const SEVERITIES = ['info', 'warning', 'error'] as const;

@@ -15,6 +15,8 @@ export const IGNORED_DIR_NAMES = [
   'vendor',
   // agentic_base installer state (backups, caches); not live agent config.
   '.agentic',
+  // Skills Visualizer's own analysis state (packets, findings); never scanned as agent config.
+  '.skills-visualizer',
 ] as const;
 
 const IGNORED = new Set<string>(IGNORED_DIR_NAMES);

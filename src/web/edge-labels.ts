@@ -11,6 +11,7 @@ const LABELS: Record<LinkKind, string> = {
   'glob-apply': 'Glob / paths apply',
   'applies-scope': 'Applies to scope',
   other: 'Reference',
+  'ai-finding': 'AI annotation (unverified)',
 };
 
 export function classifyEdge(edge: AgentEdge): EdgeLabelKind {

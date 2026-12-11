@@ -1,0 +1,363 @@
+// Host-AI analysis contracts (docs/host-ai-plan.md §4). Pure: zod only, no node:* imports.
+import { z } from 'zod';
+import { NODE_KINDS, normalizeRepoPath, SCHEMA_VERSION, SEVERITIES, SpanSchema } from '../core';
+import { ENGINES } from '../scanner/engine';
+
+export const ANALYSIS_SCHEMA_VERSION = SCHEMA_VERSION;
+
+/** v1 host clients whose loading rules are modelled. */
+export const CLIENTS = ['claude', 'codex', 'cursor'] as const;
+/** Rubric owners: host clients plus the shared Agent Skills format and cross-client rules. */
+export const RUBRIC_CLIENTS = [...CLIENTS, 'agentskills', 'cross-client'] as const;
+
+export const INCLUSIONS = ['full', 'sections', 'directives', 'omitted'] as const;
+export const INVENTORY_FLAGS = [
+  'secret-bearing',
+  'redacted-spans',
+  'suspicious-instructions',
+  'too-large',
+] as const;
+export const PAIR_REASONS = [
+  'same-stack',
+  'shadowed-name',
+  'overlapping-applies-to',
+  'similar-skill-descriptions',
+  'opposing-directives',
+  'near-duplicate',
+  'explicit-reference',
+] as const;
+export const FINDING_KINDS = [
+  'conflict',
+  'contradiction',
+  'duplicate',
+  'activation-ambiguity',
+  'client-divergence',
+  'unclear-activation',
+  'dangling-intent',
+] as const;
+export const CITATION_ROLES = ['a', 'b', 'context'] as const;
+export const FINDING_STATES = ['current', 'stale', 'stale-rubric'] as const;
+export const TRIAGE_STATES = ['accepted', 'dismissed'] as const;
+
+export const MAX_FINDINGS = 300;
+export const MAX_CITATIONS = 6;
+export const MAX_QUOTE_CHARS = 600;
+export const MAX_TITLE_CHARS = 120;
+export const MAX_RATIONALE_CHARS = 2000;
+export const MAX_RUBRIC_REFS = 16;
+export const MAX_HOSTS = 16;
+/** Upper bound for per-repo lists (inventory, stacks, pairs, files, triage entries, ...). */
+export const MAX_LIST_ENTRIES = 10_000;
+/** Upper bound for packet parts and part-index lists. */
+export const MAX_PARTS = 1000;
+export const MAX_ID_CHARS = 512;
+
+const SchemaVersion = z.literal(ANALYSIS_SCHEMA_VERSION);
+const Sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+const Count = z.number().int().nonnegative();
+const ShortText = z.string().min(1).max(200);
+/** Graph node ids (`instruction:CLAUDE.md`). */
+const NodeId = z.string().min(1).max(MAX_ID_CHARS);
+const PartIndexList = z.array(Count).max(MAX_PARTS);
+/**
+ * Ids that end up in file names (`inbox/<runId>.json`): 1-64 chars of `[A-Za-z0-9_-]`; no
+ * separators, dots, or colons. A compact UTC stamp works as a runId (`20261211T100000Z-ab12`);
+ * a raw ISO timestamp (`2026-12-11T10:00:00Z`) does not.
+ */
+export const SafeIdSchema = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const SafeId = SafeIdSchema;
+/** `"claude/memory-hierarchy@1"`: rubric id / rule id @ rubric version. */
+const RubricRef = z
+  .string()
+  .max(200)
+  .regex(/^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)+@[1-9][0-9]*$/);
+const IsoDateTime = z.iso.datetime({ offset: true });
+
+function repoPathString(allowRoot: boolean) {
+  return z
+    .string()
+    .min(1)
+    .max(4096)
+    .refine((value) => {
+      try {
+        const normalized = normalizeRepoPath(value);
+        return normalized === value && (allowRoot || normalized !== '.');
+      } catch {
+        return false;
+      }
+    }, 'Expected a normalized repo-relative path');
+}
+
+/** Canonical repo-relative POSIX path (already normalized; never `.`, absolute, or `..`). */
+export const RepoPathStringSchema = repoPathString(false);
+/** Canonical repo-relative POSIX directory; `.` is the repo root. Never absolute or `..`. */
+export const RepoDirStringSchema = repoPathString(true);
+
+// --- Rubrics -----------------------------------------------------------------
+
+export const RubricRefSchema = z.object({
+  id: ShortText,
+  client: z.enum(RUBRIC_CLIENTS),
+  version: z.number().int().positive(),
+  hash: Sha256,
+});
+
+export const RubricFrontmatterSchema = z.object({
+  schemaVersion: SchemaVersion,
+  id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+  client: z.enum(RUBRIC_CLIENTS),
+  version: z.number().int().positive(),
+  verifiedAt: z.iso.date(),
+  sources: z.array(z.object({ title: ShortText, url: z.url({ protocol: /^https$/ }) })).min(1),
+  /** Model-behaviour notes; advisory only, never a loading rule. */
+  models: z.array(z.object({ match: ShortText, note: z.string().min(1).max(1000) })).optional(),
+});
+
+// --- Packet index --------------------------------------------------------------
+
+export const InventoryEntrySchema = z.object({
+  path: RepoPathStringSchema,
+  nodeId: NodeId,
+  kind: z.enum(NODE_KINDS),
+  engine: z.enum(ENGINES),
+  contentHash: Sha256,
+  bytes: Count,
+  tokensEst: Count,
+  inclusion: z.enum(INCLUSIONS),
+  omittedReason: z.string().max(500).optional(),
+  flags: z.array(z.enum(INVENTORY_FLAGS)).max(INVENTORY_FLAGS.length),
+});
+
+export const ContextStackSchema = z.object({
+  client: z.enum(CLIENTS),
+  /** Repo-relative directory the stack applies at (`.` = root). */
+  dir: RepoDirStringSchema,
+  /** Ordered by precedence (H2.5). */
+  nodeIds: z.array(NodeId).max(MAX_PARTS),
+});
+
+export const PairSchema = z.object({
+  id: SafeId,
+  a: NodeId,
+  b: NodeId,
+  score: z.number().nonnegative(),
+  reasons: z.array(z.enum(PAIR_REASONS)).min(1).max(PAIR_REASONS.length),
+  part: Count,
+});
+
+export const PacketPartSchema = z.object({
+  n: Count,
+  file: z.string().regex(/^part-\d{3}\.md$/),
+  tokensEst: Count,
+  paths: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
+  pairIds: z.array(SafeId).max(MAX_LIST_ENTRIES),
+});
+
+export const PacketIndexSchema = z.object({
+  schemaVersion: SchemaVersion,
+  /** sha256 of all packet inputs. */
+  packetId: Sha256,
+  toolVersion: ShortText,
+  budgetTokens: z.number().int().positive(),
+  rubrics: z.array(RubricRefSchema).max(MAX_PARTS),
+  inventory: z.array(InventoryEntrySchema).max(MAX_LIST_ENTRIES),
+  stacks: z.array(ContextStackSchema).max(MAX_LIST_ENTRIES),
+  pairs: z.array(PairSchema).max(MAX_LIST_ENTRIES),
+  parts: z.array(PacketPartSchema).min(1).max(MAX_PARTS),
+});
+
+// --- Findings ------------------------------------------------------------------
+
+export const CitationInSchema = z.object({
+  path: RepoPathStringSchema,
+  contentHash: Sha256,
+  /** Verbatim text from the file; the validator resolves it to offsets. */
+  quote: z.string().min(1).max(MAX_QUOTE_CHARS),
+  lineHint: z.number().int().positive().optional(),
+  role: z.enum(CITATION_ROLES),
+});
+
+export const FindingInSchema = z.object({
+  kind: z.enum(FINDING_KINDS),
+  severity: z.enum(SEVERITIES),
+  title: z.string().min(1).max(MAX_TITLE_CHARS),
+  rationale: z.string().max(MAX_RATIONALE_CHARS),
+  /**
+   * Real host clients the finding affects (`claude | codex | cursor`). `agentskills` and
+   * `cross-client` are rubric namespaces, not clients: cite them via `rubricRefs`.
+   */
+  clients: z.array(z.enum(CLIENTS)).min(1).max(CLIENTS.length),
+  rubricRefs: z.array(RubricRef).max(MAX_RUBRIC_REFS),
+  pairId: SafeId.optional(),
+  citations: z.array(CitationInSchema).min(1).max(MAX_CITATIONS),
+  confidence: z.number().min(0).max(1),
+});
+
+/**
+ * What the host model writes to `.skills-visualizer/findings/inbox/<runId>.json`. The envelope
+ * is strict; `findings` items are left as `unknown` so one bad item does not reject the whole
+ * run. Use `parseFindingsIn` to validate each item with `FindingInSchema`.
+ */
+export const FindingsInSchema = z.object({
+  schemaVersion: SchemaVersion,
+  packetId: Sha256,
+  runId: SafeId,
+  producedBy: z.object({
+    client: ShortText,
+    /** Self-reported; never trusted. */
+    model: ShortText.optional(),
+  }),
+  coverage: z.object({ partsRead: PartIndexList }),
+  findings: z.array(z.unknown()).max(MAX_FINDINGS),
+});
+
+export type FindingsInEnvelope = Omit<z.infer<typeof FindingsInSchema>, 'findings'>;
+export type FindingItemResult =
+  | { index: number; ok: true; finding: FindingIn; warnings: string[] }
+  | { index: number; ok: false; issues: z.ZodError['issues']; warnings: string[] };
+export type ParseFindingsInResult =
+  | { ok: true; envelope: FindingsInEnvelope; items: FindingItemResult[] }
+  | { ok: false; issues: z.ZodError['issues'] };
+
+/** Keys the schemas would silently strip, as paths (`extra`, `citations.0.extra`). */
+function unknownFindingKeys(item: unknown): string[] {
+  if (!isRecord(item)) return [];
+  const warnings = Object.keys(item).filter((key) => !(key in FindingInSchema.shape));
+  if (Array.isArray(item.citations)) {
+    item.citations.forEach((citation, i) => {
+      if (!isRecord(citation)) return;
+      for (const key of Object.keys(citation)) {
+        if (!(key in CitationInSchema.shape)) warnings.push(`citations.${i}.${key}`);
+      }
+    });
+  }
+  return warnings;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Validate an inbox file: the envelope must pass `FindingsInSchema`; each finding is then
+ * checked on its own, so invalid items are reported (with their index) instead of rejecting the
+ * run. Unknown keys in an item are stripped and listed as non-fatal `warnings`.
+ */
+export function parseFindingsIn(json: unknown): ParseFindingsInResult {
+  const envelope = FindingsInSchema.safeParse(json);
+  if (!envelope.success) return { ok: false, issues: envelope.error.issues };
+  const { findings, ...rest } = envelope.data;
+  const items = findings.map((item, index): FindingItemResult => {
+    const warnings = unknownFindingKeys(item);
+    const parsed = FindingInSchema.safeParse(item);
+    return parsed.success
+      ? { index, ok: true, finding: parsed.data, warnings }
+      : { index, ok: false, issues: parsed.error.issues, warnings };
+  });
+  return { ok: true, envelope: rest, items };
+}
+
+export const AcceptedCitationSchema = CitationInSchema.extend({
+  nodeId: NodeId,
+  /** UTF-16 offsets into the BOM-stripped text, same convention as `SpanSchema`. */
+  start: SpanSchema,
+  end: SpanSchema,
+}).refine(
+  ({ start, end }) =>
+    end.offset >= start.offset &&
+    (end.line > start.line || (end.line === start.line && end.column >= start.column)),
+  { message: 'Citation end must not precede start', path: ['end'] },
+);
+
+export const AcceptedFindingSchema = FindingInSchema.extend({
+  /** sha256 of kind + sorted resolved spans + rubricRefs; stable across runs. */
+  id: Sha256,
+  citations: z.array(AcceptedCitationSchema).min(1).max(MAX_CITATIONS),
+  validatedAt: IsoDateTime,
+  runIds: z.array(SafeId).min(1).max(MAX_LIST_ENTRIES),
+  /** Host clients that produced this finding (cross-host agreement). */
+  hosts: z.array(ShortText).min(1).max(MAX_HOSTS),
+  state: z.enum(FINDING_STATES),
+});
+
+/** `.skills-visualizer/findings/accepted.json`. */
+export const AcceptedFindingsSchema = z.object({
+  schemaVersion: SchemaVersion,
+  findings: z.array(AcceptedFindingSchema).max(MAX_LIST_ENTRIES),
+});
+
+// --- Manifest, triage, config --------------------------------------------------
+
+export const ManifestSchema = z.object({
+  schemaVersion: SchemaVersion,
+  toolVersion: ShortText,
+  analyzedAt: IsoDateTime,
+  packetId: Sha256,
+  runIds: z.array(SafeId).max(MAX_LIST_ENTRIES),
+  rubrics: z
+    .array(z.object({ id: ShortText, version: z.number().int().positive(), hash: Sha256 }))
+    .max(MAX_PARTS),
+  configHash: Sha256,
+  files: z
+    .array(
+      z.object({
+        path: RepoPathStringSchema,
+        contentHash: Sha256,
+        inclusion: z.enum(INCLUSIONS),
+      }),
+    )
+    .max(MAX_LIST_ENTRIES),
+  partsCovered: PartIndexList,
+});
+
+export const TriageSchema = z.object({
+  schemaVersion: SchemaVersion,
+  entries: z
+    .array(
+      z.object({
+        findingId: Sha256,
+        state: z.enum(TRIAGE_STATES),
+        note: z.string().max(2000).optional(),
+        at: IsoDateTime,
+      }),
+    )
+    .max(MAX_LIST_ENTRIES),
+});
+
+/** `.skills-visualizer/config.json` (optional, committed). */
+export const AnalysisConfigSchema = z.object({
+  schemaVersion: SchemaVersion,
+  clients: z.array(z.enum(CLIENTS)).min(1).optional(),
+  /** Repo-relative `.rubric.md` files that replace shipped rules with the same `id/rule-id`. */
+  rubricOverrides: z.array(RepoPathStringSchema).optional(),
+  /** Glob patterns excluded from the packet. */
+  exclude: z.array(z.string().min(1).max(1000)).optional(),
+  budgetTokens: z.number().int().positive().optional(),
+  annotationsDefault: z.enum(['on', 'off']).optional(),
+});
+
+export type Client = (typeof CLIENTS)[number];
+export type RubricClient = (typeof RUBRIC_CLIENTS)[number];
+export type Inclusion = (typeof INCLUSIONS)[number];
+export type InventoryFlag = (typeof INVENTORY_FLAGS)[number];
+export type PairReason = (typeof PAIR_REASONS)[number];
+export type FindingKind = (typeof FINDING_KINDS)[number];
+export type CitationRole = (typeof CITATION_ROLES)[number];
+export type FindingState = (typeof FINDING_STATES)[number];
+export type TriageState = (typeof TRIAGE_STATES)[number];
+export type RubricRef = z.infer<typeof RubricRefSchema>;
+export type RubricFrontmatter = z.infer<typeof RubricFrontmatterSchema>;
+export type InventoryEntry = z.infer<typeof InventoryEntrySchema>;
+export type ContextStack = z.infer<typeof ContextStackSchema>;
+export type Pair = z.infer<typeof PairSchema>;
+export type PacketPart = z.infer<typeof PacketPartSchema>;
+export type PacketIndex = z.infer<typeof PacketIndexSchema>;
+export type CitationIn = z.infer<typeof CitationInSchema>;
+export type FindingIn = z.infer<typeof FindingInSchema>;
+export type FindingsIn = z.infer<typeof FindingsInSchema>;
+export type AcceptedCitation = z.infer<typeof AcceptedCitationSchema>;
+export type AcceptedFinding = z.infer<typeof AcceptedFindingSchema>;
+export type AcceptedFindings = z.infer<typeof AcceptedFindingsSchema>;
+export type Manifest = z.infer<typeof ManifestSchema>;
+export type Triage = z.infer<typeof TriageSchema>;
+export type AnalysisConfig = z.infer<typeof AnalysisConfigSchema>;
