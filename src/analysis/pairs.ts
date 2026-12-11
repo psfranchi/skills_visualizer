@@ -70,7 +70,7 @@ export interface RankPairsResult {
   pairs: RankedPair[];
   /** Pairs found before the `maxPairs` cut. */
   total: number;
-  /** True when MAX_PAIR_VISITS stopped the pairwise text comparison early. */
+  /** True when MAX_PAIR_VISITS stopped the text comparison or the same-stack enumeration early. */
   visitsCapped: boolean;
 }
 
@@ -251,10 +251,24 @@ export function rankPairs(
       }
     }
   }
+  // Same-stack: one pass per distinct membership set (inherited stacks repeat a lot), with its own
+  // deterministic visit bound so large stacks cannot grow without limit.
+  let structuralVisits = 0;
+  let structuralCapped = false;
+  const memberSets = new Map<string, string[]>();
   for (const stack of options.stacks ?? []) {
-    const members = [...new Set(stack.nodeIds)].sort(compare);
+    const members = [...new Set(stack.nodeIds)].filter((id) => ids.has(id)).sort(compare);
+    if (members.length > 1) memberSets.set(members.join('\u0000'), members);
+  }
+  stacks: for (const key of [...memberSets.keys()].sort(compare)) {
+    const members = memberSets.get(key) ?? [];
     for (let i = 0; i < members.length; i++) {
       for (let j = i + 1; j < members.length; j++) {
+        if (structuralVisits >= MAX_PAIR_VISITS) {
+          structuralCapped = true;
+          break stacks;
+        }
+        structuralVisits++;
         add(members[i] ?? '', members[j] ?? '', 'same-stack');
       }
     }
@@ -299,5 +313,9 @@ export function rankPairs(
   });
   all.sort((p, q) => q.score - p.score || compare(p.a, q.a) || compare(p.b, q.b));
   const maxPairs = options.maxPairs ?? DEFAULT_MAX_PAIRS;
-  return { pairs: all.slice(0, maxPairs), total: all.length, visitsCapped };
+  return {
+    pairs: all.slice(0, maxPairs),
+    total: all.length,
+    visitsCapped: visitsCapped || structuralCapped,
+  };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentEdge, NodeKind, RepoPath } from '../core';
-import { directiveLines, type PairCandidate, rankPairs } from './pairs';
+import { directiveLines, MAX_PAIR_VISITS, type PairCandidate, rankPairs } from './pairs';
 
 function candidate(
   nodeId: string,
@@ -114,6 +114,30 @@ describe('rankPairs', () => {
       ['x:1', 'x:2'],
       ['x:1', 'x:3'],
     ]);
+  });
+
+  it('dedupes repeated stacks and bounds same-stack visits', () => {
+    const nodes = ['x:1', 'x:2', 'x:3'].map((id) => candidate(id, id));
+    const one = rankPairs(nodes, {
+      edges: [],
+      stacks: [{ client: 'claude', dir: '.', nodeIds: ['x:1', 'x:2', 'x:3'] }],
+    });
+    const repeated = rankPairs(nodes, {
+      edges: [],
+      stacks: [
+        { client: 'claude', dir: '.', nodeIds: ['x:1', 'x:2', 'x:3'] },
+        { client: 'cursor', dir: 'a', nodeIds: ['x:3', 'x:2', 'x:1', 'x:1'] },
+      ],
+    });
+    expect(repeated).toEqual(one);
+
+    const ids = Array.from({ length: 400 }, (_, i) => `x:${String(i).padStart(3, '0')}`);
+    const big = rankPairs(
+      ids.map((id) => candidate(id, '')),
+      { edges: [], stacks: [{ client: 'codex', dir: '.', nodeIds: ids }], maxPairs: 1 },
+    );
+    expect(big.total).toBe(MAX_PAIR_VISITS);
+    expect(big.visitsCapped).toBe(true);
   });
 
   it('is independent of input order', () => {
