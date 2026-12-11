@@ -14,6 +14,7 @@
     "scan": "tsx src/cli/main.ts scan",
     "start": "tsx src/cli/main.ts serve",
     "build": "vite build",
+    "dogfood": "tsx scripts/dogfood.mjs",
     "shots": "tsx scripts/shots.mjs",
     "ui-check": "tsx scripts/ui-check.mjs",
     "test": "vitest run",

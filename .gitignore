@@ -8,3 +8,6 @@
 .agentic/
 __pycache__/
 /shots/
+
+# Host-AI analysis state (H5+), per analysed repo.
+/.skills-visualizer/
