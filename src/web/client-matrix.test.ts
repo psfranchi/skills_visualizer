@@ -4,6 +4,8 @@ import {
   cellRank,
   cellText,
   divergent,
+  divergentNames,
+  fileIdentity,
   filterMatrix,
   gridStep,
   loadedByText,
@@ -105,7 +107,7 @@ describe('matrix model', () => {
 });
 
 describe('multi-client rings', () => {
-  it('one fixed slot per client, only for nodes some client loads', () => {
+  it('one fixed slot per client, only for nodes some client loads or excludes', () => {
     const segments = ringSegments([...rows, row('d.md', {})]);
     expect(segments.has('n:d.md')).toBe(false);
     expect(segments.get('n:a.md')?.map((s) => [s.client, s.state])).toEqual([
@@ -114,10 +116,12 @@ describe('multi-client rings', () => {
       ['cursor', 'none'],
     ]);
     expect(segments.get('n:b.md')?.every((s) => s.state === 'verified')).toBe(true);
-    // Excluded everywhere is not "loaded".
-    expect(
-      ringSegments([row('e.md', { codex: { load: 'excluded', verified: true, dirs: 0 } })]).size,
-    ).toBe(0);
+    // Excluded is its own state (on disk, not loaded), distinct from not present.
+    const excluded = ringSegments([
+      row('e.md', { codex: { load: 'excluded', verified: true, dirs: 1 } }),
+    ]).get('n:e.md');
+    expect(excluded?.map((s) => s.state)).toEqual(['none', 'excluded', 'none']);
+    expect(loadedByText(excluded, CLIENT_LABELS)).toBe('Codex (excluded)');
   });
 
   it('draws slot arcs clockwise from 12 o’clock with gaps', () => {
@@ -129,5 +133,27 @@ describe('multi-client rings', () => {
     const segments = ringSegments(rows).get('n:a.md');
     expect(loadedByText(segments, CLIENT_LABELS)).toBe('Claude (always, unverified)');
     expect(loadedByText(undefined, CLIENT_LABELS)).toBeNull();
+  });
+});
+
+describe('divergence by name', () => {
+  const always: ContextMatrixCell = { load: 'always', verified: true, dirs: 1 };
+  const skillRow = (path: string, cells: Partial<ContextMatrixRow['cells']>) => ({
+    ...row(path, cells),
+    kind: 'skill' as const,
+  });
+
+  it('groups a skill’s per-client copies by folder name', () => {
+    expect(fileIdentity(skillRow('.claude/skills/add-test/SKILL.md', {}))).toBe('skill:add-test');
+    expect(fileIdentity(row('AGENTS.md', {}))).toBe('AGENTS.md');
+    const all = [
+      skillRow('.claude/skills/add-test/SKILL.md', { claude: always }),
+      skillRow('.agents/skills/add-test/SKILL.md', { codex: always, cursor: always }),
+      skillRow('.claude/skills/solo/SKILL.md', { claude: always }),
+      row('AGENTS.md', { claude: always, codex: always, cursor: always }),
+    ];
+    expect(all.filter(divergent)).toHaveLength(3);
+    // add-test is loaded by all three once its copies are merged; solo is not.
+    expect(divergentNames(all)).toBe(1);
   });
 });

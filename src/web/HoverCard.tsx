@@ -100,7 +100,7 @@ export function HoverCard({ model, anchor, keepOpen, onAction, loadedBy }: Hover
           <dd>{size}</dd>
           {loadedBy && (
             <>
-              <dt>Loaded by</dt>
+              <dt>Clients</dt>
               <dd>{loadedBy}</dd>
             </>
           )}

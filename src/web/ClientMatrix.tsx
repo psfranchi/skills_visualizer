@@ -4,6 +4,7 @@ import {
   CELL_LABELS,
   cellText,
   divergent,
+  divergentNames,
   filterMatrix,
   gridStep,
   loads,
@@ -62,6 +63,7 @@ export function ClientMatrix({ matrix, error, search, selectedId, onSelect }: Cl
     return {
       total: all.length,
       divergent: all.filter(divergent).length,
+      divergentNames: divergentNames(all),
       everywhere: all.filter((r) => CLIENTS.every((c) => loads(r.cells[c]))).length,
       nowhere: all.filter((r) => CLIENTS.every((c) => !loads(r.cells[c]))).length,
     };
@@ -81,9 +83,10 @@ export function ClientMatrix({ matrix, error, search, selectedId, onSelect }: Cl
   });
 
   const onKeyDown = (event: KeyboardEvent<HTMLTableSectionElement>) => {
-    if ((event.key === 'Enter' || event.key === ' ') && rows[row]?.nodeId) {
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      onSelect(rows[row]?.nodeId as string);
+      const nodeId = rows[row]?.nodeId;
+      if (nodeId) onSelect(nodeId);
       return;
     }
     const next = gridStep(
@@ -125,10 +128,14 @@ export function ClientMatrix({ matrix, error, search, selectedId, onSelect }: Cl
               <strong className="stat-value">{stats.total}</strong>
             </dd>
           </div>
-          <div className="stat">
+          <div
+            className="stat"
+            title="Files some clients load and others do not. Each client reads its own folder (.claude, .cursor, .agents), so same-named skill copies count once per file; “by name” merges the copies."
+          >
             <dt>Clients disagree</dt>
             <dd>
               <strong className="stat-value">{stats.divergent}</strong>
+              <span className="muted">files · {stats.divergentNames} by name</span>
             </dd>
           </div>
           <div className="stat">
@@ -168,6 +175,12 @@ export function ClientMatrix({ matrix, error, search, selectedId, onSelect }: Cl
           </li>
         </ul>
       </header>
+      {matrix.truncated && (
+        <p className="dir-note" role="status">
+          Partial matrix: the repository has more agent files or stack directories than the viewer
+          computes ({matrix.rows.length} files over {matrix.dirs.length} directories shown).
+        </p>
+      )}
       {search.trim() !== '' && (
         <p className="muted matrix-filter-note">
           Filtered by the search “{search.trim()}”: {rows.length} of {stats.total} files.

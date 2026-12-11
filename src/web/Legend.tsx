@@ -1,5 +1,5 @@
 import { EVIDENCE, type Evidence, NODE_KINDS, SEVERITIES } from '../core';
-import { ringArc } from './client-matrix';
+import { type RingState, ringArc } from './client-matrix';
 import { EDGE_LABEL_LEGEND } from './edge-labels';
 import { ENGINE_FILTERS, ENGINE_LABELS } from './model';
 import { ACTIVATION_SHORT, type BorderStyle, KIND_LABEL, KIND_SHAPE, shapePaths } from './shapes';
@@ -113,15 +113,15 @@ function RingIcon({ engine }: { engine: string }) {
 }
 
 /** A three-slot client ring (Claude, Codex, Cursor clockwise from 12 o'clock). */
-function ClientRingIcon({ states }: { states: readonly ('verified' | 'unverified' | 'none')[] }) {
+function ClientRingIcon({ states }: { states: readonly RingState[] }) {
   const clients = ['claude', 'codex', 'cursor'] as const;
   return (
-    <svg className="legend-client-ring" width="16" height="16" aria-hidden="true">
+    <svg className="legend-client-ring" width="18" height="18" aria-hidden="true">
       {clients.map((client, i) => (
         <path
           key={client}
           className={`ring-slot engine-${client} ring-${states[i] ?? 'none'}`}
-          d={ringArc(8, 8, 5.25, i, clients.length)}
+          d={ringArc(9, 9, 6, i, clients.length)}
         />
       ))}
     </svg>
@@ -175,6 +175,10 @@ export function Legend() {
             <li title="Hatched slot: the loading fact is not stated in docs/supported-formats.md (e.g. @imports, skill activation).">
               <ClientRingIcon states={['unverified', 'unverified', 'unverified']} />
               <span>hatched = unverified</span>
+            </li>
+            <li title="Dotted grey slot: the file is on disk for that client but not loaded (replaced by an override, empty, or over the Codex cap).">
+              <ClientRingIcon states={['none', 'excluded', 'none']} />
+              <span>dotted = excluded</span>
             </li>
             <li title="Thin grey slot: that client does not load the file anywhere the tool computes.">
               <ClientRingIcon states={['none', 'verified', 'none']} />

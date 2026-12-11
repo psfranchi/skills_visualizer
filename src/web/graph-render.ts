@@ -501,7 +501,7 @@ export function renderGraph(
         ringArc(
           geo.ring.x,
           geo.ring.y,
-          geo.ring.r + (geo.compact ? 0 : 1.5),
+          geo.ring.r + (geo.compact ? 0.5 : 2.5),
           i,
           segments?.length ?? 1,
         ),
@@ -547,7 +547,7 @@ export function renderGraph(
     const parts = [`${nodeCaption(d.node)} · ${engine}: ${d.node.id}`];
     if (activation && d.node.kind !== 'rule') parts.push(activation);
     const loadedBy = loadedByText(input.ringSegments?.get(d.node.id), CLIENT_LABELS);
-    if (loadedBy) parts.push(`loaded by ${loadedBy}`);
+    if (loadedBy) parts.push(`clients: ${loadedBy}`);
     if (severity) parts.push(`worst diagnostic: ${severity}`);
     return parts.join(' · ');
   });

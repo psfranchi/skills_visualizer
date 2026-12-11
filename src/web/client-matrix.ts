@@ -85,6 +85,40 @@ export function nextSort(current: MatrixSort, key: MatrixSortKey): MatrixSort {
   return { key, dir: key === 'path' || key === 'kind' ? 'asc' : 'desc' };
 }
 
+/**
+ * Name a file is known by across tool folders: a skill's folder name (`skill:add-test`, so the
+ * `.claude`, `.cursor` and `.agents` copies group together), else its path.
+ */
+export function fileIdentity(row: Pick<ContextMatrixRow, 'kind' | 'path'>): string {
+  if (row.kind === 'skill') {
+    const parts = row.path.split('/');
+    return `skill:${parts[parts.length - 2] ?? row.path}`;
+  }
+  return row.path;
+}
+
+/**
+ * Names (see {@link fileIdentity}) whose copies, taken together, are loaded by some clients but
+ * not others: the disagreement that remains once same-named copies per client are merged.
+ */
+export function divergentNames(rows: readonly ContextMatrixRow[]): number {
+  const byName = new Map<string, Set<Client>>();
+  const names = new Set<string>();
+  for (const row of rows) {
+    const name = fileIdentity(row);
+    names.add(name);
+    const clients = byName.get(name) ?? new Set<Client>();
+    for (const c of CLIENTS) if (loads(row.cells[c])) clients.add(c);
+    byName.set(name, clients);
+  }
+  let count = 0;
+  for (const name of names) {
+    const size = byName.get(name)?.size ?? 0;
+    if (size > 0 && size < CLIENTS.length) count++;
+  }
+  return count;
+}
+
 /** Matrix rows matching a search text (path, case-insensitive). */
 export function filterMatrix(
   rows: readonly ContextMatrixRow[],
@@ -143,7 +177,7 @@ export function gridStep(
 
 // --- Multi-client engine rings ----------------------------------------------------------
 
-export type RingState = 'verified' | 'unverified' | 'none';
+export type RingState = 'verified' | 'unverified' | 'excluded' | 'none';
 
 export interface RingSegment {
   client: Client;
@@ -154,8 +188,9 @@ export interface RingSegment {
 
 /**
  * Ring segments per node id: one fixed slot per client (Claude, Codex, Cursor), so a slot's
- * position names the client as well as its colour. Only nodes that at least one client loads get
- * segments; the rest keep the single adapter-engine ring.
+ * position names the client as well as its colour. Nodes some client loads or excludes get
+ * segments (excluded = on disk but replaced, empty or over a cap); the rest keep the single
+ * adapter-engine ring.
  */
 export function ringSegments(rows: readonly ContextMatrixRow[]): Map<string, RingSegment[]> {
   const out = new Map<string, RingSegment[]>();
@@ -166,7 +201,14 @@ export function ringSegments(rows: readonly ContextMatrixRow[]): Map<string, Rin
       return {
         client,
         load: cell.load,
-        state: !loads(cell) ? 'none' : cell.verified ? 'verified' : 'unverified',
+        state:
+          cell.load === 'excluded'
+            ? 'excluded'
+            : !loads(cell)
+              ? 'none'
+              : cell.verified
+                ? 'verified'
+                : 'unverified',
       };
     });
     if (segments.some((s) => s.state !== 'none')) out.set(row.nodeId, segments);
