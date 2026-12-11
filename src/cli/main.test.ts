@@ -1,13 +1,22 @@
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { PacketIndexSchema } from '../analysis/schema';
+import { TOOL_VERSION } from '../analysis/version';
 import { AgentGraphSchema } from '../core';
 import { materializeFixture } from '../test-support/fixtures';
-import { type CliIo, parseCommand, parseScanArgs, parseServerArgs, run } from './main';
+import {
+  type CliIo,
+  parseAnalyzePrepareArgs,
+  parseCommand,
+  parseScanArgs,
+  parseServerArgs,
+  run,
+} from './main';
 
 describe('parseCommand', () => {
-  it.each(['scan', 'dev', 'serve'] as const)('recognizes %s', (command) => {
+  it.each(['scan', 'dev', 'serve', 'analyze'] as const)('recognizes %s', (command) => {
     expect(parseCommand([command, 'fixtures/cursor-basic'])).toBe(command);
   });
 
@@ -104,5 +113,142 @@ describe('scan command', () => {
     const usage = captureIo(outDir);
     expect(await run(['scan'], usage.io)).toBe(2);
     expect(usage.err.join('')).toContain('Usage:');
+  });
+});
+
+describe('parseAnalyzePrepareArgs', () => {
+  it('parses dir, budget, max pairs, and flags', () => {
+    expect(parseAnalyzePrepareArgs([])).toEqual({ dir: '.', changedOnly: false });
+    expect(
+      parseAnalyzePrepareArgs(['repo', '--budget', '30000', '--max-pairs=10', '--changed-only']),
+    ).toEqual({ dir: 'repo', budget: 30000, maxPairs: 10, changedOnly: true });
+    expect(parseAnalyzePrepareArgs(['--json', '--budget=4000'])).toEqual({
+      dir: '.',
+      budget: 4000,
+      changedOnly: false,
+    });
+  });
+
+  it('rejects bad numbers, extra dirs, and unknown flags', () => {
+    expect(parseAnalyzePrepareArgs(['--budget', '100'])).toBeNull();
+    expect(parseAnalyzePrepareArgs(['--budget'])).toBeNull();
+    expect(parseAnalyzePrepareArgs(['--max-pairs', '-1'])).toBeNull();
+    expect(parseAnalyzePrepareArgs(['--max-pairs', '99999'])).toBeNull();
+    expect(parseAnalyzePrepareArgs(['a', 'b'])).toBeNull();
+    expect(parseAnalyzePrepareArgs(['--changed-only=yes'])).toBeNull();
+    expect(parseAnalyzePrepareArgs(['--verbose'])).toBeNull();
+  });
+});
+
+describe('analyze prepare command', () => {
+  let repo = '';
+
+  beforeAll(async () => {
+    repo = await materializeFixture('conflicts-basic');
+  });
+
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('writes graph, index, and parts under .skills-visualizer and prints a summary', async () => {
+    const { io, out, err } = captureIo(repo);
+    expect(await run(['analyze', 'prepare', '.'], io)).toBe(0);
+    const summary = JSON.parse(out.join(''));
+    const state = path.join(repo, '.skills-visualizer');
+    const index = PacketIndexSchema.parse(
+      JSON.parse(await readFile(path.join(state, 'packet', 'index.json'), 'utf8')),
+    );
+    expect(summary).toEqual({
+      packetId: index.packetId,
+      dir: '.skills-visualizer/packet',
+      parts: index.parts.map((p) => ({ file: p.file, tokensEst: p.tokensEst })),
+      pairs: index.pairs.length,
+      omitted: 0,
+      tokensTotal: index.parts.reduce((sum, p) => sum + p.tokensEst, 0),
+    });
+    expect(index.toolVersion).toBe(TOOL_VERSION);
+    expect((await readdir(path.join(state, 'packet'))).sort()).toEqual([
+      'index.json',
+      ...index.parts.map((p) => p.file),
+    ]);
+    AgentGraphSchema.parse(JSON.parse(await readFile(path.join(state, 'graph.json'), 'utf8')));
+    expect(await readFile(path.join(state, '.gitignore'), 'utf8')).toBe(
+      '*\n!config.json\n!.gitignore\n',
+    );
+    expect(err.join('')).toContain('analyze prepare:');
+    expect(out.join('') + err.join('')).not.toContain(path.dirname(repo));
+  });
+
+  it('is repeatable: a second run (state dir present) gives the same packet', async () => {
+    const first = captureIo(repo);
+    const second = captureIo(repo);
+    expect(await run(['analyze', 'prepare'], first.io)).toBe(0);
+    expect(await run(['analyze', 'prepare'], second.io)).toBe(0);
+    expect(second.out.join('')).toBe(first.out.join(''));
+  });
+
+  it('--changed-only falls back to everything without a manifest, uses it when present', async () => {
+    const none = captureIo(repo);
+    expect(await run(['analyze', 'prepare', '--changed-only'], none.io)).toBe(0);
+    expect(none.err.join('')).toContain('no previous analysis');
+    const state = path.join(repo, '.skills-visualizer');
+    const index = PacketIndexSchema.parse(
+      JSON.parse(await readFile(path.join(state, 'packet', 'index.json'), 'utf8')),
+    );
+    await writeFile(
+      path.join(state, 'manifest.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        toolVersion: TOOL_VERSION,
+        analyzedAt: '2026-12-11T10:00:00.000Z',
+        packetId: index.packetId,
+        runIds: ['run-1'],
+        rubrics: [],
+        configHash: '0'.repeat(64),
+        files: index.inventory.map((e) => ({
+          path: e.path,
+          contentHash: e.contentHash,
+          inclusion: e.inclusion,
+        })),
+        partsCovered: [0, 1],
+      }),
+    );
+    const unchanged = captureIo(repo);
+    expect(await run(['analyze', 'prepare', '--changed-only'], unchanged.io)).toBe(0);
+    const summary = JSON.parse(unchanged.out.join(''));
+    expect(summary.parts).toHaveLength(1);
+    expect(summary.omitted).toBe(index.inventory.length);
+    // Fewer, stale part files are removed.
+    expect(await readdir(path.join(state, 'packet'))).toEqual(['index.json', 'part-000.md']);
+    await rm(path.join(state, 'manifest.json'));
+  });
+
+  it('refuses a symlinked state directory and reports usage errors', async () => {
+    const other = await mkdtemp(path.join(tmpdir(), 'sv-target-'));
+    const linked = await materializeFixture('conflicts-basic');
+    try {
+      await symlink(other, path.join(linked, '.skills-visualizer'));
+      const { io, err } = captureIo(linked);
+      expect(await run(['analyze', 'prepare'], io)).toBe(1);
+      expect(err.join('')).toContain('not a plain directory');
+      expect(await readdir(other)).toEqual([]);
+    } finally {
+      await rm(other, { recursive: true, force: true });
+      await rm(linked, { recursive: true, force: true });
+    }
+    const usage = captureIo(repo);
+    expect(await run(['analyze'], usage.io)).toBe(2);
+    expect(await run(['analyze', 'submit', 'x.json'], usage.io)).toBe(2);
+    expect(usage.err.join('')).toContain('Usage:');
+  });
+});
+
+describe('TOOL_VERSION', () => {
+  it('matches package.json', async () => {
+    const pkg = JSON.parse(
+      await readFile(new URL('../../package.json', import.meta.url), 'utf8'),
+    ) as { version: string };
+    expect(TOOL_VERSION).toBe(pkg.version);
   });
 });

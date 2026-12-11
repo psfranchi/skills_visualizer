@@ -1,6 +1,6 @@
 // `.skills-visualizer/` state on disk (docs/host-ai-plan.md §4). Node-only.
 import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Packet } from '../../analysis/packet';
@@ -34,10 +34,19 @@ async function writeAtomic(file: string, text: string): Promise<void> {
   }
 }
 
+/** Creates `dir` if missing; refuses a symlink or non-directory so writes cannot leave the repo. */
+async function ensureRealDir(dir: string): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  const stat = await lstat(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`${dir} is not a plain directory; refusing to write analysis state there`);
+  }
+}
+
 /** Creates `.skills-visualizer/` with its nested `.gitignore` (never touches the root one). */
 export async function ensureStateDir(root: string): Promise<string> {
   const dir = path.join(root, STATE_DIR);
-  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await ensureRealDir(dir);
   const ignore = path.join(dir, '.gitignore');
   try {
     await writeFile(ignore, STATE_GITIGNORE, { flag: 'wx', mode: 0o644 });
@@ -54,7 +63,7 @@ export async function ensureStateDir(root: string): Promise<string> {
 export async function writePacket(root: string, packet: Packet): Promise<void> {
   const dir = await ensureStateDir(root);
   const packetDir = path.join(dir, 'packet');
-  await mkdir(packetDir, { recursive: true, mode: 0o700 });
+  await ensureRealDir(packetDir);
   await writeAtomic(
     path.join(dir, 'graph.json'),
     `${JSON.stringify(publicGraph(packet.graph), null, 2)}\n`,
