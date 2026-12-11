@@ -40,25 +40,27 @@ export interface RubricVersion {
 }
 
 /**
- * True when a ref names a rubric version that is not in `rubrics`, or (H5) one whose text
- * changed without a version bump: `analysed` (the manifest's rubrics) has another hash for the
- * same `id@version` than `rubrics` (shipped now).
+ * True when a ref names a rubric version that is not in `rubrics` (shipped now / used by the
+ * packet), or (H5) a rubric whose bytes changed without a version bump: the hash the finding was
+ * validated under (`rubricHashes`; for findings stored before H5, the hash in `analysed`, the
+ * manifest's rubrics) differs from the hash in `rubrics` for the same `id@version`.
  */
 function rubricStale(
   finding: AcceptedFinding,
   rubrics: readonly RubricVersion[],
   analysed: readonly RubricVersion[] = [],
 ): boolean {
-  const before = new Map(analysed.map((r) => [`${r.id}@${r.version}`, r.hash]));
-  const known = new Set(
-    rubrics
-      .filter((r) => {
-        const old = before.get(`${r.id}@${r.version}`);
-        return old === undefined || r.hash === undefined || old === r.hash;
-      })
-      .map((r) => `${r.id}@${r.version}`),
-  );
-  return finding.rubricRefs.some((ref) => !known.has(rubricOf(ref)));
+  const key = (r: { id: string; version: number }) => `${r.id}@${r.version}`;
+  const now = new Map(rubrics.map((r) => [key(r), r.hash]));
+  const validated = new Map(analysed.map((r) => [key(r), r.hash]));
+  for (const r of finding.rubricHashes ?? []) validated.set(key(r), r.hash);
+  return finding.rubricRefs.some((ref) => {
+    const rubric = rubricOf(ref);
+    if (!now.has(rubric)) return true;
+    const shipped = now.get(rubric);
+    const before = validated.get(rubric);
+    return shipped !== undefined && before !== undefined && shipped !== before;
+  });
 }
 
 /**
@@ -124,6 +126,8 @@ export function mergeFindings(
       finding: {
         ...old,
         validatedAt: finding.validatedAt,
+        // Re-validated now: the rubric hashes of this run replace the old ones.
+        ...(finding.rubricHashes ? { rubricHashes: finding.rubricHashes } : {}),
         state: 'current',
         runIds: union(old.runIds, finding.runIds).slice(-MAX_LIST_ENTRIES),
         hosts: union(old.hosts, finding.hosts).slice(0, MAX_HOSTS),
@@ -193,9 +197,34 @@ export function buildManifest(input: ManifestInput): Manifest {
     (a, b) => a - b,
   );
   const read = new Set(partsCovered);
-  const readPaths = new Set(index.parts.filter((p) => read.has(p.n)).flatMap((p) => p.paths));
+  /** Parts each path was packed in. */
+  const partsOf = new Map<string, number[]>();
+  for (const part of index.parts) {
+    for (const p of part.paths) partsOf.set(p, [...(partsOf.get(p) ?? []), part.n]);
+  }
+  /**
+   * H5: a file split into `sections` is covered only when every part holding a section was read;
+   * a file packed whole (or as directives) in several parts needs any one of them.
+   */
+  const readNow = (e: (typeof index.inventory)[number]): boolean => {
+    const parts = partsOf.get(e.path) ?? [];
+    if (e.inclusion === 'omitted' || parts.length === 0) return false;
+    return e.inclusion === 'sections'
+      ? parts.every((n) => read.has(n))
+      : parts.some((n) => read.has(n));
+  };
+  // Coverage carries over only under the same rubrics (id, version and hash): a file analysed
+  // under another rubric has not been analysed under this one.
+  const rubricKey = (rs: readonly { id: string; version: number; hash: string }[]) =>
+    rs
+      .map((r) => `${r.id}@${r.version}#${r.hash}`)
+      .sort()
+      .join('\n');
+  const sameRubrics = previous !== null && rubricKey(previous.rubrics) === rubricKey(index.rubrics);
   const coveredBefore = new Map(
-    (previous?.files ?? []).filter((f) => f.covered === true).map((f) => [f.path, f.contentHash]),
+    (sameRubrics ? previous.files : [])
+      .filter((f) => f.covered === true)
+      .map((f) => [f.path, f.contentHash]),
   );
   return {
     schemaVersion: ANALYSIS_SCHEMA_VERSION,
@@ -211,9 +240,7 @@ export function buildManifest(input: ManifestInput): Manifest {
         path: e.path,
         contentHash: e.contentHash,
         inclusion: e.inclusion,
-        covered:
-          (e.inclusion !== 'omitted' && readPaths.has(e.path)) ||
-          coveredBefore.get(e.path) === e.contentHash,
+        covered: readNow(e) || coveredBefore.get(e.path) === e.contentHash,
       })),
     partsCovered,
   };

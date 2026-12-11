@@ -404,6 +404,15 @@ export const AcceptedFindingSchema = FindingInSchema.extend({
     )
     .max(MAX_REPORTS)
     .optional(),
+  /**
+   * H5: the rubrics (`id`, `version`, file `hash`) the cited refs named when the finding was last
+   * validated, so a rubric edited without a version bump makes it `stale-rubric` even after a
+   * later analysis that did not report it again. Absent on findings stored before H5.
+   */
+  rubricHashes: z
+    .array(z.object({ id: ShortText, version: z.number().int().positive(), hash: Sha256 }))
+    .max(MAX_RUBRIC_REFS)
+    .optional(),
   state: z.enum(FINDING_STATES),
 });
 
@@ -561,6 +570,10 @@ export const RubricRuleSchema = z.object({
 
 /** How a rubric differs from the one the last analysis used (H5 `status`). */
 export const RUBRIC_CHANGES = ['version', 'content', 'added', 'removed'] as const;
+/** Rubric changes listed in a status response (`counts.rubricChanged` has the total). */
+export const MAX_RUBRIC_CHANGES = 100;
+/** A rubric id as shipped rubrics spell it (the id part of a `RubricRef`). */
+export const RUBRIC_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 /**
  * `GET /api/status` and `skills-visualizer status --json` (H4 minimal; H5 added fields, never
@@ -569,8 +582,10 @@ export const RUBRIC_CHANGES = ['version', 'content', 'added', 'removed'] as cons
 export const StatusResponseSchema = z.object({
   schemaVersion: SchemaVersion,
   /**
-   * `never`: no analysis stored; `stale`: a file, rubric or finding changed since; else `fresh`.
-   * Unanalysed files do not make it `stale` (nothing changed); see `upToDate`.
+   * `never`: no analysis stored; `stale`: a file or rubric changed since the latest analysis (H4
+   * also counted stale findings; H5 does not, since findings kept from earlier analyses stay
+   * stale after a complete re-run); else `fresh`. Unanalysed files do not make it `stale`
+   * (nothing changed); see `upToDate`.
    */
   state: z.enum(['never', 'fresh', 'stale']),
   /**
@@ -595,12 +610,14 @@ export const StatusResponseSchema = z.object({
     changed: Count,
     removed: Count,
     unanalyzed: Count.optional(),
+    rubricChanged: Count.optional(),
   }),
   /** H5: rubrics the last analysis used (or that apply now) that changed since. */
   rubricChanged: z
     .array(
       z.object({
-        id: ShortText,
+        /** A shipped-grammar rubric id; anything else is served as `redacted-rubric-<n>`. */
+        id: z.string().regex(RUBRIC_ID),
         change: z.enum(RUBRIC_CHANGES),
         /** Version the analysis used (absent for `added`). */
         analysed: z.number().int().positive().optional(),
@@ -608,7 +625,7 @@ export const StatusResponseSchema = z.object({
         shipped: z.number().int().positive().optional(),
       }),
     )
-    .max(MAX_PARTS)
+    .max(MAX_RUBRIC_CHANGES)
     .optional(),
   /** `stale` counts every finding not `current`; `staleRubric` (H5) the `stale-rubric` ones. */
   findings: z.object({
