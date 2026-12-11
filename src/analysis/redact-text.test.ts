@@ -19,6 +19,7 @@ describe('redactText', () => {
       `Authorization: Basic ${S}11`,
       `hook https://hooks.example.com/services/${S}12/x`,
       `opaque aB3dE5fG7hJ9kL1mN3pQ5rS7tU9`,
+      `mysql -u app -p${S}13 db`,
     ];
     const result = redactText(lines.join('\n'));
     expect(result.text).not.toContain('SENTINEL');
@@ -38,6 +39,7 @@ describe('redactText', () => {
       'Always use pnpm; never use npm.',
       'Read docs/conventions.md and https://example.com/docs/a-long-readable-path-segment.',
       'Session notes stay short.',
+      'find . -print -prune',
     ].join('\n');
     expect(redactText(text)).toEqual({ text, spans: [] });
   });

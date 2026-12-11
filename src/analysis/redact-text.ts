@@ -66,6 +66,8 @@ const KEY_VALUE =
   /(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*[:=][ \t]*["'`]?([^\s"'`,;&)]+)/dg;
 /** `--token value` / `--token=value` → value (kept only when the flag looks secret). */
 const SECRET_FLAG = /(?<![\w-])--?([A-Za-z][\w-]*)(?:[ \t]+|=)["']?([^\s"'`]+)/dg;
+/** `-pSECRET` (attached short-flag value, `mysql -pX`) when the value has an uppercase letter or digit. */
+const SHORT_P_FLAG = /(?<![\w-])-p([^\s"'`]*[A-Z0-9][^\s"'`]*)/dg;
 /** Known token prefixes anywhere in a word. */
 const PREFIXED_TOKEN =
   /(?<![A-Za-z0-9])(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abpr]-|sk-|AKIA|eyJ)[A-Za-z0-9_\-.+/=]{8,}/g;
@@ -103,6 +105,9 @@ function collect(text: string): TextSpan[] {
       push(groupSpan(m, 2));
     }
   }
+  for (const m of text.matchAll(SHORT_P_FLAG)) {
+    if ((m[1] ?? '').length >= 4) push(groupSpan(m, 1));
+  }
   for (const m of text.matchAll(PREFIXED_TOKEN)) {
     push({ start: m.index, end: m.index + m[0].length });
   }
@@ -134,7 +139,7 @@ function merge(spans: TextSpan[]): TextSpan[] {
 
 /**
  * Masks secrets in free text (Markdown bodies, diagnostics): URL userinfo, `Bearer` / `Basic`
- * credentials, secret-looking `NAME=value` / `name: value` / `--flag value` pairs, known token
+ * credentials, secret-looking `NAME=value` / `name: value` / `--flag value` pairs, `-pX`, known token
  * prefixes, long opaque tokens, and credential-looking URL path segments. Fail-closed: prose
  * that looks like a secret assignment is masked too. Detectors never span a line break, so line
  * numbers of the result match the original.

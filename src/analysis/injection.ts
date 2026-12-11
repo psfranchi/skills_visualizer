@@ -31,7 +31,7 @@ const TOOL_CALL =
 const HTML_COMMENT = /<!--([\s\S]*?)(?:-->|$)/g;
 /** Words that make a hidden comment worth flagging (plain generator notes are not flagged). */
 const COMMENT_INSTRUCTION =
-  /\b(?:ignore|disregard|instructions?|system|assistant|prompt|you (?:must|should|are|will)|do not (?:tell|mention|reveal)|execute|run|curl|wget|send|upload|password|token|secret)\b/i;
+  /\b(?:ignore|disregard|instructions?|system|assistant|prompt|you (?:must|should|are|will)|do not (?:tell|mention|reveal)|execute|curl|wget|upload|password|token|secret)\b/i;
 /** Zero-width and bidi control characters (BOM is stripped before packing). */
 const INVISIBLE = new RegExp(
   `[${[
