@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 // Vitest serves CSS imports empty unless listed in `test.css.include` (vitest.config.ts).
 import css from './styles.css?raw';
 import {
+  contrastRatio,
   EDGE_LABEL_ZOOM,
   ENGINE_COLORS,
   edgeConfidence,
@@ -39,6 +40,26 @@ describe('CSS tokens mirror the validated palettes', () => {
       }
     });
   }
+
+  for (const mode of ['light', 'dark'] as const) {
+    it(`${mode}: glyphs clear their contrast floors`, () => {
+      const t = blocks[mode];
+      const get = (name: string) => t.get(name) ?? '';
+      for (const severity of ['info', 'warning', 'error']) {
+        // Severity glyphs are 9 px text: WCAG text contrast.
+        expect(
+          contrastRatio(get(`--severity-ink-${severity}`), get(`--severity-${severity}`)),
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+      // Subagent role glyph / card fold are graphics on the node fill: 3:1.
+      expect(contrastRatio(get('--node-detail'), get('--node-fill'))).toBeGreaterThanOrEqual(3);
+    });
+  }
+
+  it('computes WCAG contrast', () => {
+    expect(contrastRatio('#000000', '#ffffff')).toBeCloseTo(21, 5);
+    expect(contrastRatio('#777777', '#777777')).toBe(1);
+  });
 
   it('dark theme overrides every colour token the light theme defines', () => {
     const shared = new Set(['--motion', '--font-sans', '--font-mono', '--canvas', '--node-halo']);
