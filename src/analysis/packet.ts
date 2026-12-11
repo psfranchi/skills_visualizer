@@ -28,6 +28,7 @@ import { REDACTED, redactText } from './redact-text';
 import { type LoadedRubric, rubricApplies } from './rubric';
 import {
   ANALYSIS_SCHEMA_VERSION,
+  COVERAGE_VERSION,
   type ContextStack,
   FINDING_KINDS,
   type Inclusion,
@@ -103,7 +104,11 @@ export interface Packet {
  * same `packetId`. Without that index the baseline is empty, so everything is packed.
  */
 export function coveredBaseline(manifest: Manifest, previousIndex?: PacketIndex | null): Baseline {
-  // Manifests written by `analyze submit` (H3) carry coverage per file, including files an
+  // Coverage from before H5 (a whole file counted as read when any part holding it was read)
+  // is not trusted: treat nothing as analysed, so the next run packs everything.
+  if (manifest.coverageVersion !== COVERAGE_VERSION)
+    return { files: [], rubrics: manifest.rubrics };
+  // Manifests written by `analyze submit` carry coverage per file, including files an
   // earlier analysis covered that this packet omitted as unchanged.
   if (manifest.files.some((f) => f.covered !== undefined)) {
     return {
@@ -227,6 +232,21 @@ interface Item {
 export function isPackableOwner(node: AgentNode, path: string): boolean {
   if (node.kind === 'script') return false;
   return node.kind !== 'file' || TEXT_FILE.test(path);
+}
+
+/**
+ * Whether `analyze prepare` packs this owner with these bytes (H5 `status` uses it for `added`):
+ * readable UTF-8, and for a referenced Markdown file at least one directive line to excerpt
+ * (a prose-only linked file is omitted). Same steps as `readItem` + `viewsFor`.
+ */
+export function wouldPack(node: AgentNode, path: string, bytes: Uint8Array): boolean {
+  if (!isPackableOwner(node, path)) return false;
+  const decoded = decodeUtf8Strict(bytes);
+  if (!decoded.ok) return false;
+  if (node.kind !== 'file') return true;
+  const mcp = isMcpConfigPath(path);
+  const packed = redactText(mcp ? redactMcpConfigText(decoded.text) : decoded.text).text;
+  return directiveLines(packed).length > 0;
 }
 
 /** One owning node per source path (first by kind priority, then id); directories and MCP servers skip. */
@@ -928,6 +948,18 @@ export async function preparePacket(
   }
 
   const contentParts = layout.parts;
+  // H5 coverage: the parts holding each layout block (not pair excerpts) per packed file.
+  const layoutParts = new Map<string, number[][]>();
+  for (const item of order) {
+    const v = views.get(item.node.id);
+    if (!v) continue;
+    layoutParts.set(
+      item.path,
+      v.layout.map((block) =>
+        contentParts.filter((p) => p.text.includes(block.text)).map((p) => p.n),
+      ),
+    );
+  }
   const header = partZero({
     packetId,
     nonce,
@@ -964,7 +996,10 @@ export async function preparePacket(
     toolVersion: options.toolVersion,
     budgetTokens,
     rubrics: rubrics.map((r) => r.ref),
-    inventory: items.map((i) => i.entry),
+    inventory: items.map((i) => {
+      const placed = i.entry.inclusion === 'omitted' ? undefined : layoutParts.get(i.path);
+      return placed ? { ...i.entry, layoutParts: placed } : i.entry;
+    }),
     stacks,
     pairs,
     parts: indexParts,

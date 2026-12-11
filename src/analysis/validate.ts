@@ -12,7 +12,7 @@ import {
 } from '../core';
 import { detectInjection } from './injection';
 import { REDACTED, redactText, type TextSpan } from './redact-text';
-import type { LoadedRubric } from './rubric';
+import { citedRubricHashes, type LoadedRubric } from './rubric';
 import {
   type AcceptedCitation,
   type AcceptedFinding,
@@ -371,25 +371,11 @@ export async function validateFindings(
           selfReported: true,
         },
       ],
-      rubricHashes: rubricHashesOf(finding.rubricRefs, index.rubrics),
+      rubricHashes: citedRubricHashes(finding.rubricRefs, index.rubrics),
       state: 'current',
     });
   }
   return { ok: true, envelope, accepted, rejected, warnings };
-}
-
-/** The packet rubrics (`id`, `version`, `hash`) that `refs` cite, sorted by id (H5). */
-function rubricHashesOf(
-  refs: readonly string[],
-  rubrics: readonly { id: string; version: number; hash: string }[],
-): { id: string; version: number; hash: string }[] {
-  const cited = new Set(
-    refs.map((ref) => `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`),
-  );
-  return rubrics
-    .filter((r) => cited.has(`${r.id}@${r.version}`))
-    .map(({ id, version, hash }) => ({ id, version, hash }))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 async function loadView(entry: InventoryEntry, read: ValidateOptions['read']): Promise<FileView> {

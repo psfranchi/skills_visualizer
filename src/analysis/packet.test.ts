@@ -407,6 +407,7 @@ describe('coveredBaseline', () => {
       runIds: ['r1'],
       rubrics: [],
       configHash: '0'.repeat(64),
+      coverageVersion: 2 as const,
       files: [
         { path: 'A.md', contentHash: '1'.repeat(64), inclusion: 'full' as const },
         { path: 'B.md', contentHash: '2'.repeat(64), inclusion: 'full' as const },
@@ -435,5 +436,8 @@ describe('coveredBaseline', () => {
     expect(coveredBaseline(manifest, index).files.map((f) => f.path)).toEqual(['A.md']);
     expect(coveredBaseline(manifest, null).files).toEqual([]);
     expect(coveredBaseline(manifest, { ...index, packetId: 'b'.repeat(64) }).files).toEqual([]);
+    // Coverage from before H5 (no coverageVersion) is not trusted.
+    const { coverageVersion: _v, ...old } = manifest;
+    expect(coveredBaseline(old, index).files).toEqual([]);
   });
 });

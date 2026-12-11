@@ -53,6 +53,8 @@ export const MAX_QUOTE_CHARS = 600;
 export const MAX_TITLE_CHARS = 120;
 export const MAX_RATIONALE_CHARS = 2000;
 export const MAX_RUBRIC_REFS = 16;
+/** Manifest coverage rules (H5): see `ManifestSchema.coverageVersion`. */
+export const COVERAGE_VERSION = 2;
 export const MAX_HOSTS = 16;
 /** Per-run reports kept on one finding (newest last). */
 export const MAX_REPORTS = 64;
@@ -136,6 +138,13 @@ export const InventoryEntrySchema = z.object({
   inclusion: z.enum(INCLUSIONS),
   omittedReason: z.string().max(500).optional(),
   flags: z.array(z.enum(INVENTORY_FLAGS)).max(INVENTORY_FLAGS.length),
+  /**
+   * H5: for each block that lays the file out for reading (the full text, the directives
+   * excerpt, or each section), the parts holding that exact block. Pair excerpts of a larger
+   * file are not listed: reading only an excerpt does not cover the file. Absent on packets
+   * written before H5 and on omitted files.
+   */
+  layoutParts: z.array(z.array(Count).max(MAX_PARTS)).max(MAX_PARTS).optional(),
 });
 
 export const ContextStackSchema = z.object({
@@ -518,6 +527,11 @@ export const ManifestSchema = z.object({
     .array(z.object({ id: ShortText, version: z.number().int().positive(), hash: Sha256 }))
     .max(MAX_PARTS),
   configHash: Sha256,
+  /**
+   * H5: how `files[].covered` was computed. `2` = every layout block of the file was in a read
+   * part, under the manifest's rubrics. Older manifests (absent) count as not covered.
+   */
+  coverageVersion: z.literal(COVERAGE_VERSION).optional(),
   files: z
     .array(
       z.object({
@@ -585,9 +599,10 @@ export const StatusResponseSchema = z.object({
    * `never`: no analysis stored; `stale`: a file or rubric changed since the latest analysis (H4
    * also counted stale findings; H5 does not, since findings kept from earlier analyses stay
    * stale after a complete re-run); else `fresh`. Unanalysed files do not make it `stale`
-   * (nothing changed); see `upToDate`.
+   * (nothing changed); see `upToDate`. `unreadable` (H5): the stored results exist but cannot
+   * be used (corrupt, oversized, half of a generation); nothing is served from them.
    */
-  state: z.enum(['never', 'fresh', 'stale']),
+  state: z.enum(['never', 'fresh', 'stale', 'unreadable']),
   /**
    * H5: `state` is `fresh` and no packed file is left unanalysed (the CLI exits 0 only then).
    * Optional so an H4-era response still parses.

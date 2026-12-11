@@ -3,9 +3,11 @@
 // layer. Annotation edges and badges are computed at serve time and never written to `graph.json`.
 // Pure: no node:* imports.
 import { type AgentEdge, type AgentGraph, isSecretBearingPath, type Severity } from '../core';
+import { citedRubricHashes } from './rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
+  COVERAGE_VERSION,
   type FindingState,
   MAX_HOSTS,
   MAX_LIST_ENTRIES,
@@ -111,6 +113,12 @@ export function mergeFindings(
   incoming: readonly AcceptedFinding[],
   index: PacketIndex,
   maxBytes: number = MAX_RESULTS_BYTES,
+  /**
+   * The rubrics of the manifest being replaced (H5 migration): a stored finding without
+   * `rubricHashes` (written before H5) is stamped with the hashes it was analysed under before
+   * that manifest is gone, so a later same-version rubric edit still makes it `stale-rubric`.
+   */
+  previousRubrics: readonly { id: string; version: number; hash: string }[] = [],
 ): MergeResult {
   const before = new Map(previous.map((f) => [f.id, f]));
   type Tag = 'added' | 'updated' | 'carried' | 'stale';
@@ -135,8 +143,10 @@ export function mergeFindings(
       },
     });
   }
-  for (const old of previous) {
-    if (merged.has(old.id)) continue;
+  for (const stored of previous) {
+    if (merged.has(stored.id)) continue;
+    const hashes = stored.rubricHashes ?? citedRubricHashes(stored.rubricRefs, previousRubrics);
+    const old = hashes.length > 0 ? { ...stored, rubricHashes: hashes } : stored;
     const state = findingStateFor(old, index);
     merged.set(old.id, {
       finding: { ...old, state },
@@ -207,8 +217,16 @@ export function buildManifest(input: ManifestInput): Manifest {
    * a file packed whole (or as directives) in several parts needs any one of them.
    */
   const readNow = (e: (typeof index.inventory)[number]): boolean => {
+    if (e.inclusion === 'omitted') return false;
+    // H5: every layout block (full text, excerpt or section; never a pair excerpt) must sit in
+    // a read part. Packets written before H5 have no placements: fall back to part paths.
+    if (e.layoutParts) {
+      return (
+        e.layoutParts.length > 0 && e.layoutParts.every((parts) => parts.some((n) => read.has(n)))
+      );
+    }
     const parts = partsOf.get(e.path) ?? [];
-    if (e.inclusion === 'omitted' || parts.length === 0) return false;
+    if (parts.length === 0) return false;
     return e.inclusion === 'sections'
       ? parts.every((n) => read.has(n))
       : parts.some((n) => read.has(n));
@@ -220,7 +238,11 @@ export function buildManifest(input: ManifestInput): Manifest {
       .map((r) => `${r.id}@${r.version}#${r.hash}`)
       .sort()
       .join('\n');
-  const sameRubrics = previous !== null && rubricKey(previous.rubrics) === rubricKey(index.rubrics);
+  // Coverage computed by older rules (whole file on any part) is not trusted either.
+  const sameRubrics =
+    previous !== null &&
+    previous.coverageVersion === COVERAGE_VERSION &&
+    rubricKey(previous.rubrics) === rubricKey(index.rubrics);
   const coveredBefore = new Map(
     (sameRubrics ? previous.files : [])
       .filter((f) => f.covered === true)
@@ -234,6 +256,7 @@ export function buildManifest(input: ManifestInput): Manifest {
     runIds: union(samePacket ? previous.runIds : [], [input.runId]).slice(-MAX_LIST_ENTRIES),
     rubrics: index.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
     configHash: input.configHash,
+    coverageVersion: COVERAGE_VERSION,
     files: index.inventory
       .filter((e) => !e.flags.includes('secret-bearing'))
       .map((e) => ({

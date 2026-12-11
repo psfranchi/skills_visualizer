@@ -38,6 +38,23 @@ export function rubricApplies(client: string, engines: ReadonlySet<string>): boo
   return client === 'cross-client' || client === 'agentskills' || engines.has(client);
 }
 
+/**
+ * The rubrics (`id`, `version`, `hash`) among `rubrics` that `refs` (`rubric/rule@version`)
+ * cite, sorted by id (H5: stored on each accepted finding).
+ */
+export function citedRubricHashes(
+  refs: readonly string[],
+  rubrics: readonly { id: string; version: number; hash: string }[],
+): { id: string; version: number; hash: string }[] {
+  const cited = new Set(
+    refs.map((ref) => `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`),
+  );
+  return rubrics
+    .filter((r) => cited.has(`${r.id}@${r.version}`))
+    .map(({ id, version, hash }) => ({ id, version, hash }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 export interface RubricRuleText {
   /** `rubric/rule@version`, as findings cite it. */
   ref: string;
