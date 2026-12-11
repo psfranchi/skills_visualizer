@@ -14,10 +14,13 @@
  * path (one cited file edited afterwards, so it is stale) and it adds the AI annotation layer,
  * the finding inspector with a highlighted span, a stale finding, the client lens, and the
  * context stack with AI arcs. `--only h4` takes just those.
+ * UI5: target `synthetic:<n>` serves a generated repository of about n agent files (canvas
+ * renderer): `--only ui5` takes its overview, a focused selection and the export dialog; for
+ * `fixture:conflicts-basic` it takes the exported SVG as rendered.
  *
  * Chromium: absolute `CHROMIUM_PATH`, else `/snap/bin/chromium` (verified executable). When
  * none is found the script prints a note and exits 0, so it never fails a machine without a
- * browser. The browser only reaches the local server (other origins aborted, service workers
+ * browser (`--require-browser`, used in CI, makes that an error). The browser only reaches the local server (other origins aborted, service workers
  * blocked); the auth token goes in as a cookie, never in a URL, and is redacted from errors.
  *
  * Runs under tsx (`pnpm shots`) so it can import the TypeScript server and fixture helpers.
@@ -38,10 +41,17 @@ const NESTED_DIRS = { 'conflicts-basic': 'packages/api', repo: 'src/web' };
 const CLIENTS = ['claude', 'codex', 'cursor'];
 
 function parseArgs(argv) {
-  const options = { build: true, out: path.join(REPO, 'shots'), targets: [], only: null };
+  const options = {
+    build: true,
+    out: path.join(REPO, 'shots'),
+    targets: [],
+    only: null,
+    requireBrowser: false,
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--no-build') options.build = false;
+    else if (arg === '--require-browser') options.requireBrowser = true;
     else if (arg === '--only') options.only = argv[++i] ?? null;
     else if (arg === '--out') options.out = path.resolve(argv[++i] ?? 'shots');
     else options.targets.push(arg);
@@ -118,11 +128,22 @@ async function isolatedContext(browser, server, colorScheme) {
 
 function slug(target) {
   if (target.startsWith('fixture:')) return target.slice('fixture:'.length);
+  if (target.startsWith('synthetic:')) return `synthetic-${target.slice('synthetic:'.length)}`;
   const base = path.basename(path.resolve(REPO, target));
   return target === '.' ? 'repo' : base.replace(/[^\w.-]+/g, '-');
 }
 
 async function resolveTarget(target) {
+  if (target.startsWith('synthetic:')) {
+    const files = Number(target.slice('synthetic:'.length));
+    if (!Number.isInteger(files) || files < 10 || files > 20_000) {
+      throw new Error(`synthetic:<n> needs 10 ≤ n ≤ 20000, got ${target}`);
+    }
+    const { materializeFiles } = await import('../src/test-support/fixtures.ts');
+    const { syntheticRepoFiles } = await import('../src/test-support/synthetic-repo.ts');
+    const root = await materializeFiles(syntheticRepoFiles({ files }), 'synthetic');
+    return { root, synthetic: true, cleanup: () => rm(root, { recursive: true, force: true }) };
+  }
   if (!target.startsWith('fixture:')) return { root: path.resolve(REPO, target), cleanup: null };
   const { materializeFixture } = await import('../src/test-support/fixtures.ts');
   const name = target.slice('fixture:'.length);
@@ -170,6 +191,114 @@ async function shootFindings(page, server, shot) {
     '.context-view .stack .finding-arc',
   );
   await shot('-h4-context');
+}
+
+/** Captures blob downloads in the page (works with confined browsers that cannot write /tmp). */
+async function captureDownloads(page) {
+  await page.evaluate(() => {
+    window.__exports = [];
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (!this.download) return click.call(this);
+      const name = this.download;
+      fetch(this.href)
+        .then((r) => r.text())
+        .then((text) => window.__exports.push({ name, text }));
+    };
+  });
+}
+
+/** Centre (client px) and id of a node proxy near the canvas centre that has a long load path. */
+async function centralProxy(page) {
+  return page.evaluate(() => {
+    const frame = document.querySelector('svg.graph-canvas')?.getBoundingClientRect();
+    if (!frame) return null;
+    const cx = frame.left + frame.width / 2;
+    const cy = frame.top + frame.height / 2;
+    let best = null;
+    // The last rule of a package: its load path runs back through the rule chain to AGENTS.md.
+    const candidates = [...document.querySelectorAll('.graph-canvas g.node.kind-rule')].filter(
+      (el) => el.getAttribute('data-node-id')?.endsWith('-rule-3.mdc'),
+    );
+    for (const el of candidates) {
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      // Inside the canvas, clear of the zoom buttons and the minimap (top / bottom right).
+      if (
+        x < frame.left + 60 ||
+        x > frame.right - 240 ||
+        y < frame.top + 60 ||
+        y > frame.bottom - 60
+      )
+        continue;
+      const d = Math.hypot(x - cx, y - cy);
+      if (!best || d < best.d) best = { id: el.getAttribute('data-node-id'), x, y, d };
+    }
+    return best;
+  });
+}
+
+/** UI5 shots of a synthetic repository (canvas renderer): overview, selection, export dialog. */
+async function shootScale(page, server, shot) {
+  await page.goto('about:blank');
+  await page.goto(server.url);
+  await page.waitForSelector('.graph-canvas[data-renderer=canvas] g.node', { timeout: 60_000 });
+  await page.waitForFunction(() => performance.getEntriesByName('sv-canvas-first-draw').length > 0);
+  await page.mouse.move(0, 0);
+  await page.waitForTimeout(SETTLE_MS);
+  await shot('-ui5-overview');
+  // Zoom into the middle, select a skill: focus dims the rest, the load path stays bright.
+  const frame = await page.locator('svg.graph-canvas').boundingBox();
+  if (frame) {
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
+    for (let i = 0; i < 8; i++) {
+      await page.mouse.wheel(0, -200);
+      await page.waitForTimeout(40);
+    }
+  }
+  await page.waitForTimeout(400);
+  const target = await centralProxy(page);
+  if (target) {
+    await page.mouse.click(target.x, target.y);
+    await page.waitForTimeout(400);
+    // Hover it too: the hover card comes from the quadtree hit.
+    await page.mouse.move(target.x + 1, target.y);
+    await page.waitForSelector('.hover-card', { timeout: 5_000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    await shot('-ui5-selected');
+  }
+  await page.mouse.move(0, 0);
+  await captureDownloads(page);
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.waitForSelector('dialog.export-dialog[open]');
+  await page.getByRole('button', { name: 'Graph JSON', exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector('.export-status')?.textContent?.startsWith('Saved '),
+    null,
+    { timeout: 60_000 },
+  );
+  await shot('-ui5-export');
+  await page.keyboard.press('Escape');
+}
+
+/** UI5: the SVG export of a small fixture, rendered on its own (what the file looks like). */
+async function shootExportResult(page, server, shot) {
+  await page.goto('about:blank');
+  await page.goto(server.url);
+  await page.waitForSelector('.graph-canvas g.node');
+  await page.waitForTimeout(SETTLE_MS);
+  await captureDownloads(page);
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('export as svg');
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => window.__exports.length > 0, null, { timeout: 60_000 });
+  const svg = await page.evaluate(() => window.__exports[0].text);
+  await page.setContent(
+    `<body style="margin:0;display:grid;place-items:center;min-height:100vh;background:#7f7f7f">${svg.replace(/^<\?xml[^>]*>/, '')}</body>`,
+  );
+  await page.waitForTimeout(200);
+  await shot('-ui5-export-svg');
 }
 
 /**
@@ -224,7 +353,7 @@ async function openHash(page, server, hash, ready) {
 async function shootTarget(browser, target, stateDir, options, written) {
   const steps = [];
   try {
-    const { root, seeded, cleanup } = await resolveTarget(target);
+    const { root, seeded, synthetic, cleanup } = await resolveTarget(target);
     if (cleanup) steps.push(cleanup);
     const server = await startServer({ root, port: 0, stateDir });
     secrets.add(server.token);
@@ -239,6 +368,14 @@ async function shootTarget(browser, target, stateDir, options, written) {
         await page.screenshot({ path: file });
         written.push(file);
       };
+      if (synthetic) {
+        await shootScale(page, server, shot);
+        continue;
+      }
+      if (options.only === 'ui5') {
+        await shootExportResult(page, server, shot);
+        continue;
+      }
       if (seeded) await shootFindings(page, server, shot);
       if (options.only === 'h4') continue;
       await freshPage(page, server);
@@ -347,6 +484,8 @@ async function main() {
   const options = parseArgs(process.argv.slice(2));
   const executablePath = chromiumPath();
   if (!executablePath) {
+    if (options.requireBrowser)
+      throw new Error('shots: no Chromium found and --require-browser given.');
     console.log('shots: no Chromium found (set CHROMIUM_PATH to an absolute path); skipping.');
     return;
   }

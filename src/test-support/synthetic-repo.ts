@@ -78,7 +78,8 @@ export function syntheticRepoFiles(options: SyntheticRepoOptions = {}): Map<stri
     const word = dir.split('/').at(-1) ?? dir;
     const rules = [0, 1, 2, 3].map((r) => `.cursor/rules/${word}-rule-${r}.mdc`);
     const skills = [0, 1, 2, 3].map((s) => `.cursor/skills/${word}-skill-${s}/SKILL.md`);
-    const neighbour = pkgDirs[(p + 1 + Math.floor(random() * 5)) % pkgDirs.length] as string;
+    // The next package of the same area: a link across clusters that stays local.
+    const neighbour = pkgDirs[(p + AREAS.length) % pkgDirs.length] as string;
     const up = dir
       .split('/')
       .map(() => '..')
