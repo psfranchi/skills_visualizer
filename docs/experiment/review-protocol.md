@@ -8,14 +8,14 @@ Status: v1, 2026-12-11 (owner direction). This repo is a product **and** an expe
 2. **Checking fixes is narrow.** Once a deep review has produced a finding list, checking that each item was fixed and nothing regressed is bounded work, so a cheaper model may do it.
 3. **The author fixes.** The builder model fixes its own PR locally. That keeps authorship clear and puts the author's learning into the same context.
 4. **Bounded.** At most 3 review rounds. If still blocked, stop and ask the owner. No open-ended loops.
-5. **Quota-aware.** `ai-quota advise --json` decides whether Codex is usable. `verdict: ok` → use it. `low` (incl. pace `will_run_out`) or `out` → fall back. `headroom_pct` is what is **left** (100 − used%); `low` can be a pace forecast while plenty is left.
+5. **Use Codex a lot (owner, 2026-12-11), quota-aware.** `ai-quota advise --json`: Codex is usable when `verdict` is `ok`, **or** `low` only because of pace (`pace: will_run_out`) with `headroom_pct` ≥ 30. It is skipped only when `out`, or `headroom_pct` < 30. `headroom_pct` is what is **left** (100 − used%). Prefer Codex as the R1 deep reviewer of Claude builds, and as the builder for some phases so Claude reviews it (we want data on both directions).
 
 ## Roles per PR
 
 | Step | Who | Scope |
 | --- | --- | --- |
 | Build | **Author A**: Opus for design-heavy phases; Sonnet allowed for routine or mechanical work (it is cheaper and keeps a stronger reviewer available) | PR + `Built-by: <engine>/<model>` in the body |
-| R1 deep review | **Strongest model ≠ A's family**: Codex (high reasoning) if `ok`. Otherwise: A = Sonnet → Opus; A = Opus → Opus in a **fresh context with the adversarial brief**, plus a Sonnet second opinion (logged as `same-family`) | Whole PR diff + plan acceptance criteria. Security pass by the same deep model when the PR touches hooks, config, the server, secret paths, auth or the CLI that runs on user repos |
+| R1 deep review | **Strongest model ≠ A's family**: Codex (high reasoning) when usable (rule 5). Otherwise: A = Sonnet → Opus; A = Opus → Opus in a **fresh context with the adversarial brief**, plus a Sonnet second opinion (logged as `same-family`) | Whole PR diff + plan acceptance criteria. Security pass by the same deep model when the PR touches hooks, config, the server, secret paths, auth or the CLI that runs on user repos |
 | Fix | **A** | Critical/High always; Medium when cheap; each rejected finding gets a written reason in the PR |
 | R2 fix check | **Cheaper model ≠ A** (Sonnet, or Codex at low reasoning) | Only the fix delta + the R1 finding list: FIXED / NOT FIXED / DISPUTED per item, plus regressions in the delta |
 | Escalation | Back to the **R1 deep reviewer** for R3 | When R2 says NOT FIXED or DISPUTED on a Critical/High, or the fix delta is large (> 200 changed lines) |
