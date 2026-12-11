@@ -62,16 +62,15 @@ const SCHEMELESS_USERINFO = /(?<![\w/:.-])[A-Za-z0-9_.-]+:([^\s:@/]+)@(?=[\w([])
 /** `Bearer X` / `Basic X` → X. */
 const AUTH_SCHEME = /\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})/dgi;
 /**
- * `NAME=value`, `name: value`, `"name": "value"`, `name: 'a b c'` → the complete value (kept
- * only when NAME looks secret). Quoted values run to the closing quote on the same line.
+ * `NAME=` / `name:` / `"name":` — key and separator only. The value is read in code only for
+ * secret-looking keys, so a non-secret value never hides a later `token=…` in the same line.
  */
-const KEY_VALUE =
-  /(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*([:=])[ \t]*(?:"([^"\n]*)"?|'([^'\n]*)'?|`([^`\n]*)`?|([^\s"'`,;&)]+))/dg;
+const KEY_SEP = /(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*([:=])[ \t]*/dg;
 /** `secret_key: |` / `password: >-` / `token:` at end of line → a YAML block or nested value follows. */
 const BLOCK_START =
-  /^([ \t]*)(?:-[ \t]+)?["']?([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*:[ \t]*(?:[|>][-+0-9]*)?[ \t]*(?:#.*)?$/;
-/** `--token value` / `--token=value` → value (kept only when the flag looks secret). */
-const SECRET_FLAG = /(?<![\w-])--?([A-Za-z][\w-]*)(?:[ \t]+|=)["']?([^\s"'`]+)/dg;
+  /^([ \t]*)(?:-[ \t]+)?["']?([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*:[ \t]*(?:[|>][-+0-9]*[ \t]*)?(?:#.*)?$/;
+/** `--token value` / `--token=value` — flag and separator; the value is read in code. */
+const SECRET_FLAG = /(?<![\w-])--?([A-Za-z][\w-]*)(?:[ \t]+|=)/dg;
 /** `-pSECRET` (attached short-flag value, `mysql -pX`); masked when it has an uppercase letter or digit. */
 const SHORT_P_FLAG = /(?<![\w-])-p([^\s"'`]+)/dg;
 /** Known token prefixes anywhere in a word. */
@@ -95,25 +94,54 @@ function groupSpan(match: RegExpExecArray, group: number, base: number): TextSpa
   return range ? { start: base + range[0], end: base + range[1] } : null;
 }
 
+const UNQUOTED_END = /[\s"'`,;&)]/;
+
+/**
+ * The value starting at `start`: a quoted value runs to its closing quote (backslash escapes,
+ * and `''` inside single quotes, do not close it) or the end of the line; an unquoted value runs
+ * to whitespace or `"'`,;&)`.
+ */
+function readValue(line: string, start: number): { start: number; end: number; quoted: boolean } {
+  const quote = line.charAt(start);
+  if (quote === '"' || quote === "'" || quote === '`') {
+    let i = start + 1;
+    while (i < line.length) {
+      const ch = line.charAt(i);
+      if (ch === '\\' && quote !== "'") i += 2;
+      else if (ch === quote && quote === "'" && line.charAt(i + 1) === "'") i += 2;
+      else if (ch === quote) break;
+      else i++;
+    }
+    return { start: start + 1, end: Math.min(i, line.length), quoted: true };
+  }
+  let end = start;
+  while (end < line.length && !UNQUOTED_END.test(line.charAt(end))) end++;
+  return { start, end, quoted: false };
+}
+
 /** Spans in one line (no line break inside); `base` is the line's offset in the text. */
 function collectLine(line: string, base: number, push: (span: TextSpan | null) => void): void {
   for (const m of line.matchAll(URL_USERINFO)) push(groupSpan(m, 1, base));
   for (const m of line.matchAll(SCHEMELESS_USERINFO)) push(groupSpan(m, 1, base));
   for (const m of line.matchAll(AUTH_SCHEME)) push(groupSpan(m, 1, base));
-  for (const m of line.matchAll(KEY_VALUE)) {
-    const [, key = '', separator] = m;
-    if (!SECRET_NAME.test(key)) continue;
-    const group = [3, 4, 5, 6].find((g) => m[g] !== undefined) ?? 6;
-    const value = m[group] ?? '';
-    // Quoted and `=` values are syntax, not prose: mask any non-placeholder value.
-    const minLength = group !== 6 || separator === '=' ? 1 : 4;
-    if (secretValue(value, minLength)) push(groupSpan(m, group, base));
+  // Secret values are masked to their end; keys inside an already-masked value are skipped,
+  // which keeps the scan linear.
+  let maskedUntil = 0;
+  const secretAt = (start: number, minUnquoted: number) => {
+    if (start < maskedUntil) return;
+    const value = readValue(line, start);
+    const text = line.slice(value.start, value.end);
+    if (secretValue(text, value.quoted ? 1 : minUnquoted)) {
+      push({ start: base + value.start, end: base + value.end });
+      maskedUntil = value.end;
+    }
+  };
+  for (const m of line.matchAll(KEY_SEP)) {
+    if (SECRET_NAME.test(m[1] ?? '')) secretAt(m.index + m[0].length, m[2] === '=' ? 1 : 4);
   }
   for (const m of line.matchAll(SECRET_FLAG)) {
-    const [, name = '', value = ''] = m;
-    if (SECRET_NAME.test(name) && !value.startsWith('-') && secretValue(value)) {
-      push(groupSpan(m, 2, base));
-    }
+    const at = m.index + m[0].length;
+    if (SECRET_NAME.test(m[1] ?? '') && line.charAt(at) !== '-') secretAt(at, 4);
   }
   for (const m of line.matchAll(SHORT_P_FLAG)) {
     const value = m[1] ?? '';

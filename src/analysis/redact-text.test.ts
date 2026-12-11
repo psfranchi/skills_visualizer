@@ -70,6 +70,24 @@ describe('redactText: syntax-aware values', () => {
     expect(out).toContain('user=me');
   });
 
+  it('finds secrets inside non-secret values: quoted fields and URL values', () => {
+    const text = [
+      `note: "see token=${S}N1 here"`,
+      `url: https://api.example.com/v1?token=${S}N2&x=1`,
+      `endpoint="https://h/x?api_key=${S}N3"`,
+    ].join('\n');
+    expect(redactText(text).text).not.toContain('SENTINEL');
+  });
+
+  it('masks quoted values through escaped quotes', () => {
+    const text = [
+      `password: "abc\\"${S}E1\\" tail"`,
+      `secret: 'it''s ${S}E2'`,
+      `{"apiKey": "x\\"${S}E3"}`,
+    ].join('\n');
+    expect(redactText(text).text).not.toContain('SENTINEL');
+  });
+
   it('masks YAML block scalars and nested values under secret keys', () => {
     const text = [
       'config:',
@@ -100,6 +118,12 @@ describe('redactText: performance', () => {
       'x://'.repeat(100_000),
       'a:b'.repeat(130_000),
       'token='.repeat(60_000),
+      `a:${' '.repeat(400_000)}x`,
+      `token: |${' '.repeat(400_000)}x`,
+      `- "k"${' \t'.repeat(200_000)}`,
+      `password: "${'x\\'.repeat(130_000)}`,
+      `note: "${'token='.repeat(60_000)}`,
+      'a=a'.repeat(130_000),
     ];
     for (const line of shapes) {
       const started = performance.now();
