@@ -1,13 +1,14 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { MIN_BUDGET_TOKENS, preparePacket } from '../analysis/packet';
+import { estimateTokens, MIN_BUDGET_TOKENS, preparePacket } from '../analysis/packet';
 import { MAX_LIST_ENTRIES } from '../analysis/schema';
 import { TOOL_VERSION } from '../analysis/version';
 import { AgentGraphSchema, publicGraph } from '../core';
 import { scan } from '../scanner';
 import {
   loadShippedRubrics,
-  readManifestFiles,
+  PACKET_DIR,
+  readBaseline,
   STATE_DIR,
   writePacket,
 } from '../server/node/analysis-store';
@@ -141,8 +142,8 @@ async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
   }
   const root = path.resolve(io.cwd, parsed.dir);
   const source = await LocalFileSource.open(root);
-  const previous = parsed.changedOnly ? await readManifestFiles(root) : undefined;
-  if (previous === null) {
+  const baseline = parsed.changedOnly ? await readBaseline(root) : undefined;
+  if (baseline === null) {
     io.stderr('analyze prepare: no previous analysis (manifest.json); packing every file.');
   }
   const packet = await preparePacket(source, {
@@ -150,20 +151,34 @@ async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
     rubrics: await loadShippedRubrics(),
     ...(parsed.budget === undefined ? {} : { budgetTokens: parsed.budget }),
     ...(parsed.maxPairs === undefined ? {} : { maxPairs: parsed.maxPairs }),
-    ...(previous ? { previous } : {}),
+    ...(baseline ? { baseline } : {}),
   });
   await writePacket(root, packet);
+  if (packet.baselineDiscarded) {
+    io.stderr(`analyze prepare: ${packet.baselineDiscarded}; packing every file.`);
+  }
   const { index } = packet;
-  const tokensTotal = index.parts.reduce((sum, p) => sum + p.tokensEst, 0);
+  const indexTokensEst = estimateTokens(`${JSON.stringify(index, null, 2)}\n`);
+  const tokensTotal = index.parts.reduce((sum, p) => sum + p.tokensEst, indexTokensEst);
   const summary = {
     packetId: index.packetId,
-    dir: `${STATE_DIR}/packet`,
+    dir: `${STATE_DIR}/${PACKET_DIR}`,
     parts: index.parts.map((p) => ({ file: p.file, tokensEst: p.tokensEst })),
+    indexTokensEst,
     pairs: index.pairs.length,
+    pairsCapped: packet.pairsCapped,
     omitted: index.inventory.filter((e) => e.inclusion === 'omitted').length,
     tokensTotal,
   };
   io.stdout(`${JSON.stringify(summary, null, 2)}\n`);
+  if (indexTokensEst > index.budgetTokens) {
+    io.stderr(
+      `analyze prepare: index.json (~${indexTokensEst} tokens) is over the part budget; read part-000.md, which carries the same inventory and pairs within budget.`,
+    );
+  }
+  if (packet.pairsCapped) {
+    io.stderr('analyze prepare: pair comparison hit its cap; some candidate pairs may be missing.');
+  }
   io.stderr(
     `analyze prepare: ${index.parts.length} part(s), ~${tokensTotal} tokens to read, ` +
       `${summary.pairs} pair(s), ${summary.omitted} file(s) omitted → ${STATE_DIR}/packet/`,

@@ -127,7 +127,6 @@ describe('end to end: analysis packet never carries secrets', () => {
       expect(out.join('') + err.join('')).not.toContain(LEAK_MARKER);
       const state = path.join(repo, '.skills-visualizer');
       const files = [
-        path.join(state, 'graph.json'),
         ...(await readdir(path.join(state, 'packet'))).map((f) => path.join(state, 'packet', f)),
       ];
       expect(files.filter((f) => f.endsWith('.md')).length).toBeGreaterThanOrEqual(2);

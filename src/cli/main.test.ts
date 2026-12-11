@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -163,16 +163,22 @@ describe('analyze prepare command', () => {
       packetId: index.packetId,
       dir: '.skills-visualizer/packet',
       parts: index.parts.map((p) => ({ file: p.file, tokensEst: p.tokensEst })),
+      indexTokensEst: expect.any(Number),
       pairs: index.pairs.length,
+      pairsCapped: false,
       omitted: 0,
-      tokensTotal: index.parts.reduce((sum, p) => sum + p.tokensEst, 0),
+      tokensTotal: index.parts.reduce((sum, p) => sum + p.tokensEst, summary.indexTokensEst),
     });
+    expect(summary.indexTokensEst).toBeGreaterThan(0);
     expect(index.toolVersion).toBe(TOOL_VERSION);
     expect((await readdir(path.join(state, 'packet'))).sort()).toEqual([
+      'graph.json',
       'index.json',
       ...index.parts.map((p) => p.file),
     ]);
-    const written = JSON.parse(await readFile(path.join(state, 'graph.json'), 'utf8'));
+    // One published generation, no staging or retired directories left behind.
+    expect((await readdir(state)).sort()).toEqual(['.gitignore', 'packet']);
+    const written = JSON.parse(await readFile(path.join(state, 'packet', 'graph.json'), 'utf8'));
     expect(written.schemaVersion).toBe(1);
     expect(JSON.stringify(written)).not.toContain('frontmatter');
     expect(await readFile(path.join(state, '.gitignore'), 'utf8')).toBe(
@@ -206,7 +212,7 @@ describe('analyze prepare command', () => {
         analyzedAt: '2026-12-11T10:00:00.000Z',
         packetId: index.packetId,
         runIds: ['run-1'],
-        rubrics: [],
+        rubrics: index.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
         configHash: '0'.repeat(64),
         files: index.inventory.map((e) => ({
           path: e.path,
@@ -222,7 +228,11 @@ describe('analyze prepare command', () => {
     expect(summary.parts).toHaveLength(1);
     expect(summary.omitted).toBe(index.inventory.length);
     // Fewer, stale part files are removed.
-    expect(await readdir(path.join(state, 'packet'))).toEqual(['index.json', 'part-000.md']);
+    expect((await readdir(path.join(state, 'packet'))).sort()).toEqual([
+      'graph.json',
+      'index.json',
+      'part-000.md',
+    ]);
     await rm(path.join(state, 'manifest.json'));
   });
 
@@ -233,16 +243,50 @@ describe('analyze prepare command', () => {
       await symlink(other, path.join(linked, '.skills-visualizer'));
       const { io, err } = captureIo(linked);
       expect(await run(['analyze', 'prepare'], io)).toBe(1);
-      expect(err.join('')).toContain('not a plain directory');
+      expect(err.join('')).toContain('not a private plain directory');
       expect(await readdir(other)).toEqual([]);
     } finally {
       await rm(other, { recursive: true, force: true });
       await rm(linked, { recursive: true, force: true });
     }
+    const shared = await materializeFixture('conflicts-basic');
+    try {
+      await mkdir(path.join(shared, '.skills-visualizer'), { mode: 0o777 });
+      await chmod(path.join(shared, '.skills-visualizer'), 0o777);
+      const { io, err } = captureIo(shared);
+      expect(await run(['analyze', 'prepare'], io)).toBe(1);
+      expect(err.join('')).toContain('not a private plain directory');
+    } finally {
+      await rm(shared, { recursive: true, force: true });
+    }
     const usage = captureIo(repo);
     expect(await run(['analyze'], usage.io)).toBe(2);
     expect(await run(['analyze', 'submit', 'x.json'], usage.io)).toBe(2);
     expect(usage.err.join('')).toContain('Usage:');
+  });
+});
+
+describe('analyze prepare --changed-only manifest reading', () => {
+  it('ignores a symlinked or oversized manifest', async () => {
+    const repo = await materializeFixture('conflicts-basic');
+    const outside = await mkdtemp(path.join(tmpdir(), 'sv-manifest-'));
+    try {
+      expect(await run(['analyze', 'prepare'], captureIo(repo).io)).toBe(0);
+      const state = path.join(repo, '.skills-visualizer');
+      await writeFile(path.join(outside, 'manifest.json'), '{}');
+      await symlink(path.join(outside, 'manifest.json'), path.join(state, 'manifest.json'));
+      const linked = captureIo(repo);
+      expect(await run(['analyze', 'prepare', '--changed-only'], linked.io)).toBe(0);
+      expect(linked.err.join('')).toContain('no previous analysis');
+      await rm(path.join(state, 'manifest.json'));
+      await writeFile(path.join(state, 'manifest.json'), ' '.repeat(16 * 1024 * 1024 + 1));
+      const big = captureIo(repo);
+      expect(await run(['analyze', 'prepare', '--changed-only'], big.io)).toBe(0);
+      expect(big.err.join('')).toContain('no previous analysis');
+    } finally {
+      await rm(repo, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });
 

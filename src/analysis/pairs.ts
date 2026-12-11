@@ -59,6 +59,11 @@ export interface RankPairsOptions {
   /** Effective stacks (H2.5); nodes sharing a stack get `same-stack`. Empty until H2.5. */
   stacks?: readonly ContextStack[];
   maxPairs?: number;
+  /**
+   * `--changed-only`: only pairs with at least one side in this set are found, and those are
+   * compared first, so the visit cap never spends its budget on unchanged-only pairs.
+   */
+  focus?: ReadonlySet<string>;
 }
 
 export interface RankPairsResult {
@@ -218,8 +223,10 @@ export function rankPairs(
   const nodes = [...candidates].sort((x, y) => compare(x.nodeId, y.nodeId));
   const ids = new Set(nodes.map((n) => n.nodeId));
   const reasons = new Map<string, Set<PairReason>>();
+  const focus = options.focus;
   const add = (x: string, y: string, reason: PairReason) => {
     if (x === y || !ids.has(x) || !ids.has(y)) return;
+    if (focus && !focus.has(x) && !focus.has(y)) return;
     const key = pairKey(x, y);
     const set = reasons.get(key) ?? new Set<PairReason>();
     set.add(reason);
@@ -256,17 +263,32 @@ export function rankPairs(
   const prepared = nodes.map(prepare);
   let visits = 0;
   let visitsCapped = false;
-  outer: for (let i = 0; i < prepared.length; i++) {
-    for (let j = i + 1; j < prepared.length; j++) {
-      if (visits >= MAX_PAIR_VISITS) {
-        visitsCapped = true;
-        break outer;
+  const visit = (i: number, j: number): boolean => {
+    if (visits >= MAX_PAIR_VISITS) {
+      visitsCapped = true;
+      return false;
+    }
+    visits++;
+    const x = prepared[i];
+    const y = prepared[j];
+    if (x && y) for (const reason of textReasons(x, y)) add(x.c.nodeId, y.c.nodeId, reason);
+    return true;
+  };
+  if (focus) {
+    // Focus nodes against everything else; a pair of two focus nodes is visited once.
+    const inFocus = prepared.map((p) => focus.has(p.c.nodeId));
+    outer: for (let i = 0; i < prepared.length; i++) {
+      if (!inFocus[i]) continue;
+      for (let j = 0; j < prepared.length; j++) {
+        if (j === i || (inFocus[j] && j < i)) continue;
+        if (!visit(Math.min(i, j), Math.max(i, j))) break outer;
       }
-      visits++;
-      const x = prepared[i];
-      const y = prepared[j];
-      if (!x || !y) continue;
-      for (const reason of textReasons(x, y)) add(x.c.nodeId, y.c.nodeId, reason);
+    }
+  } else {
+    outer: for (let i = 0; i < prepared.length; i++) {
+      for (let j = i + 1; j < prepared.length; j++) {
+        if (!visit(i, j)) break outer;
+      }
     }
   }
 
