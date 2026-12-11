@@ -121,7 +121,7 @@ function frontmatterRange(text: string): { start: number; end: number } | undefi
 }
 
 /** Offset where the body starts (after frontmatter, if any). */
-function bodyStart(text: string): number {
+export function bodyStart(text: string): number {
   return frontmatterRange(text)?.end ?? 0;
 }
 
@@ -159,6 +159,11 @@ export function jaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number 
 
 function keySet(map: ReadonlyMap<string, number>): Set<string> {
   return new Set(map.keys());
+}
+
+/** Body word 5-gram shingles (same normalization as the near-duplicate check). */
+export function shingleSet(text: string): Set<string> {
+  return keySet(shingles(text));
 }
 
 function percent(value: number): string {
@@ -324,7 +329,8 @@ function duplicateInstructions(entries: readonly TextEntry[], out: Collector): S
   return pairs;
 }
 
-function descriptionTokens(description: string): Set<string> {
+/** Description words, lowercased, stopwords removed (same as the skill-description check). */
+export function descriptionTokens(description: string): Set<string> {
   return new Set((description.match(WORD) ?? []).map(token).filter((w) => !STOPWORDS.has(w)));
 }
 
