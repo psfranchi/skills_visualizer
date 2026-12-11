@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { looksLikeOpaqueToken, REDACTED, redactText } from './redact-text';
+import { looksLikeOpaqueToken, MAX_PARSED_LINE_CHARS, REDACTED, redactText } from './redact-text';
 
 const S = 'SENTINEL-NOT-A-SECRET-RT';
 
@@ -106,6 +106,51 @@ describe('redactText: syntax-aware values', () => {
     expect(out).not.toContain('user: app');
     expect(out).toContain('  name: visible');
     expect(out.split('\n')).toHaveLength(10);
+  });
+});
+
+describe('redactText: arbiter acceptance (PR #10)', () => {
+  it('--password samplevalue token=othervalue leaks neither value', () => {
+    const out = redactText('--password samplevalue token=othervalue').text;
+    expect(out).not.toContain('samplevalue');
+    expect(out).not.toContain('othervalue');
+  });
+
+  it('--password abc,defgh leaks no part of the value', () => {
+    const out = redactText('run --password abc,defgh --verbose').text;
+    expect(out).not.toMatch(/abc|defgh/);
+    expect(out).toBe(`run --password ${REDACTED} --verbose`);
+  });
+
+  it('50k repetitions of token=<x finish under 200 ms with no leak', () => {
+    const line = `${'token=<x'.repeat(50_000)} SENTINEL-NOT-A-SECRET-RTX`;
+    const started = performance.now();
+    const out = redactText(line).text;
+    expect(performance.now() - started).toBeLessThan(200);
+    expect(out).not.toContain('SENTINEL');
+    expect(out).toBe(REDACTED);
+  });
+
+  it('masks single-quoted JS values through an escaped apostrophe', () => {
+    const out = redactText(`const password = 'it\\'s ${S}JS1 here';`).text;
+    expect(out).not.toContain('SENTINEL');
+  });
+
+  it('caps value-read work per line: repeated keys under the length cap mask the line, linearly', () => {
+    const line = 'token=<x'.repeat(500);
+    expect(redactText(line).text).toBe(REDACTED);
+    const text = Array.from({ length: 250 }, () => line).join('\n');
+    const started = performance.now();
+    const out = redactText(text).text;
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(out.split('\n').every((l) => l === REDACTED)).toBe(true);
+  });
+
+  it('replaces only long lines that contain a secret-looking key', () => {
+    const long = 'word '.repeat(MAX_PARSED_LINE_CHARS);
+    expect(redactText(long).text).toBe(long);
+    expect(redactText(`${long}token=abc`).text).toBe(REDACTED);
+    expect(redactText(`a\n${long}api_key=x\nb`).text).toBe(`a\n${REDACTED}\nb`);
   });
 });
 

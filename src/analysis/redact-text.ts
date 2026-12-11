@@ -94,54 +94,89 @@ function groupSpan(match: RegExpExecArray, group: number, base: number): TextSpa
   return range ? { start: base + range[0], end: base + range[1] } : null;
 }
 
+/** End of an unquoted assignment value (`a=b,c=d`, `x=1;y=2`, `f(a=b)`). */
 const UNQUOTED_END = /[\s"'`,;&)]/;
+/** End of an unquoted CLI flag value: only whitespace or a quote (`--password abc,def` is one value). */
+const CLI_VALUE_END = /[\s"'`]/;
 
 /**
- * The value starting at `start`: a quoted value runs to its closing quote (backslash escapes,
- * and `''` inside single quotes, do not close it) or the end of the line; an unquoted value runs
- * to whitespace or `"'`,;&)`.
+ * Lines longer than this that contain a secret-looking key are replaced whole by `[redacted]`
+ * instead of being parsed (fail closed: redaction is best-effort defense in depth).
  */
-function readValue(line: string, start: number): { start: number; end: number; quoted: boolean } {
+export const MAX_PARSED_LINE_CHARS = 4096;
+/**
+ * Work cap per line: characters scanned by value reads (and their placeholder checks) may total
+ * at most this multiple of the line length (plus a small floor); beyond it the whole line is
+ * replaced by `[redacted]`. Keeps redaction linear in the input size.
+ */
+export const VALUE_WORK_FACTOR = 8;
+
+/**
+ * The value starting at `start`: a quoted value runs to its closing quote (a backslash escapes
+ * the next character in every quote style, and `''` does not close single quotes) or the end of
+ * the line; an unquoted value runs to `end`.
+ */
+function readValue(
+  line: string,
+  start: number,
+  end: RegExp,
+): { start: number; end: number; quoted: boolean } {
   const quote = line.charAt(start);
   if (quote === '"' || quote === "'" || quote === '`') {
     let i = start + 1;
     while (i < line.length) {
       const ch = line.charAt(i);
-      if (ch === '\\' && quote !== "'") i += 2;
-      else if (ch === quote && quote === "'" && line.charAt(i + 1) === "'") i += 2;
+      if (ch === '\\') i += 2;
+      else if (ch === "'" && quote === "'" && line.charAt(i + 1) === "'") i += 2;
       else if (ch === quote) break;
       else i++;
     }
     return { start: start + 1, end: Math.min(i, line.length), quoted: true };
   }
-  let end = start;
-  while (end < line.length && !UNQUOTED_END.test(line.charAt(end))) end++;
-  return { start, end, quoted: false };
+  let stop = start;
+  while (stop < line.length && !end.test(line.charAt(stop))) stop++;
+  return { start, end: stop, quoted: false };
 }
 
-/** Spans in one line (no line break inside); `base` is the line's offset in the text. */
+/**
+ * Spans in one line (no line break inside); `base` is the line's offset in the text. Every
+ * detector runs independently on the original line; overlapping spans are merged later.
+ */
 function collectLine(line: string, base: number, push: (span: TextSpan | null) => void): void {
+  if (line.length > MAX_PARSED_LINE_CHARS && SECRET_NAME.test(line)) {
+    push({ start: base, end: base + line.length });
+    return;
+  }
   for (const m of line.matchAll(URL_USERINFO)) push(groupSpan(m, 1, base));
   for (const m of line.matchAll(SCHEMELESS_USERINFO)) push(groupSpan(m, 1, base));
   for (const m of line.matchAll(AUTH_SCHEME)) push(groupSpan(m, 1, base));
-  // Secret values are masked to their end; keys inside an already-masked value are skipped,
-  // which keeps the scan linear.
-  let maskedUntil = 0;
-  const secretAt = (start: number, minUnquoted: number) => {
-    if (start < maskedUntil) return;
-    const value = readValue(line, start);
-    const text = line.slice(value.start, value.end);
-    if (secretValue(text, value.quoted ? 1 : minUnquoted)) {
+  const budget = VALUE_WORK_FACTOR * line.length + 256;
+  let work = 0;
+  /** False once the work cap is hit (the caller then masks the whole line). */
+  const valueAt = (start: number, end: RegExp, minUnquoted: number): boolean => {
+    const value = readValue(line, start, end);
+    work += value.end - start + 1;
+    if (work > budget) return false;
+    if (secretValue(line.slice(value.start, value.end), value.quoted ? 1 : minUnquoted)) {
       push({ start: base + value.start, end: base + value.end });
-      maskedUntil = value.end;
     }
+    return true;
   };
+  const wholeLine = () => push({ start: base, end: base + line.length });
   for (const m of line.matchAll(KEY_SEP)) {
-    if (SECRET_NAME.test(m[1] ?? '')) secretAt(m.index + m[0].length, m[2] === '=' ? 1 : 4);
+    if (!SECRET_NAME.test(m[1] ?? '')) continue;
+    if (!valueAt(m.index + m[0].length, UNQUOTED_END, m[2] === '=' ? 1 : 4)) {
+      wholeLine();
+      return;
+    }
   }
   for (const m of line.matchAll(SECRET_FLAG)) {
     const at = m.index + m[0].length;
-    if (SECRET_NAME.test(m[1] ?? '') && line.charAt(at) !== '-') secretAt(at, 4);
+    if (!SECRET_NAME.test(m[1] ?? '') || line.charAt(at) === '-') continue;
+    if (!valueAt(at, CLI_VALUE_END, 4)) {
+      wholeLine();
+      return;
+    }
   }
   for (const m of line.matchAll(SHORT_P_FLAG)) {
     const value = m[1] ?? '';
