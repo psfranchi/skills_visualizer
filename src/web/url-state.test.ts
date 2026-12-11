@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultFilters } from './model';
+import { defaultFilters, defaultFindingFilters } from './model';
 import {
   ALL_CLUSTERS,
   boundViewport,
@@ -70,6 +70,12 @@ describe('URL state', () => {
     expect(decodeUrlState('#fnd=../x').finding).toBeNull();
     expect(decodeUrlState('#agree=maybe').findingFilters.agreement).toBe('all');
     expect([...decodeUrlState('#fsev=error,bogus').findingFilters.severities]).toEqual(['error']);
+    // Nothing valid: the defaults, never an empty filter that hides every finding.
+    const bad = decodeUrlState('#fsev=bogus&fkind=nope');
+    expect(bad.findingFilters.severities).toEqual(defaultFindingFilters().severities);
+    expect(bad.findingFilters.kinds).toEqual(defaultFindingFilters().kinds);
+    // `-` is the explicit empty filter.
+    expect(decodeUrlState('#fsev=-').findingFilters.severities.size).toBe(0);
     expect(encodeUrlState({ ...defaultUrlState(), annotations: true })).toBe('annotations=on');
     const base = defaultUrlState();
     expect(historyKey({ ...base, annotations: true })).not.toBe(historyKey(base));

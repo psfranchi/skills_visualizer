@@ -149,6 +149,19 @@ function enumList<T extends string>(raw: string | null, allowed: readonly T[]): 
   return new Set(values);
 }
 
+/**
+ * Finding filters (H4): `-` (what the app writes for an empty set) is the only way to say
+ * "none"; a list in which no value is allowed is malformed and falls back to the default (null),
+ * so a bad hand-made fragment never silently hides every finding.
+ */
+function findingEnumList<T extends string>(
+  raw: string | null,
+  allowed: readonly T[],
+): Set<T> | null {
+  const values = enumList(raw, allowed);
+  return values && (raw === '-' || values.size > 0) ? values : null;
+}
+
 function flag(raw: string | null, fallback: boolean): boolean {
   if (raw === '1') return true;
   if (raw === '0') return false;
@@ -198,8 +211,8 @@ export function decodeUrlState(hash: string): UrlState {
     lens: (CLIENTS as readonly string[]).includes(lens ?? '') ? (lens as Client) : null,
     finding: finding !== null && FINDING_ID.test(finding) ? finding : null,
     findingFilters: {
-      severities: enumList<Severity>(params.get('fsev'), SEVERITIES) ?? df.severities,
-      kinds: enumList<FindingKind>(params.get('fkind'), FINDING_KINDS) ?? df.kinds,
+      severities: findingEnumList<Severity>(params.get('fsev'), SEVERITIES) ?? df.severities,
+      kinds: findingEnumList<FindingKind>(params.get('fkind'), FINDING_KINDS) ?? df.kinds,
       agreement: (AGREEMENTS as readonly string[]).includes(agree ?? '')
         ? (agree as FindingFilters['agreement'])
         : 'all',
