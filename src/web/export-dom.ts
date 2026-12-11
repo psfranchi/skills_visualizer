@@ -1,10 +1,13 @@
 import {
+  exportFrame,
   inlineStyle,
-  pngScale,
+  pngSize,
+  type Rect,
   SHAPE_STYLE_PROPS,
   sanitizeSvgTree,
   svgTextProblems,
   TEXT_STYLE_PROPS,
+  withIntrinsicSize,
 } from './export';
 import { layoutBounds, type RenderCallbacks, type RenderInput, renderGraph } from './graph-render';
 
@@ -64,30 +67,13 @@ function bakeStyles(svg: SVGSVGElement): void {
 export function renderExportSvg(live: SVGSVGElement, input: RenderInput): SvgExport {
   const bounds = layoutBounds(input.layout);
   if (!bounds) throw new Error('Nothing to export: the graph is empty.');
-  const x0 = Math.floor(bounds.x - MARGIN);
-  const y0 = Math.floor(bounds.y - MARGIN);
-  const width = Math.ceil(bounds.w + MARGIN * 2);
-  const height = Math.ceil(bounds.h + MARGIN * 2);
   const host = document.createElement('div');
   host.className = 'graph-export-host';
-  host.style.width = `${width}px`;
-  host.style.height = `${height}px`;
   const svg = document.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('class', 'graph-canvas graph-export');
-  svg.setAttribute('width', String(width));
-  svg.setAttribute('height', String(height));
-  svg.setAttribute('viewBox', `${x0} ${y0} ${width} ${height}`);
   const defs = live.querySelector('defs')?.cloneNode(true);
   if (defs) svg.append(defs);
   const background = document.createElementNS(SVG_NS, 'rect');
-  for (const [k, v] of [
-    ['x', x0],
-    ['y', y0],
-    ['width', width],
-    ['height', height],
-  ] as const) {
-    background.setAttribute(k, String(v));
-  }
   const root = document.createElementNS(SVG_NS, 'g');
   svg.append(background, root);
   host.append(svg);
@@ -98,6 +84,23 @@ export function renderExportSvg(live: SVGSVGElement, input: RenderInput): SvgExp
     // are the resting ones (a fading node would otherwise export half transparent).
     for (const animation of svg.getAnimations({ subtree: true })) animation.cancel();
     bakeStyles(svg);
+    // Fit what was drawn (edges, self-loops, AI arcs and marks, labels), not only the boxes;
+    // the margin also covers stroke widths and arrowheads, which the bbox leaves out.
+    const frame = exportFrame(bounds, drawnBounds(root), MARGIN);
+    const { width, height } = frame;
+    host.style.width = `${width}px`;
+    host.style.height = `${height}px`;
+    svg.setAttribute('width', String(width));
+    svg.setAttribute('height', String(height));
+    svg.setAttribute('viewBox', `${frame.x} ${frame.y} ${width} ${height}`);
+    for (const [k, v] of [
+      ['x', frame.x],
+      ['y', frame.y],
+      ['width', width],
+      ['height', height],
+    ] as const) {
+      background.setAttribute(k, String(v));
+    }
     // The canvas colour of the current theme, so the file looks like the screen.
     const canvas = getComputedStyle(svg).getPropertyValue('--canvas').trim();
     background.setAttribute(
@@ -115,20 +118,34 @@ export function renderExportSvg(live: SVGSVGElement, input: RenderInput): SvgExp
   }
 }
 
-/** Rasterizes an exported SVG at 2× (less when the canvas would exceed browser limits). */
-export async function svgToPng(svg: SvgExport): Promise<Blob> {
-  const scale = pngScale(svg.width, svg.height);
-  const url = URL.createObjectURL(new Blob([svg.markup], { type: 'image/svg+xml' }));
+/** Bounding box of the rendered graph in layout coordinates (null when it cannot be measured). */
+function drawnBounds(root: SVGGElement): Rect | null {
   try {
-    const image = new Image();
+    const b = root.getBBox();
+    return b.width > 0 || b.height > 0 ? { x: b.x, y: b.y, w: b.width, h: b.height } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Rasterizes an exported SVG at 2× (less when the canvas would exceed browser limits). The image
+ * is decoded at the bounded raster size (the SVG's intrinsic size is set to it first).
+ */
+export async function svgToPng(svg: SvgExport): Promise<Blob> {
+  const { width, height } = pngSize(svg.width, svg.height);
+  const markup = withIntrinsicSize(svg.markup, width, height);
+  const url = URL.createObjectURL(new Blob([markup], { type: 'image/svg+xml' }));
+  try {
+    const image = new Image(width, height);
     image.src = url;
     await image.decode();
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(svg.width * scale));
-    canvas.height = Math.max(1, Math.round(svg.height * scale));
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('No 2D canvas available.');
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    ctx.drawImage(image, 0, 0, width, height);
     return await new Promise<Blob>((resolve, reject) =>
       canvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('PNG encoding failed.'))),

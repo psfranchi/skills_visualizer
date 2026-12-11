@@ -223,6 +223,69 @@ export function pngScale(w: number, h: number, preferred = 2): number {
   return Math.min(preferred, bySide, byArea);
 }
 
+/**
+ * Integer PNG size for a `w` × `h` export: {@link pngScale}, rounded down, then shrunk until
+ * both limits hold for the rounded size too (side ≤ {@link PNG_MAX_SIDE}, area ≤
+ * {@link PNG_MAX_AREA}).
+ */
+export function pngSize(w: number, h: number, preferred = 2): { width: number; height: number } {
+  const scale = pngScale(w, h, preferred);
+  let width = Math.max(1, Math.min(PNG_MAX_SIDE, Math.floor(w * scale + 1e-9)));
+  let height = Math.max(1, Math.min(PNG_MAX_SIDE, Math.floor(h * scale + 1e-9)));
+  while (width * height > PNG_MAX_AREA) {
+    if (width >= height) width--;
+    else height--;
+  }
+  return { width, height };
+}
+
+/**
+ * The exported SVG with its root `width` / `height` set to the raster size, so the browser
+ * decodes the image at that bounded size (never at a larger intrinsic one first); the
+ * `viewBox` is kept, so the drawing scales to fit. Only the root `<svg>` tag is changed.
+ */
+export function withIntrinsicSize(markup: string, width: number, height: number): string {
+  const open = /<svg\b[^>]*>/.exec(markup);
+  if (!open) throw new Error('not an SVG document');
+  if (!/\sviewBox="[^"]*"/.test(open[0])) throw new Error('the exported SVG has no viewBox');
+  const tag = open[0]
+    .replace(/\swidth="[^"]*"/, '')
+    .replace(/\sheight="[^"]*"/, '')
+    .replace(/^<svg\b/, `<svg width="${width}" height="${height}"`);
+  return markup.slice(0, open.index) + tag + markup.slice(open.index + open[0].length);
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * The exported frame: the union of the layout boxes and the drawn geometry (edges, self-loops,
+ * annotation arcs and their marks, labels), plus `margin` on every side, on whole pixels.
+ */
+export function exportFrame(
+  layout: Rect,
+  drawn: Rect | null,
+  margin: number,
+): { x: number; y: number; width: number; height: number } {
+  let x1 = layout.x;
+  let y1 = layout.y;
+  let x2 = layout.x + layout.w;
+  let y2 = layout.y + layout.h;
+  if (drawn && [drawn.x, drawn.y, drawn.w, drawn.h].every(Number.isFinite)) {
+    x1 = Math.min(x1, drawn.x);
+    y1 = Math.min(y1, drawn.y);
+    x2 = Math.max(x2, drawn.x + drawn.w);
+    y2 = Math.max(y2, drawn.y + drawn.h);
+  }
+  const x = Math.floor(x1 - margin);
+  const y = Math.floor(y1 - margin);
+  return { x, y, width: Math.ceil(x2 + margin) - x, height: Math.ceil(y2 + margin) - y };
+}
+
 export interface GraphJsonOptions {
   /** Add annotation edges derived from the shown findings, and those findings. Off by default. */
   annotations: boolean;

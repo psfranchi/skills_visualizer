@@ -5,16 +5,19 @@ import { MemoryFileSource } from '../core';
 import { scan } from '../scanner';
 import {
   exportFileName,
+  exportFrame,
   formatBytes,
   graphJson,
   inlineStyle,
   PNG_MAX_AREA,
   PNG_MAX_SIDE,
   pngScale,
+  pngSize,
   type SanitizeNode,
   safeStyleValue,
   sanitizeSvgTree,
   svgTextProblems,
+  withIntrinsicSize,
 } from './export';
 
 /** Tiny element double for the sanitizer. */
@@ -157,6 +160,77 @@ describe('pngScale', () => {
     expect(20_000 * big).toBeLessThanOrEqual(PNG_MAX_SIDE + 1e-6);
     const huge = pngScale(12_000, 12_000);
     expect(12_000 * huge * 12_000 * huge).toBeLessThanOrEqual(PNG_MAX_AREA + 1);
+  });
+});
+
+describe('pngSize', () => {
+  it('is twice the size for ordinary graphs', () => {
+    expect(pngSize(1600, 1000)).toEqual({ width: 3200, height: 2000 });
+    expect(pngSize(301, 157)).toEqual({ width: 602, height: 314 });
+  });
+
+  it('keeps the area cap after integer rounding (10,000 × 10,001)', () => {
+    const { width, height } = pngSize(10_000, 10_001);
+    expect(width * height).toBeLessThanOrEqual(PNG_MAX_AREA);
+    expect(width).toBeLessThanOrEqual(PNG_MAX_SIDE);
+    expect(height).toBeLessThanOrEqual(PNG_MAX_SIDE);
+    expect(width * height).toBeGreaterThan(PNG_MAX_AREA * 0.999);
+  });
+
+  it('keeps both limits over a sweep of awkward sizes', () => {
+    for (let w = 7_000; w < 40_000; w += 3_217) {
+      for (let h = 999; h < 30_000; h += 4_111) {
+        const out = pngSize(w, h);
+        expect(out.width * out.height).toBeLessThanOrEqual(PNG_MAX_AREA);
+        expect(Math.max(out.width, out.height)).toBeLessThanOrEqual(PNG_MAX_SIDE);
+        expect(Math.min(out.width, out.height)).toBeGreaterThanOrEqual(1);
+      }
+    }
+  });
+});
+
+describe('withIntrinsicSize', () => {
+  const doc =
+    '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20" viewBox="-5 -5 10 20"><rect width="3" height="4"/></svg>\n';
+
+  it('sets the root size, keeps the viewBox and leaves children alone', () => {
+    const out = withIntrinsicSize(doc, 40, 80);
+    expect(out).toContain(
+      '<svg width="40" height="80" xmlns="http://www.w3.org/2000/svg" viewBox="-5 -5 10 20">',
+    );
+    expect(out).toContain('<rect width="3" height="4"/>');
+    expect(out.match(/width="/g)).toHaveLength(2);
+  });
+
+  it('refuses markup without an svg root or viewBox', () => {
+    expect(() => withIntrinsicSize('<g/>', 1, 1)).toThrow();
+    expect(() => withIntrinsicSize('<svg width="1" height="1"></svg>', 1, 1)).toThrow();
+  });
+});
+
+describe('exportFrame', () => {
+  it('fits the layout boxes plus the margin', () => {
+    expect(exportFrame({ x: 0, y: 0, w: 100, h: 50 }, null, 24)).toEqual({
+      x: -24,
+      y: -24,
+      width: 148,
+      height: 98,
+    });
+  });
+
+  it('grows to drawn geometry outside the boxes (AI arc marks, self-loops)', () => {
+    const frame = exportFrame({ x: 0, y: 0, w: 100, h: 50 }, { x: -10, y: -60, w: 150, h: 70 }, 24);
+    expect(frame).toEqual({ x: -34, y: -84, width: 198, height: 158 });
+    // Never shrinks below the boxes, ignores unmeasurable geometry.
+    expect(exportFrame({ x: 0, y: 0, w: 100, h: 50 }, { x: 10, y: 10, w: 1, h: 1 }, 0)).toEqual({
+      x: 0,
+      y: 0,
+      width: 100,
+      height: 50,
+    });
+    expect(exportFrame({ x: 0, y: 0, w: 1, h: 1 }, { x: Number.NaN, y: 0, w: 1, h: 1 }, 0)).toEqual(
+      { x: 0, y: 0, width: 1, height: 1 },
+    );
   });
 });
 

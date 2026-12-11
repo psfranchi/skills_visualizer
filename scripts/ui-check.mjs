@@ -1137,8 +1137,7 @@ async function runExports(page, server) {
   );
   check(
     'graph JSON keeps allowlisted fields only (no frontmatter, attributes or messages)',
-    exported !== null &&
-      exported.nodes.every((n) => Object.keys(n).every((k) => NODE_KEYS.has(k))) &&
+    exported?.nodes.every((n) => Object.keys(n).every((k) => NODE_KEYS.has(k))) === true &&
       !/"(frontmatter|attributes|message|description|quote)"\s*:/.test(json.text),
   );
   // The dialog: modal, opened from the toolbar, its status names the saved file.
@@ -1163,6 +1162,36 @@ async function runExports(page, server) {
   await page.waitForTimeout(SETTLE_MS);
   await captureDownloads(page);
   const listed = await page.locator('.findings-panel [role=option]').count();
+  // The SVG frame fits everything drawn, AI arcs and their marks included.
+  const arcSvg = await exportVia(page, 'export as svg');
+  const fit = await page.evaluate((text) => {
+    const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    const svg = document.importNode(doc.documentElement, true);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:0;top:0;opacity:0;pointer-events:none';
+    host.append(svg);
+    document.body.append(host);
+    const frame = svg.getBoundingClientRect();
+    const shapes = [...svg.querySelectorAll('path, rect, text, circle, ellipse, polygon')];
+    const outside = shapes.filter((el) => {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return false;
+      return (
+        r.left < frame.left - 0.5 ||
+        r.top < frame.top - 0.5 ||
+        r.right > frame.right + 0.5 ||
+        r.bottom > frame.bottom + 0.5
+      );
+    });
+    const arcs = svg.querySelectorAll('g.annotation').length;
+    host.remove();
+    return { arcs, shapes: shapes.length, outside: outside.map((el) => el.getAttribute('class')) };
+  }, arcSvg.text ?? '');
+  check(
+    'the SVG export frame contains every drawn shape, AI arcs included',
+    fit.arcs > 0 && fit.outside.length === 0,
+    `${fit.arcs} arcs, ${fit.shapes} shapes, outside: ${fit.outside.slice(0, 4).join(', ')}`,
+  );
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await page.waitForSelector('dialog.export-dialog[open]');
   await page.locator('dialog.export-dialog input[type=checkbox]').check();
