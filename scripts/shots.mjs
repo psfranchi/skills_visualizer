@@ -145,6 +145,9 @@ async function shootFindings(page, server, shot) {
   await page.locator('.findings-panel [role=option]', { hasText: 'always use npm' }).click();
   await page.waitForSelector('.finding-inspector .source mark');
   await page.waitForTimeout(SETTLE_MS);
+  // Focused views: fold the minimap away (it would cover the lower-right corner).
+  const hideMap = page.locator('.minimap-box .minimap-toggle');
+  if (await hideMap.count()) await hideMap.click();
   await page
     .locator('.finding-inspector h3', { hasText: 'Citations' })
     .evaluate((el) => el.scrollIntoView({ block: 'start' }));

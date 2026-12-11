@@ -264,6 +264,25 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
 - **Panel and inspector:** the left column gets tabs (AI findings / Nodes). `FindingsPanel` sorts by severity, kind, client, stale, hosts; arrows / Home / End like the node list; selecting fits the cited nodes (new camera target `nodes`) and keeps them bright. `FindingInspector` replaces the node inspector while a finding is selected: label "AI annotation (host model, unverified judgement)", title, severity, kind, confidence, clients, hosts and each run's model as "self-reported, unverified", rationale as plain text, citations (each opens the source in source mode with exactly the cited span marked; a changed file says so instead of marking a wrong span), staleness with the re-run commands, triage (accept / dismiss / reopen / note), rubric rules with statement and a `safeHref` Source link, runs. Every host string goes through `toDisplayText` as React text.
 - **Context stack:** shown findings whose cited files are both in the stack are dotted arcs in the gutter (bowed wider than the H1 arcs, so both stay visible) and a list under the stack.
 - **Test data:** `src/test-support/seed-findings.ts` runs the real `analyze prepare` + two `analyze submit` runs (Claude, then Codex re-reporting one finding) on `conflicts-basic`, optionally editing one cited file afterwards; `pnpm ui-check` and `pnpm shots` use it.
+- **After review (PR #27 R1):**
+  - **Triage store cap:** a write whose `triage.json` would exceed `MAX_TRIAGE_FILE_BYTES` (8 MiB, half the 16 MiB read cap) is refused (413 "shorten or clear notes"). Nothing is evicted, because notes and decisions are user data, so a successful write always reads back.
+  - **Triage store read and lock:** `readTriage` tells `absent` from `unreadable`. Every read-update-replace holds a `.triage.lock` file lock (the H3 lock, waiting up to 3 s; busy → 409), so two viewer processes cannot lose each other's updates.
+  - **Server screening and redaction:**
+    - `/api/findings` and `POST /api/triage` serve notes and self-reported host and model strings through `redactText`.
+    - `/api/status` drops paths that the packet would alias as credential-shaped.
+    - Triage only accepts ids that `/api/findings` serves.
+  - **Lens:** a verified `excluded` or `none` fades the node. An unverified `excluded` only half-fades it ("may not be read", unverified). Nothing is dimmed until the matrix has loaded.
+  - **Selection and sources:** a finding hidden by a filter, the lens or a dismissal is unselected. Open sources refetch after a rescan.
+  - **Arcs:**
+    - Arc sides use a canonical end order, so reversed roles still bow apart.
+    - Close pairs bow past the boxes, so the "AI" mark clears node captions.
+    - Context-stack arcs only show findings that name the stack client, between layers it loads (not excluded ones).
+  - **Smaller viewer changes:**
+    - Fit mode refits on canvas resize.
+    - Malformed `fsev` / `fkind` fall back to the defaults; `-` is the explicit empty set.
+    - The side-panel switch is a pair of pressed buttons.
+    - The host count reads "N hosts (self-reported)".
+    - The minimap can be folded away.
 - **Deferred:** palette commands for annotations and lens; showing H3 rejected runs; choosing the stale citation first in the inspector.
 
 ### H5 — Staleness (`status`)
