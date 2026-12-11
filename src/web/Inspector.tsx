@@ -170,11 +170,14 @@ export function SourceView({
   focus,
   staleText = 'file changed since scan — rescan',
   preferSource = false,
+  revision,
 }: {
   focus: SourceLocation;
   staleText?: string;
   /** Open in source mode (the highlight only shows there), not the rich preview. */
   preferSource?: boolean;
+  /** Scan revision (the graph object): a rescan refetches the file even when `focus` is unchanged. */
+  revision?: unknown;
 }) {
   const [state, setState] = useState<FileState>({ status: 'loading' });
   const [mode, setMode] = useState<DocViewMode>('source');
@@ -209,7 +212,7 @@ export function SourceView({
     return () => {
       cancelled = true;
     };
-  }, [focus.path, focus.contentHash]);
+  }, [focus.path, focus.contentHash, revision]);
 
   if (state.status === 'loading') return <p className="muted">Loading {focus.path}…</p>;
   if (state.status === 'error') return <p className="error">{state.message}</p>;
@@ -383,7 +386,11 @@ export function Inspector({
         <p className="muted">{hiddenCount} edges hidden by filters (e.g. inferred).</p>
       )}
       <h3>Source</h3>
-      {focus ? <SourceView focus={focus} /> : <p className="muted">No source file.</p>}
+      {focus ? (
+        <SourceView focus={focus} revision={graph} />
+      ) : (
+        <p className="muted">No source file.</p>
+      )}
       {canEdit && node.kind === 'skill' && <SkillEditor node={node} onApplied={onGraphApplied} />}
     </aside>
   );

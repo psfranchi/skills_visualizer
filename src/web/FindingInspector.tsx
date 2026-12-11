@@ -23,6 +23,8 @@ interface FindingInspectorProps {
   onSelectNode(id: string): void;
   onClose(): void;
   onTriage(action: TriageAction, note?: string): Promise<void>;
+  /** Scan revision (the graph object): open sources refetch after a rescan. */
+  revision?: unknown;
 }
 
 const ROLE_LABELS = { a: 'Side A', b: 'Side B', context: 'Context' } as const;
@@ -36,16 +38,24 @@ const text = toDisplayText;
  * text, each citation with its exact span highlighted in the source, staleness with the re-run
  * command, and triage (accept / dismiss / note).
  */
+/** A stored note as editor text: display-safe per line (notes may keep line breaks). */
+export function noteDisplayText(note: string | undefined): string {
+  return (note ?? '')
+    .split(/\r\n|\r|\n/)
+    .map(toDisplayText)
+    .join('\n');
+}
+
 export function FindingInspector(props: FindingInspectorProps) {
   const { finding, triage, status } = props;
   const [citation, setCitation] = useState(0);
-  const [note, setNote] = useState(triage?.note ?? '');
+  const [note, setNote] = useState(noteDisplayText(triage?.note));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset per finding.
   useEffect(() => {
     setCitation(0);
-    setNote(triage?.note ?? '');
+    setNote(noteDisplayText(triage?.note));
     setError(null);
   }, [finding.id]);
 
@@ -144,6 +154,7 @@ export function FindingInspector(props: FindingInspectorProps) {
           focus={citationFocus(focus)}
           staleText="file changed since the analysis; the span is not shown"
           preferSource
+          revision={props.revision}
         />
       )}
 
@@ -199,7 +210,7 @@ export function FindingInspector(props: FindingInspectorProps) {
         </label>
         <button
           type="button"
-          disabled={saving || note.trim() === (triage?.note ?? '')}
+          disabled={saving || note.trim() === noteDisplayText(triage?.note).trim()}
           onClick={() => run('note', note)}
         >
           Save note

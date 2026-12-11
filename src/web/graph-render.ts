@@ -7,7 +7,7 @@ import { loadedByText, type RingSegment, ringArc } from './client-matrix';
 import { CLIENT_LABELS } from './context-model';
 import { edgeLabel, edgeShortLabel } from './edge-labels';
 import { nestedReadingOrder, rovingStep, rovingTabStop } from './graph-nav';
-import { ENGINE_LABELS, type FindingBadge, nodeEngine } from './model';
+import { ENGINE_LABELS, type FindingBadge, type LensDim, nodeEngine } from './model';
 import { type ClusterSummary, issueCountText, kindSummaryText, nodeCardLines } from './node-card';
 import { LABEL_PX } from './semantic-zoom';
 import {
@@ -68,7 +68,8 @@ export interface RenderInput {
   /** Files added or changed since the last analysis (hatched outline). */
   staleNodeIds?: ReadonlySet<string>;
   /** Client lens: nodes that client does not read (faded, not hidden). */
-  lensOutIds?: ReadonlySet<string> | null;
+  /** Client lens: nodes the client does not read (`out`) or may not read (`uncertain`). */
+  lensDim?: LensDim | null;
 }
 
 /** Quick actions on a node (hover card buttons; O / F / P on a focused node). */
@@ -451,7 +452,8 @@ export function renderGraph(
     .classed('selected', (d) => d.node.id === input.selectedId)
     .classed('dimmed', (d) => dimmed(d.node.id))
     .classed('pinned', (d) => input.pinnedIds?.has(d.node.id) ?? false)
-    .classed('lens-out', (d) => input.lensOutIds?.has(d.node.id) ?? false)
+    .classed('lens-out', (d) => input.lensDim?.out.has(d.node.id) ?? false)
+    .classed('lens-uncertain', (d) => input.lensDim?.uncertain.has(d.node.id) ?? false)
     .classed('stale-file', (d) => input.staleNodeIds?.has(d.node.id) ?? false)
     .classed('has-findings', (d) => input.findingBadges?.has(d.node.id) ?? false)
     .attr('aria-label', (d) => `${nodeCaption(d.node)}: ${d.node.name}`)
@@ -581,7 +583,10 @@ export function renderGraph(
       );
     }
     if (input.staleNodeIds?.has(d.node.id)) parts.push('changed since the last analysis');
-    if (input.lensOutIds?.has(d.node.id)) parts.push('not read by the lens client');
+    if (input.lensDim?.out.has(d.node.id)) parts.push('not read by the lens client');
+    if (input.lensDim?.uncertain.has(d.node.id)) {
+      parts.push('may not be read by the lens client (unverified)');
+    }
     return parts.join(' · ');
   });
 }

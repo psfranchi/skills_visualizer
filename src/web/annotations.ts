@@ -83,9 +83,14 @@ function exitDistance(box: Box, ux: number, uy: number): number {
 /**
  * A quadratic arc from box `a` to box `b`, bowed to one side so it never hides under a straight
  * edge; lanes alternate sides and grow apart. Ends are clipped to the box outlines. Null when
- * both ends are the same box (e.g. both hidden in one collapsed cluster).
+ * both ends are the same box (e.g. both hidden in one collapsed cluster). The ends are put in a
+ * canonical order (left to right, then top to bottom) first, so a lane's side does not depend on
+ * which end a finding cites as role `a`: two findings on one pair always bow apart.
  */
-export function arcGeometry(a: Box, b: Box, lane = 0): ArcGeometry | null {
+export function arcGeometry(from: Box, to: Box, lane = 0): ArcGeometry | null {
+  const swap = from.x > to.x || (from.x === to.x && from.y > to.y);
+  const a = swap ? to : from;
+  const b = swap ? from : to;
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const dist = Math.hypot(dx, dy);

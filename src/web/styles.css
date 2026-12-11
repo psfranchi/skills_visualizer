@@ -2639,6 +2639,11 @@ button.link.small {
   opacity: 0.12;
 }
 
+/* Unverified exclusion: only half-faded, never greyed like a definite "not read". */
+.graph-canvas .node.lens-uncertain {
+  opacity: 0.6;
+}
+
 .stale-swatch {
   display: inline-block;
   flex: none;

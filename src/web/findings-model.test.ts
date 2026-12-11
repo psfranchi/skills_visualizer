@@ -124,7 +124,11 @@ describe('lensFilter', () => {
     edges: [],
     diagnostics: [],
   } as unknown as AgentGraph;
-  const cell = (load: 'always' | 'none' | 'excluded') => ({ load, verified: true, dirs: 1 });
+  const cell = (load: 'always' | 'none' | 'excluded', verified = true) => ({
+    load,
+    verified,
+    dirs: 1,
+  });
   const rows: ContextMatrixRow[] = [
     {
       path: 'CLAUDE.md',
@@ -143,17 +147,25 @@ describe('lensFilter', () => {
     expect(lensFilter(graph, rows, null)).toBeNull();
   });
 
+  const out = (r: ContextMatrixRow[] | null, lens: 'claude' | 'codex' | 'cursor') =>
+    [...(lensFilter(graph, r, lens)?.out ?? [])].sort();
+
   it('dims agent files the client does not load (matrix), and other clients’ engine files', () => {
-    expect([...(lensFilter(graph, rows, 'claude') ?? [])].sort()).toEqual([
-      'agents-md',
-      'cursor-mcp',
-    ]);
-    expect([...(lensFilter(graph, rows, 'codex') ?? [])].sort()).toEqual([
-      'agents-md',
-      'claude-md',
-      'cursor-mcp',
-    ]);
-    expect([...(lensFilter(graph, rows, 'cursor') ?? [])].sort()).toEqual(['claude-md']);
+    expect(out(rows, 'claude')).toEqual(['agents-md', 'cursor-mcp']);
+    expect(out(rows, 'codex')).toEqual(['agents-md', 'claude-md', 'cursor-mcp']);
+    expect(out(rows, 'cursor')).toEqual(['claude-md']);
+  });
+
+  it('keeps an unverified exclusion uncertain, not definitely unread', () => {
+    const unverified = rows.map((r) =>
+      r.path === 'AGENTS.md' ? { ...r, cells: { ...r.cells, codex: cell('excluded', false) } } : r,
+    );
+    expect(out(unverified, 'codex')).toEqual(['claude-md', 'cursor-mcp']);
+    expect([...(lensFilter(graph, unverified, 'codex')?.uncertain ?? [])]).toEqual(['agents-md']);
+  });
+
+  it('dims nothing while the matrix is not loaded (no engine guess)', () => {
+    expect(lensFilter(graph, null, 'claude')).toEqual({ out: new Set(), uncertain: new Set() });
   });
 });
 
@@ -248,5 +260,17 @@ describe('annotation overlay', () => {
       (id) => id,
     );
     expect([...lanes.values()]).toEqual([0, 1, 0]);
+  });
+
+  it('bows two findings on one pair apart whichever end each cites first', () => {
+    const a = { x: 0, y: 0, w: 30, h: 20 };
+    const b = { x: 200, y: 40, w: 30, h: 20 };
+    // Same lane, either orientation: the same curve.
+    expect(arcGeometry(b, a, 0)?.mid).toEqual(arcGeometry(a, b, 0)?.mid);
+    // Lanes 0 and 1 with reversed roles still sit on opposite sides.
+    const forward = arcGeometry(a, b, 0);
+    const reversed = arcGeometry(b, a, 1);
+    expect(forward?.mid).not.toEqual(reversed?.mid);
+    expect(Math.sign((forward?.mid.y ?? 0) - 20)).toBe(-Math.sign((reversed?.mid.y ?? 0) - 20));
   });
 });

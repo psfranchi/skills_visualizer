@@ -431,17 +431,26 @@ export interface FindingArc {
 }
 
 /**
- * Host-AI finding arcs: one per finding per distinct pair of cited files that are both in this
- * stack (role `a` first, like the graph's annotation edges).
+ * Host-AI finding arcs for `client`'s stack: one per finding that names `client`, per distinct
+ * pair of cited files that both load here (always or conditional; an excluded layer is not in
+ * the client's context, so it gets no arc). Role `a` first, like the graph's annotation edges.
  */
 export function findingArcs(
-  findings: readonly Pick<AcceptedFinding, 'id' | 'severity' | 'title' | 'state' | 'citations'>[],
+  findings: readonly Pick<
+    AcceptedFinding,
+    'id' | 'severity' | 'title' | 'state' | 'citations' | 'clients'
+  >[],
   layout: StackLayout,
+  client: Client,
 ): FindingArc[] {
-  const centres = bandCentres(layout);
+  const centres = bandCentres({
+    ...layout,
+    sections: layout.sections.filter((s) => s.load !== 'excluded'),
+  });
   const order = { a: 0, b: 1, context: 2 } as const;
   const arcs: FindingArc[] = [];
   for (const f of findings) {
+    if (!f.clients.includes(client)) continue;
     const paths = [
       ...new Set(
         [...f.citations]

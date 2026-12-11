@@ -383,37 +383,47 @@ export function visibleFindings(
   });
 }
 
+/** Lens dimming: nodes the lens client does not read, and nodes it may not read (unverified). */
+export interface LensDim {
+  out: Set<string>;
+  uncertain: Set<string>;
+}
+
 /**
- * Nodes the lens client does not read (dimmed in the graph), or null without a lens. Agent
- * files use the client matrix (H2.5): `none` or `excluded` for that client is out. Other nodes
- * with a source are out only when their adapter engine is another client (e.g. a `.cursor/`
- * MCP config under the Claude lens); shared nodes and directories stay in.
+ * Lens dimming, or null without a lens. Agent files use the client matrix (H2.5): `none` for
+ * that client, or a verified `excluded`, is out; an unverified `excluded` is only `uncertain`
+ * (the docs do not say it is skipped). Other nodes with a source are out only when their
+ * adapter engine is another client (e.g. a `.cursor/` MCP config under the Claude lens);
+ * shared nodes and directories stay in. While the matrix is not loaded (`rows` null) nothing is
+ * dimmed: no guess from engines alone.
  */
 export function lensFilter(
   graph: AgentGraph,
-  rows: readonly ContextMatrixRow[],
+  rows: readonly ContextMatrixRow[] | null,
   lens: Lens,
-): Set<string> | null {
+): LensDim | null {
   if (lens === null) return null;
+  const dim: LensDim = { out: new Set(), uncertain: new Set() };
+  if (rows === null) return dim;
   const byNode = new Map<string, ContextMatrixRow>();
   const byPath = new Map<string, ContextMatrixRow>();
   for (const row of rows) {
     if (row.nodeId) byNode.set(row.nodeId, row);
     byPath.set(row.path, row);
   }
-  const out = new Set<string>();
   for (const node of graph.nodes) {
     const row = byNode.get(node.id) ?? (node.source ? byPath.get(node.source.path) : undefined);
     if (row) {
-      const load = row.cells[lens].load;
-      if (load === 'none' || load === 'excluded') out.add(node.id);
+      const cell = row.cells[lens];
+      if (cell.load === 'none' || (cell.load === 'excluded' && cell.verified)) dim.out.add(node.id);
+      else if (cell.load === 'excluded') dim.uncertain.add(node.id);
       continue;
     }
     if (node.kind === 'directory' || !node.source) continue;
     const engine = nodeEngine(node);
-    if (engine !== 'shared' && engine !== lens) out.add(node.id);
+    if (engine !== 'shared' && engine !== lens) dim.out.add(node.id);
   }
-  return out;
+  return dim;
 }
 
 /** Badge of one node over the shown findings. */

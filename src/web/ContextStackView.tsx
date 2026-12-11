@@ -126,8 +126,8 @@ export function ContextStackView(props: ContextStackViewProps) {
     [layout, props.diagnostics],
   );
   const aiArcs = useMemo(
-    () => (layout && props.findings ? findingArcs(props.findings, layout) : []),
-    [layout, props.findings],
+    () => (layout && props.findings ? findingArcs(props.findings, layout, props.client) : []),
+    [layout, props.findings, props.client],
   );
   const summary = useMemo(
     () => (response ? stackSummary(response, sizeOf) : null),

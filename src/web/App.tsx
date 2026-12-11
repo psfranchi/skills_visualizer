@@ -342,6 +342,12 @@ export function App() {
         : null,
     [annotations, selectedFindingId, findingsData],
   );
+  // A finding hidden by the filters, the lens or a dismissal is no longer selected (its inspector
+  // and graph focus would point at something the list and the arcs do not show).
+  useEffect(() => {
+    if (!selectedFindingId || !findingsData || !annotations) return;
+    if (!shownFindings.some((f) => f.id === selectedFindingId)) setSelectedFindingId(null);
+  }, [selectedFindingId, findingsData, annotations, shownFindings]);
   const annotationLayer = useMemo(
     () => (annotations && visible ? annotationViews(shownFindings, visible.nodeIds) : undefined),
     [annotations, shownFindings, visible],
@@ -357,8 +363,8 @@ export function App() {
       graph.nodes.filter((n) => n.source && paths.has(n.source.path)).map((n) => n.id),
     );
   }, [annotations, graph, status]);
-  const lensOutIds = useMemo(
-    () => (graph && lens ? lensFilter(graph, matrix?.rows ?? [], lens) : null),
+  const lensDim = useMemo(
+    () => (graph && lens ? lensFilter(graph, matrix?.rows ?? null, lens) : null),
     [graph, matrix, lens],
   );
   const matches = useMemo(
@@ -983,7 +989,7 @@ export function App() {
           selectedFindingId={selectedFinding?.id ?? null}
           findingBadges={findingBadges}
           staleNodeIds={staleNodeIds}
-          lensOutIds={lensOutIds}
+          lensDim={lensDim}
           onSelectFinding={selectFinding}
           camera={camera}
           onViewportChange={onViewportChange}
@@ -1055,6 +1061,7 @@ export function App() {
           }}
           onClose={() => setSelectedFindingId(null)}
           onTriage={onTriage}
+          revision={graph}
         />
       ) : (
         <Inspector

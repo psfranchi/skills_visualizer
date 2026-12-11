@@ -263,7 +263,7 @@ export function GraphCanvas({
     selectedFindingId,
     findingBadges,
     staleNodeIds,
-    lensOutIds,
+    lensDim,
   } = input;
   useEffect(() => {
     if (!rootRef.current) return;
@@ -287,7 +287,7 @@ export function GraphCanvas({
         selectedFindingId,
         findingBadges,
         staleNodeIds,
-        lensOutIds,
+        lensDim,
       },
       callbacks,
     );
@@ -296,7 +296,7 @@ export function GraphCanvas({
     selectedFindingId,
     findingBadges,
     staleNodeIds,
-    lensOutIds,
+    lensDim,
     nodes,
     edges,
     layout,
