@@ -10,7 +10,8 @@
     "src/core/**/*.ts",
     "src/scanner/**/*.ts",
     "src/layout/**/*.ts",
-    "src/source-editing/**/*.ts"
+    "src/source-editing/**/*.ts",
+    "src/analysis/**/*.ts"
   ],
   "exclude": ["src/**/*.test.ts"],
   "references": []

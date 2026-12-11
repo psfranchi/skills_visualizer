@@ -11,6 +11,7 @@
     "src/scanner/**/*.ts",
     "src/layout/**/*.ts",
     "src/source-editing/**/*.ts",
+    "src/analysis/**/*.ts",
     "src/server/**/*.ts",
     "src/cli/**/*.ts",
     "src/test-support/**/*.ts",
