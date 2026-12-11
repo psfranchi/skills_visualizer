@@ -51,7 +51,8 @@ export function requireAuth(token: string): MiddlewareHandler {
 }
 
 /**
- * `GET /?token=<t>`: constant-time check, set HttpOnly SameSite=Strict cookie, redirect to `/`.
+ * `GET /?token=<t>`: constant-time check, set HttpOnly SameSite=Strict cookie, redirect to `/`
+ * (keeping `annotations=on|off`).
  * Missing or wrong token → 401 JSON (never echoes the token).
  */
 export function handleTokenExchange(c: Context, token: string): Response {
@@ -65,7 +66,11 @@ export function handleTokenExchange(c: Context, token: string): Response {
     path: '/',
     secure: false,
   });
-  return c.redirect('/');
+  // Only the AI-annotation switch survives the redirect (`?token=…&annotations=on`); the token never does.
+  const annotations = c.req.query('annotations');
+  return c.redirect(
+    annotations === 'on' || annotations === 'off' ? `/?annotations=${annotations}` : '/',
+  );
 }
 
 /** True when the request URL is a token-exchange attempt on `/`. */

@@ -99,6 +99,30 @@ function renderFinding(f: AcceptedFinding, n: number): string[] {
   return lines;
 }
 
+export interface ReportSummary {
+  /** Findings in the report (dismissed ones excluded). */
+  total: number;
+  current: number;
+  stale: number;
+  /** Self-reported host clients that produced a listed finding, sorted. */
+  hosts: string[];
+}
+
+function visible(input: ReportInput): AcceptedFinding[] {
+  const dismissed = new Set(
+    input.triage.filter((t) => t.state === 'dismissed').map((t) => t.findingId),
+  );
+  return input.findings.filter((f) => !dismissed.has(f.id)).sort(compare);
+}
+
+/** Counts for the `report` command's JSON output. */
+export function reportSummary(input: ReportInput): ReportSummary {
+  const shown = visible(input);
+  const current = shown.filter((f) => f.state === 'current').length;
+  const hosts = [...new Set(shown.flatMap((f) => f.hosts.map((h) => plain(h))))].sort();
+  return { total: shown.length, current, stale: shown.length - current, hosts };
+}
+
 /**
  * Markdown report: header with analysis status, then findings by severity, kind and id.
  * Dismissed findings are hidden (counted); stale ones stay visible and are marked. Hosts and

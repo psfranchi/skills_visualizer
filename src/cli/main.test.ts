@@ -26,13 +26,15 @@ import {
   parseScanArgs,
   parseServerArgs,
   parseStatusArgs,
+  parseViewArgs,
   run,
   statusErrorMessage,
   terminalJson,
+  viewUrl,
 } from './main';
 
 describe('parseCommand', () => {
-  it.each(['scan', 'dev', 'serve', 'analyze', 'context', 'status'] as const)(
+  it.each(['scan', 'dev', 'serve', 'analyze', 'context', 'status', 'report', 'view'] as const)(
     'recognizes %s',
     (command) => {
       expect(parseCommand([command, 'fixtures/cursor-basic'])).toBe(command);
@@ -700,5 +702,98 @@ describe('status output safety', () => {
     expect(err.join('\n')).toBe(
       'status: could not read the repository or its analysis state (ENOENT)',
     );
+  });
+});
+
+describe('report command (H7)', () => {
+  let repo = '';
+
+  beforeAll(async () => {
+    repo = await materializeFixture('conflicts-basic');
+  });
+
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  async function report(args: string[] = []) {
+    const { io, out, err } = captureIo(repo);
+    const code = await run(['report', ...args], io);
+    return { code, out: out.join(''), err: err.join('\n') };
+  }
+
+  it('exits 2 on usage errors', async () => {
+    expect((await report(['a', 'b'])).code).toBe(2);
+    expect((await report(['--verbose'])).code).toBe(2);
+    expect((await report(['a', 'b'])).err).toContain('skills-visualizer report [dir] [--json]');
+  });
+
+  it('writes an empty report and exits 3 before any analysis', async () => {
+    const result = await report();
+    expect(result.code).toBe(3);
+    expect(JSON.parse(result.out)).toEqual({
+      path: '.skills-visualizer/report.md',
+      total: 0,
+      current: 0,
+      stale: 0,
+      hosts: [],
+    });
+    expect(await readFile(path.join(repo, '.skills-visualizer', 'report.md'), 'utf8')).toContain(
+      'No findings.',
+    );
+  });
+
+  it('exits 0 after a full analysis, lists the findings and hosts; exits 3 once a cited file changed', async () => {
+    await seedFindings(repo);
+    const fresh = await report(['--json']);
+    expect(fresh.code).toBe(0);
+    const summary = JSON.parse(fresh.out);
+    expect(summary).toMatchObject({ total: 5, current: 5, stale: 0, hosts: ['claude', 'codex'] });
+    const text = await readFile(path.join(repo, '.skills-visualizer', 'report.md'), 'utf8');
+    expect(text).toContain('2 hosts (self-reported): claude, codex');
+    expect(text).not.toContain(repo);
+
+    await appendFile(path.join(repo, STALE_PATH), '\nAlso document every endpoint.\n');
+    const stale = await report();
+    expect(stale.code).toBe(3);
+    expect(JSON.parse(stale.out)).toMatchObject({ stale: expect.any(Number) });
+    expect(JSON.parse(stale.out).stale).toBeGreaterThan(0);
+    // Writing the report never makes the repo stale by itself.
+    expect(await readFile(path.join(repo, '.skills-visualizer', 'report.md'), 'utf8')).toContain(
+      'STALE',
+    );
+  });
+});
+
+describe('parseViewArgs', () => {
+  it('parses dir, --port and --annotations; defaults dir to .', () => {
+    expect(parseViewArgs([])).toEqual({ dir: '.' });
+    expect(parseViewArgs(['repo', '--port', '5000', '--annotations', 'on'])).toEqual({
+      dir: 'repo',
+      port: 5000,
+      annotations: 'on',
+    });
+    expect(parseViewArgs(['--annotations=off'])).toEqual({ dir: '.', annotations: 'off' });
+  });
+
+  it('rejects bad annotation values and unknown flags', () => {
+    expect(parseViewArgs(['--annotations'])).toBeNull();
+    expect(parseViewArgs(['--annotations', 'maybe'])).toBeNull();
+    expect(parseViewArgs(['--detach'])).toBeNull();
+    expect(parseViewArgs(['a', 'b'])).toBeNull();
+  });
+});
+
+describe('view command (H7)', () => {
+  it('prints the token URL with the annotation switch only when asked', () => {
+    const server = { url: 'http://127.0.0.1:4173/', token: 't0k' };
+    expect(viewUrl(server)).toBe('http://127.0.0.1:4173/?token=t0k');
+    expect(viewUrl(server, 'on')).toBe('http://127.0.0.1:4173/?token=t0k&annotations=on');
+  });
+
+  it('exits 2 on usage errors', async () => {
+    const { io, err } = captureIo('.');
+    expect(await run(['view', '--annotations', 'maybe'], io)).toBe(2);
+    expect(err.join('\n')).toContain('skills-visualizer view [dir]');
   });
 });

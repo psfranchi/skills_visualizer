@@ -125,6 +125,20 @@ describe('createApp auth', () => {
     expect(body).not.toContain(token);
   });
 
+  it('keeps only annotations=on|off through the exchange redirect', async () => {
+    const app = createApp(services(), { auth: { token } });
+    const exchange = async (query: string) =>
+      (
+        await app.request(`/?token=${encodeURIComponent(token)}${query}`, {
+          headers: { host: HOST },
+          redirect: 'manual',
+        })
+      ).headers.get('location');
+    expect(await exchange('&annotations=on')).toBe('/?annotations=on');
+    expect(await exchange('&annotations=off&x=1')).toBe('/?annotations=off');
+    expect(await exchange('&annotations=maybe')).toBe('/');
+  });
+
   it('rejects a wrong exchange token with 401 and no cookie', async () => {
     const app = createApp(services(), { auth: { token } });
     const res = await app.request('/?token=wrong', {
