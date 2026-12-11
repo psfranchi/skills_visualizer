@@ -64,4 +64,21 @@ describe('paletteItems', () => {
     expect(rankPalette(paletteItems(base), 'docs b')[0]?.id).toBe('node:file:docs/b.md');
     expect(rankPalette(paletteItems(base), 'theme')[0]?.id).toBe('cmd:theme');
   });
+
+  it('offers view switches, client lenses and context directories, marking the current one', () => {
+    const items = paletteItems({
+      ...base,
+      view: 'context',
+      contextClient: 'codex',
+      contextDirs: ['.', 'packages/api'],
+    });
+    const item = (id: string) => items.find((i) => i.id === id);
+    expect(item('view:matrix')?.label).toBe('Switch view: Client matrix');
+    expect(item('view:context')?.detail).toBe('current');
+    expect(item('lens:codex')?.detail).toBe('current');
+    expect(item('lens:claude')?.detail).toBeUndefined();
+    expect(item('ctxdir:packages/api')?.label).toBe('Context stack at packages/api/');
+    expect(rankPalette(items, 'switch view')[0]?.id.startsWith('view:')).toBe(true);
+    expect(rankPalette(items, 'lens cursor')[0]?.id).toBe('lens:cursor');
+  });
 });

@@ -16,7 +16,9 @@ import {
 
 function full(): UrlState {
   return {
-    view: 'graph',
+    view: 'context',
+    client: 'codex',
+    dir: 'packages/api web',
     selected: 'skill:.claude/skills/a b&c',
     filters: {
       search: 'pr review',
@@ -32,6 +34,24 @@ function full(): UrlState {
 }
 
 describe('URL state', () => {
+  it('reads the view, context client and directory; invalid values fall back', () => {
+    expect(decodeUrlState('#view=matrix').view).toBe('matrix');
+    expect(decodeUrlState('#view=chord').view).toBe('graph');
+    expect(decodeUrlState('#cl=cursor').client).toBe('cursor');
+    expect(decodeUrlState('#cl=gemini').client).toBe('claude');
+    for (const bad of ['../x', '/etc', 'a//b', 'a/./b', 'a/', 'a\\b', '']) {
+      expect(decodeUrlState(`#dir=${encodeURIComponent(bad)}`).dir).toBe('.');
+    }
+    expect(decodeUrlState('#dir=src%2Fweb').dir).toBe('src/web');
+  });
+
+  it('pushes a history entry when the view, client or directory changes', () => {
+    const base = defaultUrlState();
+    expect(historyKey({ ...base, view: 'context' })).not.toBe(historyKey(base));
+    expect(historyKey({ ...base, client: 'codex' })).not.toBe(historyKey(base));
+    expect(historyKey({ ...base, dir: 'src' })).not.toBe(historyKey(base));
+  });
+
   it('writes nothing for the default view', () => {
     expect(encodeUrlState(defaultUrlState())).toBe('');
     expect(decodeUrlState('')).toEqual(defaultUrlState());
@@ -43,6 +63,7 @@ describe('URL state', () => {
     const hash = encodeUrlState(state);
     const back = decodeUrlState(`#${hash}`);
     expect(back.selected).toBe(state.selected);
+    expect([back.view, back.client, back.dir]).toEqual(['context', 'codex', 'packages/api web']);
     expect(back.filters).toEqual(state.filters);
     expect(back.collapsed).toEqual(['cluster:.claude/skills', 'cluster:docs']);
     expect(back.zoom).toEqual({ k: 0.457, cx: 123, cy: -57 });
@@ -66,7 +87,7 @@ describe('URL state', () => {
 
   it('ignores unknown and invalid values', () => {
     const back = decodeUrlState(
-      '#kind=skill,bogus&eng=cursor,claude,codex&sev=loud&z=0,1,2&col=evil&inf=yes&view=matrix',
+      '#kind=skill,bogus&eng=cursor,claude,codex&sev=loud&z=0,1,2&col=evil&inf=yes&view=treemap',
     );
     expect([...back.filters.kinds]).toEqual(['skill']);
     expect(back.filters.engines).toBe('all');

@@ -33,6 +33,8 @@ interface HoverCardProps {
   anchor: HoverAnchor;
   keepOpen(open: boolean): void;
   onAction(id: string, action: NodeAction): void;
+  /** Clients that load the file (UI3), e.g. `Claude (always), Codex (on trigger, unverified)`. */
+  loadedBy?: string | null;
 }
 
 /** Element id of the preview; the node it describes points here with `aria-describedby`. */
@@ -43,7 +45,7 @@ export const HOVER_CARD_ID = 'hover-card';
  * pointer (it never blocks the nodes it covers); the quick actions sit in a small bar right
  * above the node, in the row gap, and keep the preview open while the pointer is on them.
  */
-export function HoverCard({ model, anchor, keepOpen, onAction }: HoverCardProps) {
+export function HoverCard({ model, anchor, keepOpen, onAction, loadedBy }: HoverCardProps) {
   const [size, setSize] = useState<string>('…');
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -96,6 +98,12 @@ export function HoverCard({ model, anchor, keepOpen, onAction }: HoverCardProps)
           )}
           <dt>Size</dt>
           <dd>{size}</dd>
+          {loadedBy && (
+            <>
+              <dt>Clients</dt>
+              <dd>{loadedBy}</dd>
+            </>
+          )}
         </dl>
         {model.diagnosticCount > 0 && (
           <ul className="hover-card-diagnostics">

@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { Client, ContextMatrixResponse, ContextResponse } from '../analysis/schema';
 import { type AgentGraph, type AgentNode, NODE_KINDS, type NodeKind, type RepoPath } from '../core';
 import { buildClusterTree, clusterAncestors, clusterIdsTopDown, layoutClustered } from '../layout';
 import type { Meta } from '../server/app';
 import { editableSkillPaths, nodeIsEditable } from '../source-editing';
 import {
+  fetchContext,
+  fetchContextMatrix,
   fetchGraph,
   fetchMeta,
   fetchViewState,
@@ -11,7 +14,11 @@ import {
   saveViewState,
   saveViewStateOnExit,
 } from './api';
+import { ClientMatrix } from './ClientMatrix';
 import { CommandPalette } from './CommandPalette';
+import { ContextStackView } from './ContextStackView';
+import { loadedByText, ringSegments } from './client-matrix';
+import { CLIENT_LABELS, contextDirChoices, dirOfPath } from './context-model';
 import { type Camera, type CameraTarget, GraphCanvas, type Viewport } from './GraphCanvas';
 import type { ClusterView, NodeAction } from './graph-render';
 import { HoverCard } from './HoverCard';
@@ -46,6 +53,7 @@ import {
   encodeUrlState,
   historyKey,
   type UrlState,
+  type View,
 } from './url-state';
 import { useTheme } from './use-theme';
 
@@ -118,6 +126,13 @@ export function App() {
   const [pinned, setPinned] = useState<Pins>({});
   const [filters, setFilters] = useState<Filters>(initial.filters);
   const [selectedId, setSelectedId] = useState<string | null>(initial.selected);
+  const [view, setView] = useState<View>(initial.view);
+  const [contextClient, setContextClient] = useState<Client>(initial.client);
+  const [contextDir, setContextDir] = useState<string>(initial.dir);
+  const [matrix, setMatrix] = useState<ContextMatrixResponse | null>(null);
+  const [matrixError, setMatrixError] = useState<string | null>(null);
+  const [context, setContext] = useState<ContextResponse | null>(null);
+  const [contextError, setContextError] = useState<string | null>(null);
   /** Collapsed cluster ids as stored; `*` (ALL_CLUSTERS) means every cluster ("collapse all"). */
   const [collapsedState, setCollapsedState] = useState<ReadonlySet<string>>(
     () => new Set(initial.collapsed),
@@ -178,6 +193,59 @@ export function App() {
       return next;
     });
   }, [graph]);
+
+  // Client matrix (and the graph's multi-client rings): recomputed for every graph version.
+  useEffect(() => {
+    if (!graph) return;
+    let live = true;
+    fetchContextMatrix().then(
+      (m) => {
+        if (!live) return;
+        setMatrix(m);
+        setMatrixError(null);
+      },
+      (e: unknown) => {
+        if (live) setMatrixError(e instanceof Error ? e.message : 'Loading client matrix failed');
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [graph]);
+
+  // Context stack of the chosen client and directory, fetched while that view is open.
+  useEffect(() => {
+    if (!graph || view !== 'context') return;
+    let live = true;
+    setContextError(null);
+    fetchContext(contextClient, contextDir).then(
+      (c) => {
+        if (live) setContext(c);
+      },
+      (e: unknown) => {
+        if (!live) return;
+        setContext(null);
+        setContextError(e instanceof Error ? e.message : 'Loading context stack failed');
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [graph, view, contextClient, contextDir]);
+
+  const rings = useMemo(() => ringSegments(matrix?.rows ?? []), [matrix]);
+  const sizeOf = useMemo(() => {
+    const sizes = new Map((matrix?.rows ?? []).map((r) => [r.path, r.bytes ?? null]));
+    return (layer: { path: string }) => sizes.get(layer.path) ?? null;
+  }, [matrix]);
+  const dirChoices = useMemo(
+    () =>
+      contextDirChoices(
+        matrix?.dirs ?? [],
+        (graph?.nodes ?? []).flatMap((n) => (n.source ? [n.source.path] : [])),
+      ),
+    [matrix, graph],
+  );
 
   // Persist outside setState updaters so StrictMode does not double-schedule.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-run when `pinned` changes; body reads pendingSave ref.
@@ -305,7 +373,9 @@ export function App() {
 
   // --- URL state: write on change (push for selection / filters / collapse), read on back / forward.
   const urlState = (): UrlState => ({
-    view: 'graph',
+    view,
+    client: contextClient,
+    dir: contextDir,
     selected: selectedId,
     filters,
     collapsed: compactCollapsed(
@@ -337,7 +407,7 @@ export function App() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: write when the URL-visible state changes (collapsedKey = collapsed contents).
   useEffect(() => {
     if (loaded) writeUrl(urlStateRef.current(), 'auto');
-  }, [loaded, filters, selectedId, collapsedKey, writeUrl]);
+  }, [loaded, filters, selectedId, collapsedKey, view, contextClient, contextDir, writeUrl]);
   const onViewportChange = useCallback(
     (view: Viewport | null, debounce = false) => {
       if (restoringRef.current !== null) {
@@ -380,6 +450,9 @@ export function App() {
       writeUrl(canonical, 'replace');
       setFilters(canonical.filters);
       setSelectedId(canonical.selected);
+      setView(canonical.view);
+      setContextClient(canonical.client);
+      setContextDir(canonical.dir);
       setCollapsed(new Set(canonical.collapsed));
       moveCamera(canonical.zoom ? { type: 'view', view: canonical.zoom } : { type: 'fit' });
     };
@@ -401,10 +474,15 @@ export function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  /** Set when the selection changed in the context / matrix view: back in the graph, centre it. */
+  const selectedElsewhere = useRef(false);
   /** Select a node; expands collapsed clusters that hide it. */
   const select = useCallback(
     (id: string | null) => {
       setSelectedId(id);
+      selectedElsewhere.current = viewRef.current !== 'graph' && id !== null;
       if (id === null) return;
       const ancestors = clusterAncestors(tree, id);
       setCollapsed((current) =>
@@ -474,6 +552,9 @@ export function App() {
             filters,
             themeLabel: THEME_LABELS[theme.preference],
             pinnedSelection: selectedId !== null && pinned[selectedId] ? selectedId : null,
+            view,
+            contextClient,
+            contextDirs: dirChoices,
           })
         : [],
     [
@@ -487,6 +568,9 @@ export function App() {
       theme.preference,
       selectedId,
       pinned,
+      view,
+      contextClient,
+      dirChoices,
     ],
   );
 
@@ -507,6 +591,16 @@ export function App() {
     if (selectedId && !next.nodes.some((n) => n.id === selectedId)) setSelectedId(null);
   };
 
+  const switchView = (next: View) => {
+    if (next === view) return;
+    setView(next);
+    // The graph kept its camera while hidden; a node picked in another view is centred.
+    if (next === 'graph' && selectedId !== null && selectedElsewhere.current) {
+      selectedElsewhere.current = false;
+      moveCamera({ type: 'node', id: selectedId });
+    }
+  };
+
   const onFilters = (next: Filters) => {
     if (filtersChangingFit(filters, next)) moveCamera({ type: 'fit' });
     setFilters(next);
@@ -519,6 +613,17 @@ export function App() {
     const [type, ...rest] = item.id.split(':');
     const value = rest.join(':');
     switch (type) {
+      case 'view':
+        switchView(value as View);
+        return;
+      case 'lens':
+        setContextClient(value as Client);
+        switchView('context');
+        return;
+      case 'ctxdir':
+        setContextDir(value);
+        switchView('context');
+        return;
       case 'node': {
         // A file hidden by the filters is revealed first (its kind / engine come back).
         const revealed = revealFilters(graph, filters, value);
@@ -619,10 +724,15 @@ export function App() {
   const inferredEdgeCount = graph.edges.filter((e) => e.evidence === 'inferred').length;
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 
+  const selectionPath = selected?.source?.path ?? null;
+  const selectionDir = selectionPath === null ? null : dirOfPath(selectionPath);
+
   return (
-    <div className="app">
+    <div className={`app view-${view}`}>
       <Toolbar
         title={meta?.displayName ?? 'Skills Visualizer'}
+        view={view}
+        onView={switchView}
         filters={filters}
         kindCounts={kindCounts}
         inferredEdgeCount={inferredEdgeCount}
@@ -646,8 +756,9 @@ export function App() {
         severities={severities}
         onSelect={select}
       />
-      <main className="canvas">
+      <main className={`canvas view-${view}`}>
         <GraphCanvas
+          ringSegments={rings}
           nodes={shownNodes}
           edges={shownEdges}
           layout={layout}
@@ -675,11 +786,44 @@ export function App() {
                 anchor={anchor}
                 keepOpen={keepOpen}
                 onAction={nodeAction}
+                loadedBy={loadedByText(rings.get(node.id), CLIENT_LABELS)}
               />
             );
           }}
         />
         <Legend />
+        {view === 'context' && (
+          <div className="view-pane">
+            <ContextStackView
+              client={contextClient}
+              dir={contextDir}
+              dirChoices={dirChoices}
+              dirUnknown={matrix !== null && !dirChoices.includes(contextDir)}
+              response={
+                context?.client === contextClient && context.dir === contextDir ? context : null
+              }
+              error={contextError}
+              sizeOf={sizeOf}
+              diagnostics={graph.diagnostics}
+              selectedId={selectedId}
+              selectionDir={selectionDir}
+              onClient={setContextClient}
+              onDir={setContextDir}
+              onSelect={select}
+            />
+          </div>
+        )}
+        {view === 'matrix' && (
+          <div className="view-pane">
+            <ClientMatrix
+              matrix={matrix}
+              error={matrixError}
+              search={filters.search}
+              selectedId={selectedId}
+              onSelect={select}
+            />
+          </div>
+        )}
       </main>
       <Inspector
         graph={graph}

@@ -2,6 +2,8 @@ import { curveBasis, drag, line, type Selection, select } from 'd3';
 import type { AgentEdge, AgentNode, Position, Severity } from '../core';
 import type { Box, ClusterBox, LayoutResult } from '../layout';
 import { activationLabel } from './activation';
+import { loadedByText, type RingSegment, ringArc } from './client-matrix';
+import { CLIENT_LABELS } from './context-model';
 import { edgeLabel, edgeShortLabel } from './edge-labels';
 import { nestedReadingOrder, rovingStep, rovingTabStop } from './graph-nav';
 import { ENGINE_LABELS, nodeEngine } from './model';
@@ -48,6 +50,11 @@ export interface RenderInput {
   severities: ReadonlyMap<string, Severity>;
   /** Edges on the selected node's path to its nearest instruction; animated flow overlay. */
   flowEdgeIds: ReadonlySet<string>;
+  /**
+   * Clients that load each node (UI3): one ring slot per client; nodes without an entry keep the
+   * single adapter-engine ring.
+   */
+  ringSegments?: ReadonlyMap<string, readonly RingSegment[]>;
 }
 
 /** Quick actions on a node (hover card buttons; O / F / P on a focused node). */
@@ -362,6 +369,7 @@ export function renderGraph(
         g.append('path').attr('class', 'shape-inner');
         g.append('path').attr('class', 'detail');
         g.append('circle').attr('class', 'engine-ring');
+        g.append('g').attr('class', 'client-ring');
         g.append('text').attr('class', 'label').attr('dy', '0.35em');
         g.append('text').attr('class', 'caption').attr('dy', '0.35em');
         const severity = g.append('g').attr('class', 'severity');
@@ -476,10 +484,28 @@ export function renderGraph(
     g.select('path.detail')
       .attr('d', geo.detail || null)
       .attr('display', geo.detail ? null : 'none');
+    const segments = input.ringSegments?.get(d.node.id);
+    g.classed('multi-client', segments !== undefined);
     g.select('circle.engine-ring')
+      .attr('display', segments ? 'none' : null)
       .attr('cx', geo.ring.x)
       .attr('cy', geo.ring.y)
       .attr('r', geo.ring.r);
+    g.select('g.client-ring')
+      .selectAll<SVGPathElement, RingSegment>('path')
+      .data(segments ?? [], (s) => s.client)
+      .join('path')
+      .attr('class', (s) => `ring-slot client-${s.client} engine-${s.client} ring-${s.state}`)
+      .attr('d', (_s, i) =>
+        // Inside large shapes the slots get a little more room than the single-engine badge.
+        ringArc(
+          geo.ring.x,
+          geo.ring.y,
+          geo.ring.r + (geo.compact ? 0.5 : 2.5),
+          i,
+          segments?.length ?? 1,
+        ),
+      );
     const label = g
       .select<SVGTextElement>('text.label')
       .attr('x', geo.label.x)
@@ -520,6 +546,8 @@ export function renderGraph(
     const severity = input.severities.get(d.node.id);
     const parts = [`${nodeCaption(d.node)} · ${engine}: ${d.node.id}`];
     if (activation && d.node.kind !== 'rule') parts.push(activation);
+    const loadedBy = loadedByText(input.ringSegments?.get(d.node.id), CLIENT_LABELS);
+    if (loadedBy) parts.push(`clients: ${loadedBy}`);
     if (severity) parts.push(`worst diagnostic: ${severity}`);
     return parts.join(' · ');
   });

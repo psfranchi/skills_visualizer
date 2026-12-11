@@ -10,6 +10,10 @@
  *   collapse writes `col`, reload restores; an out-of-range `z` never blanks the graph;
  * - the command palette is a modal dialog (background inert, Escape, focus returns);
  * - keyboard: quick actions on a focused node, the hover preview is associated with it.
+ * - UI3: a fragment opens the context stack (client, directory); clicking a layer selects its node
+ *   in every view; the toolbar and the palette switch views / lenses and Back restores them; the
+ *   client matrix sorts and is a keyboard grid (arrows, End, one tab stop, Enter selects);
+ *   multi-client rings draw one slot per client.
  * Exits 1 on any failed check. Without Chromium it prints a note and exits 0.
  */
 import { spawnSync } from 'node:child_process';
@@ -275,6 +279,140 @@ async function run(page, server) {
     return a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom;
   });
   check('focusing a wide header pans its title fully into view', titleVisible);
+
+  await checkContextViews(page, server);
+}
+
+/** UI3: view switch (URL, toolbar, palette), context stack, client matrix, rings. */
+async function checkContextViews(page, server) {
+  const hash = () => page.evaluate(() => window.location.hash);
+  const settle = (ms = SETTLE_MS) => page.waitForTimeout(ms);
+  // Fresh document on a view fragment: the URL alone opens the context stack.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}#view=context&cl=cursor&dir=packages%2Fapi`);
+  await page.waitForSelector('.context-view .stack', { timeout: 30_000 });
+  await settle(300);
+  check(
+    'URL opens the context view for the client',
+    (await page.locator('.context-view [role=radio][aria-checked=true]').textContent())?.trim() ===
+      'Cursor',
+  );
+  check(
+    'URL sets the context directory',
+    (await page.locator('.dir-picker select').inputValue()) === 'packages/api',
+  );
+  check(
+    'the toolbar view switch shows the context view',
+    (await page.locator('.view-switch [aria-checked=true]').textContent())?.trim() ===
+      'Context stack',
+  );
+  check(
+    'the stack lists the nested AGENTS.md after the root one',
+    (await page.locator('.context-view .band').evaluateAll((els) => els.map((e) => e.dataset.path)))
+      .slice(0, 2)
+      .join(',') === 'AGENTS.md,packages/api/AGENTS.md',
+  );
+  check(
+    'unverified layers are labelled',
+    (await page.locator('.band.unverified .unverified-tag').count()) > 0,
+  );
+  check(
+    'a conflict between two layers of the stack is an arc',
+    (await page.locator('.stack-arcs path.conflict-arc').count()) >= 1,
+  );
+
+  // Click a layer: selects its node (URL, aria), and the graph shows it selected.
+  await page.locator('.band[data-path="AGENTS.md"]').click();
+  await settle(300);
+  check(
+    'clicking a layer selects its node',
+    (await hash()).includes('sel=instruction%3AAGENTS.md'),
+    await hash(),
+  );
+  check(
+    'the clicked layer is marked selected',
+    (await page.locator('.band[data-path="AGENTS.md"]').getAttribute('aria-pressed')) === 'true',
+  );
+  // Keyboard inside the stack: ArrowDown moves to the next band.
+  await page.locator('.band[data-path="AGENTS.md"]').focus();
+  await page.keyboard.press('ArrowDown');
+  check(
+    'ArrowDown moves focus to the next layer',
+    (await page.evaluate(() => document.activeElement?.getAttribute('data-path'))) ===
+      'packages/api/AGENTS.md',
+  );
+  await page.getByRole('radio', { name: 'Graph' }).click();
+  await page.waitForSelector('.graph-canvas g.node.selected');
+  await settle(300);
+  check(
+    'switching to the graph keeps the selection',
+    (await page.locator('.graph-canvas g.node.selected').getAttribute('data-node-id')) ===
+      'instruction:AGENTS.md',
+  );
+  check('the view switch writes the URL', !(await hash()).includes('view='), await hash());
+  check(
+    'multi-client rings: one slot per client',
+    (await page
+      .locator('.graph-canvas g.node.multi-client')
+      .first()
+      .locator('path.ring-slot')
+      .count()) === 3,
+  );
+
+  // Palette: switch view and lens.
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('switch view client matrix');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.matrix tbody tr');
+  await settle(300);
+  check('palette switches to the matrix', (await hash()).includes('view=matrix'), await hash());
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type('lens codex');
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('.context-view .stack');
+  await settle(300);
+  check(
+    'palette lens opens the Codex context stack',
+    (await hash()).includes('view=context') && (await hash()).includes('cl=codex'),
+    await hash(),
+  );
+  await page.goBack();
+  await page.waitForSelector('.matrix tbody tr');
+  await settle(300);
+  check('Back returns to the matrix', (await hash()).includes('view=matrix'), await hash());
+
+  // Matrix: sortable, keyboard navigable, Enter selects.
+  await page.locator('.matrix thead th.col-codex button').click();
+  check(
+    'a client column sorts',
+    (await page.locator('.matrix thead th.col-codex').getAttribute('aria-sort')) === 'descending',
+  );
+  await page.locator('.matrix thead th.col-path button').click();
+  await page.locator('.matrix tbody th').first().focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  check(
+    'arrows move the grid focus',
+    (await page.evaluate(() => document.activeElement?.id)) === 'matrix-cell-1-1',
+  );
+  await page.keyboard.press('End');
+  check(
+    'End moves to the last column',
+    (await page.evaluate(() => document.activeElement?.id)) === 'matrix-cell-1-5',
+  );
+  check(
+    'only the focused cell is a tab stop',
+    (await page.locator('.matrix tbody [tabindex="0"]').count()) === 1,
+  );
+  const path = await page.locator('.matrix tbody tr').nth(1).locator('th').textContent();
+  await page.keyboard.press('Enter');
+  await settle(300);
+  check(
+    'Enter selects the row’s node',
+    (await page.locator('.matrix tbody tr').nth(1).getAttribute('aria-selected')) === 'true' &&
+      (await hash()).includes('sel='),
+    `${path} ${await hash()}`,
+  );
 }
 
 async function main() {

@@ -15,6 +15,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #16 | UI1 visual language | claude/opus | R1 reviewer+security codex/gpt-6 high + 4 screenshots · cross · 1H/7M/5L · 124k tok · CHANGES; R2 codex medium + screenshots · 72k · 12/13 fixed, 1M partial + 1M/1L new · MERGE-OK | — | 2026-12-11 by agent | #17 |
 | #18 | H2.5 effective context per client | claude/opus | R1 reviewer+security codex/gpt-6 high · cross · 1H/10M/3L · 127k tok · CHANGES; R2 codex medium · 69k · MERGE-OK but 6 not fixed → escalated; R3 codex medium · 53k · 0 C/H, 1 not fixed + 3M/2L new · CHANGES; arbiter claude/sonnet (inspected code) $0.17 → (a) merge | — | 2026-12-11 by agent | #19 |
 | #20 | UI2 structure (clusters, semantic zoom, minimap, URL state, palette) | claude/opus | R1 reviewer+security codex/gpt-6 high + 5 screenshots · cross · 1H/11M/3L · 138k tok · CHANGES; R2 codex medium · 79k · MERGE-OK, 2 not fixed → escalated; R3 codex medium · 62k · all fixed, 3M/2L new → #21 · MERGE-OK | — | 2026-12-11 by agent | #21 |
+| #22 | H3 submit, validate, merge findings | claude/opus | R1 reviewer+security claude/opus fresh-context + claude/sonnet second opinion (Codex below floor) · same-family fallback · 1H/6M/7L/1N · $1.18 + $0.45 · CHANGES; R2 claude/sonnet · $0.27 · all fixed, 1M/3L new → #24 · MERGE-OK | — | 2026-12-11 by agent | #23 #24 |
 
 ## Notes and lessons
 
@@ -35,6 +36,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: arbiter inspected code (#18).** Unlike #10 (summary-only), the arbiter read the code and showed the remaining `size()` finding was latent (all output paths filter secrets). Arbiter briefs should require code inspection for security findings. Also: R1 on #18 found a pre-existing High (credential files missing from the central denylist) — reviews of new features also surface old gaps.
 - **2026-12-11: escalation on MERGE-OK.** #18 and #20 both had R2 MERGE-OK with NOT FIXED items; one more author pass + R3 closed them all, and each R3 still found 3 new Mediums in the fix delta (fixes breed edge cases; diminishing returns after R3).
 - **2026-12-11: quota floor.** Codex weekly headroom fell to 28% after ~1.2M review tokens overnight; per rule 5 the next R1 falls back to fresh-context Opus + Sonnet. ai-quota's `reason` text once disagreed with `headroom_pct` (17% vs 41%): trust the numeric field.
+- **2026-12-11: same-family fallback (#22).** Opus (fresh context) and Sonnet independently found the same High (stored findings wiped on unreadable `accepted.json`); Sonnet added 3 Mediums Opus missed (invisible-char gaps, self-declared hosts, runId-keyed limit) at ~40% of Opus's cost — the cheap second opinion is worth keeping. Also: an orchestrator wait-loop bug (`pgrep -f` matched its own command line) stalled the pipeline ~30 min; use `wait <pid>` instead.
 
 ## Decisions (arbiter)
 

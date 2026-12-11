@@ -1,3 +1,4 @@
+import { CLIENTS, type Client } from '../analysis/schema';
 import { NODE_KINDS, type NodeKind, SEVERITIES, type Severity } from '../core';
 import { defaultFilters, ENGINE_FILTERS, type EngineFilter, type Filters } from './model';
 
@@ -12,17 +13,27 @@ export interface UrlViewport {
   cy: number;
 }
 
+/** Linked views: the graph, the context stack of one client and directory, the client matrix. */
+export const VIEWS = ['graph', 'context', 'matrix'] as const;
+export type View = (typeof VIEWS)[number];
+export const VIEW_LABELS: Record<View, string> = {
+  graph: 'Graph',
+  context: 'Context stack',
+  matrix: 'Client matrix',
+};
+
 export interface UrlState {
-  /** Only `graph` today; context stack / client matrix come in UI3. */
-  view: 'graph';
+  view: View;
+  /** Client of the context stack view (`cl`, default Claude). */
+  client: Client;
+  /** Directory of the context stack view (`dir`, default the root `.`). */
+  dir: string;
   selected: string | null;
   filters: Filters;
   /** Collapsed cluster ids (`cluster:<dir>`). */
   collapsed: string[];
   zoom: UrlViewport | null;
 }
-
-export const VIEWS = ['graph'] as const;
 
 /**
  * Decoder limits. The app never writes past them (search input is capped at
@@ -45,7 +56,15 @@ export const MIN_URL_SCALE = 0.01;
 export const MAX_URL_SCALE = 100;
 
 export function defaultUrlState(): UrlState {
-  return { view: 'graph', selected: null, filters: defaultFilters(), collapsed: [], zoom: null };
+  return {
+    view: 'graph',
+    client: 'claude',
+    dir: '.',
+    selected: null,
+    filters: defaultFilters(),
+    collapsed: [],
+    zoom: null,
+  };
 }
 
 function sameSet<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): boolean {
@@ -68,6 +87,8 @@ export function encodeUrlState(state: UrlState): string {
   const f = state.filters;
   const params = new URLSearchParams();
   if (state.view !== 'graph') params.set('view', state.view);
+  if (state.client !== 'claude') params.set('cl', state.client);
+  if (state.dir !== '.') params.set('dir', state.dir);
   if (state.selected) params.set('sel', state.selected);
   if (f.search !== '') params.set('q', f.search);
   if (!sameSet(f.kinds, d.kinds)) params.set('kind', ordered(f.kinds, NODE_KINDS).join(',') || '-');
@@ -98,6 +119,16 @@ function flag(raw: string | null, fallback: boolean): boolean {
   return fallback;
 }
 
+/** A normalized repo-relative directory (`.` or `a/b`), within the field limit; else rejected. */
+export function isRepoDir(dir: string): boolean {
+  if (dir === '.') return true;
+  if (dir.length === 0 || dir.length > MAX_FIELD_CHARS) return false;
+  if (dir.startsWith('/') || dir.endsWith('/') || dir.includes('\\') || dir.includes('\0')) {
+    return false;
+  }
+  return dir.split('/').every((s) => s !== '' && s !== '.' && s !== '..');
+}
+
 function parseZoom(raw: string | null): UrlViewport | null {
   if (raw === null) return null;
   const parts = raw.split(',').map(Number);
@@ -119,8 +150,13 @@ export function decodeUrlState(hash: string): UrlState {
   const severities = enumList<Severity>(params.get('sev'), SEVERITIES);
   const selected = params.get('sel');
   const search = params.get('q') ?? '';
+  const view = params.get('view');
+  const client = params.get('cl');
+  const dir = params.get('dir');
   return {
-    view: 'graph',
+    view: (VIEWS as readonly string[]).includes(view ?? '') ? (view as View) : 'graph',
+    client: (CLIENTS as readonly string[]).includes(client ?? '') ? (client as Client) : 'claude',
+    dir: dir !== null && isRepoDir(dir) ? dir : '.',
     selected:
       selected === null || selected === '' || selected.length > MAX_FIELD_CHARS ? null : selected,
     filters: {

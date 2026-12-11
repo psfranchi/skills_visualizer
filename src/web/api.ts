@@ -1,4 +1,11 @@
 import { hc } from 'hono/client';
+import {
+  type Client,
+  type ContextMatrixResponse,
+  ContextMatrixResponseSchema,
+  type ContextResponse,
+  ContextResponseSchema,
+} from '../analysis/schema';
 import type { GraphDiagnostic } from '../core';
 import {
   type AgentGraph,
@@ -52,6 +59,23 @@ export async function rescan(): Promise<AgentGraph> {
 
 export async function fetchFile(path: string): Promise<FileResponse> {
   return ok<FileResponse>(await client.api.file.$get({ query: { path } }), 'Loading source');
+}
+
+/** Effective context of one client in one directory (H2.5). */
+export async function fetchContext(clientName: Client, dir: string): Promise<ContextResponse> {
+  return ContextResponseSchema.parse(
+    await ok(
+      await client.api.context.$get({ query: { client: clientName, dir } }),
+      'Loading context stack',
+    ),
+  );
+}
+
+/** Which client loads which agent file, over every stack directory. */
+export async function fetchContextMatrix(): Promise<ContextMatrixResponse> {
+  return ContextMatrixResponseSchema.parse(
+    await ok(await client.api.context.matrix.$get(), 'Loading client matrix'),
+  );
 }
 
 export async function fetchViewState(): Promise<GraphViewState> {

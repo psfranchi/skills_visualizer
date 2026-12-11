@@ -3,12 +3,14 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { validator } from 'hono/validator';
 import { z } from 'zod';
+import { contextMatrix } from '../analysis/context-matrix';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
 import { nodeBadges, servedFindings, withAnnotations } from '../analysis/merge';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
   CLIENTS,
+  type ContextMatrixResponse,
   type ContextResponse,
   type FindingsResponse,
 } from '../analysis/schema';
@@ -211,6 +213,11 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
 }
 
 function createApiApp(services: Services, authToken: string | undefined) {
+  /**
+   * Client matrix per graph version: up to MAX_STACK_DIRS × 3 stacks, so it is computed once per
+   * scan (a rescan or an applied edit yields a new graph object) and shared by every request.
+   */
+  const matrixCache = new WeakMap<AgentGraph, Promise<ContextMatrixResponse>>();
   const app = new Hono().basePath('/api');
   app.use('*', async (c, next) => {
     if (authToken) return requireAuth(authToken)(c, next);
@@ -283,6 +290,18 @@ function createApiApp(services: Services, authToken: string | undefined) {
       // source; secret-bearing paths are never read or listed (see context-stack.ts).
       const inputs = await contextInputs(await services.graph(), services.source());
       const body: ContextResponse = await effectiveContext(inputs, { client: query.client, dir });
+      return c.json(body);
+    })
+    .get('/context/matrix', async (c) => {
+      // Same reads as /api/context, over every stack directory; plus listed sizes of the layers.
+      const graph = await services.graph();
+      let pending = matrixCache.get(graph);
+      if (!pending) {
+        pending = contextInputs(graph, services.source()).then(contextMatrix);
+        matrixCache.set(graph, pending);
+        pending.catch(() => matrixCache.delete(graph));
+      }
+      const body: ContextMatrixResponse = await pending;
       return c.json(body);
     })
     .get('/view-state', async (c) => c.json(await services.getView()))

@@ -180,6 +180,7 @@ function diagnostic(
   message: string,
   severity: GraphDiagnostic['severity'],
   offset?: number,
+  relatedPath?: string,
 ): GraphDiagnostic {
   return {
     code,
@@ -188,6 +189,7 @@ function diagnostic(
     path: entry.path,
     nodeId: entry.node.id,
     ...(offset === undefined ? {} : { span: at(entry, offset) }),
+    ...(relatedPath === undefined ? {} : { relatedPath }),
   };
 }
 
@@ -292,6 +294,8 @@ function duplicateInstructions(entries: readonly TextEntry[], out: Collector): S
         'duplicate-instruction',
         `Byte-identical to ${original.path}; the same instructions are kept twice and can drift.`,
         'warning',
+        undefined,
+        original.path,
       ),
     );
   }
@@ -322,6 +326,7 @@ function duplicateInstructions(entries: readonly TextEntry[], out: Collector): S
           `${percent(score)} similar to ${a.entry.path} (${SHINGLE_SIZE}-word shingle Jaccard ${score.toFixed(2)} ≥ ${NEAR_DUPLICATE_JACCARD}).`,
           'warning',
           first,
+          a.entry.path,
         ),
       );
     }
@@ -392,6 +397,7 @@ function similarSkillDescriptions(entries: readonly TextEntry[], out: Collector)
               `${overlap}; both load in ${shared.join(', ')}, so activation may be ambiguous.`,
               'warning',
               descriptionOffset(b.entry),
+              a.entry.path,
             )
           : diagnostic(
               b.entry,
@@ -399,6 +405,7 @@ function similarSkillDescriptions(entries: readonly TextEntry[], out: Collector)
               `${overlap}; textual overlap only — no client loads both (${why}).`,
               'info',
               descriptionOffset(b.entry),
+              a.entry.path,
             ),
       );
     }
@@ -465,6 +472,7 @@ function rulesDuplicatingAgentsMd(
           `Always-apply rule shares ${shared} line(s) with ${agent.entry.path} (lines ≥ ${MIN_SHARED_LINE_CHARS} chars after normalizing); their scopes overlap, so the same text is kept twice and can drift.`,
           'warning',
           first,
+          agent.entry.path,
         ),
       );
     }

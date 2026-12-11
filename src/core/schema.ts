@@ -82,6 +82,8 @@ export const GraphDiagnosticSchema = z.object({
   path: z.string().optional(),
   span: SpanSchema.optional(),
   nodeId: z.string().optional(),
+  /** Pair checks (H1): the other file of the pair, e.g. the file this one duplicates. */
+  relatedPath: z.string().optional(),
 });
 
 export const FileSourceCapabilitiesSchema = z.object({

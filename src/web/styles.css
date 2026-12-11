@@ -1654,3 +1654,802 @@ button.link.small {
 .cm-host .cm-focused .cm-selectionBackground {
   background: var(--accent-ring);
 }
+
+/* --- UI3: view switcher, context stack, client matrix, multi-client rings ------------------ */
+
+.segmented {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
+  background: var(--surface-raised);
+}
+
+.segmented button[type="button"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  border-radius: 5px;
+  padding: 4px 11px;
+  background: transparent;
+  font-size: 13px;
+}
+
+.segmented button[type="button"].on {
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--border-strong),
+    0 1px 2px var(--shadow);
+  font-weight: 600;
+}
+
+.segmented button[type="button"]:hover:not(.on) {
+  background: var(--accent-soft);
+}
+
+/* Non-graph views cover the canvas; the graph stays mounted (camera kept) but hidden. */
+.canvas.view-context > :not(.view-pane),
+.canvas.view-matrix > :not(.view-pane) {
+  visibility: hidden;
+}
+
+.view-pane {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: auto;
+  background: var(--surface);
+}
+
+.view-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 14px 20px 10px;
+}
+
+.dir-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dir-picker select {
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 4px 8px;
+  max-width: 340px;
+}
+
+.view-empty {
+  padding: 8px 20px;
+}
+
+.context-view.client-claude,
+.matrix-view .client-claude {
+  --client: var(--engine-claude);
+}
+
+.context-view.client-codex {
+  --client: var(--engine-codex);
+}
+
+.context-view.client-cursor {
+  --client: var(--engine-cursor);
+}
+
+/* Stat tiles: label, value, a muted qualifier. */
+.stat-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 0 20px 12px;
+}
+
+.stat-row.compact {
+  padding: 0;
+}
+
+.stat {
+  min-width: 120px;
+  padding: 7px 12px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+}
+
+.stat dt {
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.stat dd {
+  margin: 2px 0 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.stat-value {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.stat-row .stat dd .muted {
+  font-size: 11px;
+}
+
+.stat.over {
+  border-color: var(--text-warning);
+}
+
+.order-note {
+  margin: 0 20px 14px;
+  padding: 7px 12px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-strong);
+  color: var(--muted);
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.order-lead {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.order-note.verified {
+  border-style: solid;
+  border-color: var(--border);
+}
+
+.caveat-mark {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px dashed var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+/* The stack: gutter (conflict arcs) | bar | text. */
+.stack {
+  position: relative;
+  margin: 0 20px 24px 8px;
+  min-width: 620px;
+}
+
+.stack-arcs {
+  position: absolute;
+  left: 0;
+  top: 0;
+  overflow: visible;
+}
+
+.conflict-arc {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  pointer-events: stroke;
+}
+
+.conflict-arc:hover {
+  stroke-width: 3.5;
+}
+
+.conflict-arc.severity-info {
+  stroke: var(--text-info);
+}
+
+.conflict-arc.severity-warning {
+  stroke: var(--text-warning);
+}
+
+.conflict-arc.severity-error {
+  stroke: var(--text-error);
+}
+
+.section-title {
+  position: absolute;
+  left: var(--gutter);
+  right: 0;
+  height: 22px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 11px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  border-bottom: 1px solid var(--grid);
+}
+
+.section-name {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.stack .section-title span.muted {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.band {
+  position: absolute;
+  left: var(--gutter);
+  right: 0;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 14px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.band:hover:not(:disabled) {
+  background: transparent;
+}
+
+.band[aria-disabled="true"] {
+  cursor: default;
+}
+
+.band-bar {
+  position: relative;
+  border-radius: 4px;
+  background: var(--client);
+}
+
+.band-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.band-path {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.band:hover .band-text,
+.band:focus-visible .band-text {
+  background: var(--accent-soft);
+}
+
+.band:focus-visible {
+  outline: none;
+}
+
+.band:focus-visible .band-bar {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Always loaded, unverified: hatched (45°) in the client colour over a wash. */
+.band.load-always.unverified .band-bar {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--client) 0 3px,
+    color-mix(in srgb, var(--client) 22%, var(--surface)) 3px 7px
+  );
+}
+
+/* On trigger: a wash with a client-colour edge; hatched when unverified. */
+.band.load-conditional.verified .band-bar,
+.band.load-conditional.unverified .band-bar {
+  background: color-mix(in srgb, var(--client) 16%, var(--surface));
+  box-shadow: inset 0 0 0 1.5px var(--client);
+}
+
+.band.load-conditional.unverified .band-bar {
+  background:
+    repeating-linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--client) 55%, transparent) 0 1.5px,
+      transparent 1.5px 7px
+    ),
+    color-mix(in srgb, var(--client) 8%, var(--surface));
+}
+
+/* Not loaded: an empty, dashed outline. */
+.band.load-excluded.verified .band-bar,
+.band.load-excluded.unverified .band-bar {
+  background: transparent;
+  box-shadow: none;
+  border: 1.5px dashed var(--border-strong);
+}
+
+.band.load-excluded .band-path {
+  text-decoration: line-through;
+  text-decoration-color: var(--muted);
+  color: var(--muted);
+}
+
+.stack .band.selected .band-bar,
+.stack .band.contains-selected .band-bar {
+  box-shadow:
+    0 0 0 2px var(--surface),
+    0 0 0 4px var(--accent);
+}
+
+.band.selected .band-text {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* A band cut at the maximum height: a zigzag break across the bar. */
+.cut-mark {
+  position: absolute;
+  left: -6px;
+  right: -6px;
+  bottom: 36px;
+  height: 14px;
+  background: var(--surface);
+  clip-path: polygon(
+    0 30%,
+    10% 0,
+    20% 30%,
+    30% 0,
+    40% 30%,
+    50% 0,
+    60% 30%,
+    70% 0,
+    80% 30%,
+    90% 0,
+    100% 30%,
+    100% 100%,
+    90% 70%,
+    80% 100%,
+    70% 70%,
+    60% 100%,
+    50% 70%,
+    40% 100%,
+    30% 70%,
+    20% 100%,
+    10% 70%,
+    0 100%
+  );
+}
+
+.band-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.band-index {
+  flex: none;
+  min-width: 18px;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.band.group .band-path {
+  font-family: var(--font-sans);
+  font-size: 13px;
+}
+
+.band-size {
+  margin-left: auto;
+  padding-left: 10px;
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.band-note {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding-left: 24px;
+}
+
+.unverified-tag {
+  flex: none;
+  font-size: 10px;
+  line-height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px dashed var(--muted);
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+/* Reference line: Codex project_doc_max_bytes. */
+.cap-line {
+  position: absolute;
+  left: calc(var(--gutter) - 6px);
+  right: 0;
+  height: 0;
+  border-top: 1.5px dashed var(--text);
+  pointer-events: none;
+}
+
+.cap-line span {
+  position: absolute;
+  right: 0;
+  bottom: 2px;
+  padding: 0 6px;
+  font-size: 11px;
+  font-weight: 600;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.stack-conflicts,
+.stack-notes {
+  margin: 0 20px 18px;
+  font-size: 12px;
+}
+
+.stack-conflicts h3,
+.stack-notes h3 {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 6px;
+}
+
+.stack-conflicts ul,
+.stack-notes ul {
+  margin: 0;
+  padding-left: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.stack-notes li {
+  color: var(--muted);
+}
+
+.stack-conflicts li code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  background: var(--code-bg);
+  padding: 0 4px;
+  border-radius: 3px;
+}
+
+.severity-chip {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  margin-right: 4px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  vertical-align: -2px;
+}
+
+/* Same inks as the inspector's diagnostics list (warning amber, error red, info blue). */
+.severity-chip {
+  border: 1.5px solid currentcolor;
+}
+
+.severity-chip.ink-info {
+  color: var(--text-info);
+}
+
+.severity-chip.ink-warning {
+  color: var(--text-warning);
+}
+
+.severity-chip.ink-error {
+  color: var(--text-error);
+}
+
+/* Client matrix. */
+.matrix-view .view-controls {
+  align-items: flex-end;
+}
+
+.matrix-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.matrix-key li {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.matrix-filter-note {
+  margin: 0 20px 8px;
+  font-size: 12px;
+}
+
+.matrix-scroll {
+  padding: 0 20px 24px;
+}
+
+.matrix {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  min-width: 760px;
+  table-layout: fixed;
+  font-size: 12px;
+}
+
+.matrix .col-kind {
+  width: 76px;
+}
+
+.matrix .col-size {
+  width: 68px;
+}
+
+.matrix th,
+.matrix td {
+  padding: 0 10px;
+  height: 32px;
+  border-bottom: 1px solid var(--grid);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.matrix thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border-strong);
+  padding: 0 4px;
+}
+
+.matrix thead button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  padding: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.matrix thead th[aria-sort="ascending"] button,
+.matrix thead th[aria-sort="descending"] button {
+  color: var(--text);
+}
+
+.sort-mark {
+  font-size: 9px;
+}
+
+.matrix tbody th {
+  font-family: var(--font-mono);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.matrix .col-size {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.matrix .col-kind {
+  color: var(--muted);
+}
+
+.matrix .col-client {
+  width: 168px;
+}
+
+.matrix tbody tr {
+  cursor: pointer;
+}
+
+.matrix tbody tr.no-node {
+  cursor: default;
+}
+
+.matrix tbody tr:hover > * {
+  background: var(--accent-soft);
+}
+
+.matrix tbody tr.selected > * {
+  background: var(--accent-soft);
+}
+
+.matrix tbody tr.selected > th {
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.matrix tbody th:focus-visible,
+.matrix tbody td:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.cell-word {
+  margin: 0 6px 0 6px;
+}
+
+.cell-mark {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  vertical-align: -2px;
+  box-sizing: border-box;
+}
+
+.cell-mark.load-always {
+  background: var(--engine-mark, var(--muted));
+}
+
+.cell-mark.load-always.unverified {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--engine-mark, var(--muted)) 0 2px,
+    transparent 2px 4px
+  );
+  border: 1.5px solid var(--engine-mark, var(--muted));
+}
+
+.cell-mark.load-conditional {
+  border: 2.5px solid var(--engine-mark, var(--muted));
+}
+
+.cell-mark.load-conditional.unverified {
+  border-style: dotted;
+}
+
+.cell-mark.load-excluded {
+  border: 1.5px dashed var(--muted);
+  background: linear-gradient(135deg, transparent 45%, var(--muted) 45% 55%, transparent 55%);
+}
+
+.matrix-key .cell-mark {
+  --engine-mark: var(--muted);
+}
+
+/* Multi-client rings in the graph: one slot per client (Claude, Codex, Cursor clockwise). */
+.graph-canvas .node .ring-slot,
+.legend .legend-client-ring .ring-slot {
+  fill: none;
+  stroke: var(--engine-mark);
+  stroke-width: 4;
+  pointer-events: none;
+}
+
+/* Unverified: the client colour in short dashes (reads as hatched), never solid. */
+.graph-canvas .node .ring-slot.ring-unverified,
+.legend .legend-client-ring .ring-slot.ring-unverified {
+  stroke-dasharray: 2.2 1.4;
+}
+
+/* Excluded (on disk, not loaded here): a dotted neutral slot. */
+.graph-canvas .node .ring-slot.ring-excluded,
+.legend .legend-client-ring .ring-slot.ring-excluded {
+  stroke: var(--muted);
+  stroke-width: 2.5;
+  stroke-dasharray: 0.8 2;
+  stroke-linecap: round;
+}
+
+/* Not loaded: a thin neutral track. */
+.graph-canvas .node .ring-slot.ring-none,
+.legend .legend-client-ring .ring-slot.ring-none {
+  stroke: var(--node-stroke);
+  stroke-width: 1.25;
+  opacity: 0.5;
+}
+
+.graph-canvas .zoom-far .node .client-ring,
+.graph-canvas .labels-scaled .node:not(.kind-agent):not(.kind-file):not(.kind-script) .client-ring {
+  display: none;
+}
+
+.cell-dirs {
+  font-size: 11px;
+  margin-right: 6px;
+}
+
+/* Room left before the Codex cap: an empty, dashed slot under the always-loaded docs. */
+.headroom {
+  position: absolute;
+  left: var(--gutter);
+  right: 0;
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 14px;
+  pointer-events: none;
+}
+
+.headroom-bar {
+  border: 1.5px dashed var(--border-strong);
+  border-bottom: none;
+  border-radius: 4px 4px 0 0;
+}
+
+.headroom-text {
+  align-self: end;
+  padding: 0 10px 6px 34px;
+  font-size: 11px;
+}
+
+.legend-client-ring {
+  flex: none;
+}
+
+.section-title .fold {
+  margin-left: auto;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.scale-note,
+.dir-note {
+  margin: -6px 20px 12px;
+  font-size: 11px;
+}
+
+.dir-note {
+  margin-top: 0;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--text-warning);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.cut-word {
+  font-weight: 600;
+}
