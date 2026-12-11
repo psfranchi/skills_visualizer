@@ -14,7 +14,7 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
   - MCP server = plug pill
   - directory = container
   - file/script = small dot
-- **Engine as a ring segment:** a node read by several clients gets a multi-segment ring (claude, cursor, codex), so "shared" can be seen instead of being one more color.
+- **Engine as a ring segment:** UI1 shows only the engine of the adapter that found the node (one ring colour). Multi-segment rings for nodes read by several clients (claude, cursor, codex), so "shared" can be seen instead of being one more color, come in UI3, once H2.5 has verified which clients actually load each file.
 - **Colour:** a validated categorical palette for engines and a separate sequential palette for severity, both following the `dataviz` skill method. **Dark mode is first-class.** All colours come from CSS tokens, including the SVG markers and shadows that are hex literals today.
 - **Edges carry meaning:**
   - width and opacity from `confidence`
@@ -37,7 +37,7 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 - Command palette (`/` or `Ctrl-K`): jump to a file, filter, switch view, switch lens.
 - Canvas keyboard navigation (arrows move along edges, Enter to inspect).
 - **URL state:** view, lens, filters, selection and zoom are all shareable links.
-- Path highlight: pick two nodes and see every path between them.
+- Path highlight: pick two nodes and highlight the connecting subgraph (nodes and edges on any path between them, computed as the intersection of forward reachability from the first and backward reachability from the second, bounded by a node cap) plus the shortest path.
 - Stale overlay: hatched nodes and a banner ("3 files changed since analysis") with the re-run command.
 - Export: SVG, PNG and graph JSON.
 - Resizable and collapsible side panels, responsive below 1200 px.
@@ -52,9 +52,9 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 
 | Phase | Content | Depends on |
 | --- | --- | --- |
-| **UI1** Visual language | Tokens + dark mode, shapes per kind, engine rings, complete legend, confidence-weighted edges, transitions | none |
+| **UI1** Visual language | Tokens + dark mode, shapes per kind, single-engine rings (adapter engine), complete legend, confidence-weighted edges, transitions | none |
 | **UI2** Structure | Directory clusters (collapsible), semantic zoom, minimap, hover cards, URL state, command palette | UI1 |
-| **UI3** Context stack + client matrix | The two client-aware views, from `/api/context` | H2.5 |
+| **UI3** Context stack + client matrix | The two client-aware views, from `/api/context`; multi-client engine rings in the graph | H2.5 |
 | **UI4** Findings | Conflict arcs, severity halos, finding inspector, client lens, stale overlay (merges with H4) | H3, H5 |
 | **UI5** Scale + export | Canvas renderer, incremental layout, export | UI2 |
 
