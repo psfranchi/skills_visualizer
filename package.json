@@ -10,6 +10,7 @@
   },
   "scripts": {
     "dev": "tsx src/cli/main.ts dev",
+    "sv": "tsx src/cli/main.ts",
     "scan": "tsx src/cli/main.ts scan",
     "start": "tsx src/cli/main.ts serve",
     "build": "vite build",

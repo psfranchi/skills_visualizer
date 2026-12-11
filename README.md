@@ -74,6 +74,13 @@ pnpm exec tsx src/cli/main.ts context [dir] --client claude|codex|cursor [--at s
 # (also GET /api/status; the viewer shows it as a banner while AI annotations are on)
 pnpm exec tsx src/cli/main.ts status [dir] [--json]
 
+# Report (H7): Markdown of the findings (dismissed hidden, stale marked) at <dir>/.skills-visualizer/report.md;
+# stdout is a JSON summary. Exit 0 up to date, 3 otherwise (the report is written either way)
+pnpm exec tsx src/cli/main.ts report [dir]
+
+# View (H7): serve the built UI (run `pnpm build` first) in the foreground; the URL goes to stderr
+pnpm exec tsx src/cli/main.ts view [dir] [--port <n>] [--annotations on|off]
+
 # Rubrics (H6): shipped per-client rules, with the repo's overrides (config.rubricOverrides) marked
 # (format and override rules: docs/rubrics.md)
 pnpm exec tsx src/cli/main.ts rubrics list [dir] [--json]
@@ -125,6 +132,14 @@ On start, the CLI prints a URL like:
 `http://127.0.0.1:<port>/?token=…`
 
 Open **that** URL (token is only printed in the terminal). It sets an HttpOnly cookie; `/api/*` also accepts `Authorization: Bearer <token>`. Requests without auth get `401`.
+
+### Dogfooding the host-AI loop (H7)
+
+`.agents/skills/skills-visualizer/SKILL.md` teaches Claude Code, Codex and Cursor the workflow
+(`status` → `analyze prepare` → read the packet → write findings → `analyze submit` → `report` →
+`view`). In this repo the skill's `SV` is `pnpm -s sv` (the CLI from source; a published package
+replaces it later). Ask a host in this repo: "analyse my agent config with the skills-visualizer
+skill". `src/dogfood-e2e.test.ts` replays the same loop with canned Claude and Codex hosts.
 
 ---
 

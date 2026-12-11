@@ -144,19 +144,25 @@ export const SEEDED_FINDINGS = [
 /** File the seeded "stale" finding cites; `seedFindings({ stale: true })` edits it afterwards. */
 export const STALE_PATH = 'packages/api/CLAUDE.md';
 
-function inbox(
+const SEED_MODELS: Readonly<Record<string, string>> = { claude: 'claude-opus-5', codex: 'gpt-6' };
+
+/**
+ * A host's findings file for `index`: the seeded findings (or only those at `only`, indices into
+ * `SEEDED_FINDINGS`) with the cited files' hashes from the packet inventory.
+ */
+export function inboxFor(
   index: PacketIndex,
-  runId: string,
-  client: string,
-  model: string,
-  findings: readonly (typeof SEEDED_FINDINGS)[number][],
+  options: { client: string; runId: string; model?: string; only?: readonly number[] },
 ) {
   const hashOf = (p: string) => index.inventory.find((e) => e.path === p)?.contentHash;
+  const findings = options.only
+    ? options.only.map((i) => SEEDED_FINDINGS[i]).filter((f) => f !== undefined)
+    : SEEDED_FINDINGS;
   return {
     schemaVersion: 1,
     packetId: index.packetId,
-    runId,
-    producedBy: { client, model },
+    runId: options.runId,
+    producedBy: { client: options.client, model: options.model ?? SEED_MODELS[options.client] },
     coverage: { partsRead: index.parts.map((p) => p.n) },
     findings: findings.map((f) => ({
       ...f,
@@ -195,12 +201,8 @@ export async function seedFindings(
       ...(options.now ? { now: options.now } : {}),
     });
   const results = [
-    await submit(
-      inbox(packet.index, `${prefix}-claude`, 'claude', 'claude-opus-5', SEEDED_FINDINGS),
-    ),
-    await submit(
-      inbox(packet.index, `${prefix}-codex`, 'codex', 'gpt-6', SEEDED_FINDINGS.slice(0, 1)),
-    ),
+    await submit(inboxFor(packet.index, { client: 'claude', runId: `${prefix}-claude` })),
+    await submit(inboxFor(packet.index, { client: 'codex', runId: `${prefix}-codex`, only: [0] })),
   ];
   if (options.stale) {
     await appendFile(path.join(root, STALE_PATH), '\nAlso document every endpoint.\n');
