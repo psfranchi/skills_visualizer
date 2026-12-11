@@ -19,7 +19,8 @@
  *   on / off round trip; on ⇒ every finding with two cited nodes is an arc between exactly those
  *   nodes and no node moves; selecting a finding highlights exactly its quote; the lens changes
  *   the list and dims nodes; stale findings and files look different; a dismissal survives a
- *   reload and a re-run (prepare + submit again); the context stack draws AI arcs.
+ *   reload and a re-run (prepare + submit again); the context stack draws AI arcs. H5: the stale
+ *   banner counts changed files and stale findings.
  * - UI5: canvas mode (`?render=canvas`): the raster draws, the SVG keeps only proxies and the
  *   overlay, pointer hits (hover card, click select, drag pin) go through the quadtree,
  *   keyboard focus / quick actions / roving arrows still work, the selection's edges, AI arcs
@@ -565,6 +566,12 @@ async function runFindings(page, server, root, seedFindings) {
   check(
     'stale finding is tagged in the list',
     (await page.locator('.finding-option.stale .tag.stale').count()) === 1,
+  );
+  check(
+    'the banner counts changed files and stale findings (H5)',
+    (await page.locator('.analysis-banner').textContent())?.includes(
+      '1 file changed since analysis, 1 finding stale.',
+    ) === true,
   );
   check(
     'the banner gives the re-run command',

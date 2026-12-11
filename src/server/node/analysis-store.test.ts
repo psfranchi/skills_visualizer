@@ -20,6 +20,7 @@ import { MemoryFileSource } from '../../core';
 import {
   acquireStateLock,
   acquireSubmitLock,
+  ensureStateDir,
   loadShippedRubrics,
   MAX_STATE_FILE_BYTES,
   MAX_TRIAGE_FILE_BYTES,
@@ -27,6 +28,7 @@ import {
   readBaseline,
   readManifest,
   readPacketIndex,
+  readResults,
   readTriage,
   STATE_LOCKS,
   StateBusyError,
@@ -354,6 +356,39 @@ describe('submitFindings', () => {
     expect(await readlink(path.join(state(), 'results'))).toBe(live);
     expect((await readFile(file, 'utf8')).length).toBe(text.length);
     expect(await readdir(path.join(state(), 'findings'))).not.toContain('rejected-run-2.json');
+  });
+
+  it('readResults reads manifest and findings from one generation (H5)', async () => {
+    expect(await readResults(root)).toEqual({ state: 'absent' });
+    const packet = await packetFor(AGENTS);
+    await writePacket(root, packet);
+    await submit(await inbox(packet, 'run-1', ['Always use npm.']));
+    const first = await readResults(root);
+    expect(first).toMatchObject({ state: 'ok', manifest: { runIds: ['run-1'] } });
+    if (first.state !== 'ok') throw new Error('expected results');
+    expect(first.findings).toEqual(await stored());
+    expect(first.manifest).toEqual(await readManifest(root));
+    // A second submit switches the generation; both files come from the new one.
+    await submit(await inbox(packet, 'run-2', ['Never use npm.']));
+    const second = await readResults(root);
+    if (second.state !== 'ok') throw new Error('expected results');
+    expect(second.manifest.runIds).toEqual(['run-1', 'run-2']);
+    expect(second.findings.some((f) => f.runIds.includes('run-2'))).toBe(true);
+    // Either file corrupt → the pair is unreadable (not absent, not half of it).
+    const live = await readlink(path.join(state(), 'results'));
+    const manifest = path.join(state(), live, 'manifest.json');
+    await rm(manifest);
+    await writeFile(manifest, '{not json', { mode: 0o600 });
+    expect(await readResults(root)).toEqual({ state: 'unreadable' });
+  });
+
+  it('a plain (non-generation) results directory is unreadable, never read', async () => {
+    await ensureStateDir(root);
+    expect(await readResults(root)).toEqual({ state: 'absent' });
+    await mkdir(path.join(state(), 'results'), { mode: 0o700 });
+    await writeFile(path.join(state(), 'results', 'manifest.json'), '{}', { mode: 0o600 });
+    await writeFile(path.join(state(), 'results', 'accepted.json'), '{}', { mode: 0o600 });
+    expect(await readResults(root)).toEqual({ state: 'unreadable' });
   });
 
   it('reports absent results as absent, not unreadable', async () => {

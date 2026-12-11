@@ -29,6 +29,32 @@ export async function loadRubric(bytes: Uint8Array): Promise<LoadedRubric> {
   };
 }
 
+/**
+ * Whether a rubric applies to a repo whose agent files use `engines`: cross-client and
+ * agentskills rubrics always do, a client rubric when that client's files are present.
+ * Shared by `analyze prepare` (which rubrics a packet uses) and `status` (H5: did they change).
+ */
+export function rubricApplies(client: string, engines: ReadonlySet<string>): boolean {
+  return client === 'cross-client' || client === 'agentskills' || engines.has(client);
+}
+
+/**
+ * The rubrics (`id`, `version`, `hash`) among `rubrics` that `refs` (`rubric/rule@version`)
+ * cite, sorted by id (H5: stored on each accepted finding).
+ */
+export function citedRubricHashes(
+  refs: readonly string[],
+  rubrics: readonly { id: string; version: number; hash: string }[],
+): { id: string; version: number; hash: string }[] {
+  const cited = new Set(
+    refs.map((ref) => `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`),
+  );
+  return rubrics
+    .filter((r) => cited.has(`${r.id}@${r.version}`))
+    .map(({ id, version, hash }) => ({ id, version, hash }))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
 export interface RubricRuleText {
   /** `rubric/rule@version`, as findings cite it. */
   ref: string;

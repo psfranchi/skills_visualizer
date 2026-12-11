@@ -301,6 +301,50 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
 `staleness.ts`: added/changed/removed vs manifest; finding `stale` if a cited file changed/removed, `stale-rubric` on rubric version/hash change; uncovered inventory = `unanalyzed`. `status` CLI (exit 3), `/api/status`, viewer banner ("3 files changed since analysis, 5 findings stale"). Optional documented git-hook/CI snippet (no AI needed).
 **Accept:** fixture tests for add/change/delete/rubric bump · writes under `.skills-visualizer/` never make it stale.
 
+**H5 as built (2026-12-11; choices where the plan was open):**
+- **One status function:** `analysisStatus` in `staleness.ts` (pure) serves `GET /api/status` and the `status` CLI. Both first re-derive finding states with `servedFindings` against the current scan, the shipped rubrics and the manifest's rubrics, so the CLI, the API, `/api/findings` and the viewer agree.
+- **Response (additive, H4 fields unchanged):** `upToDate` (`state` is `fresh` and nothing is unanalysed), `unanalyzed` paths + `counts.unanalyzed`, `rubricChanged[{id, change, analysed?, shipped?}]`, `findings.staleRubric`. The new fields are optional in `StatusResponseSchema`, so an H4-era response still parses. The plan's `staleFindings` is the existing `findings.stale` (every finding not `current`).
+- **Files:** added / changed / removed as in H4 (agent-file kinds only; secret-bearing and credential-shaped paths never listed).
+- **Rubric changes:** compared with the manifest's rubrics:
+  - `version`: another version is shipped.
+  - `content`: same version, other bytes (hash).
+  - `removed`: no longer shipped.
+  - `added`: a shipped rubric now applies to the repo but the analysis did not use it. Applicability is the packet's rule, now shared as `rubricApplies`: cross-client and agentskills always, a client rubric when that client's files are present.
+  Any rubric change makes the state `stale`.
+- **`stale-rubric` findings:** a finding is `stale-rubric` when its ref names a version not shipped (H3), or (new) a rubric whose hash changed at the same version (`servedFindings`' new `analysed` argument). A cited file changed or removed still wins as `stale`.
+- **`unanalyzed`:** manifest rows with `covered: false` that were packed (not `omitted`), are agent files, and still have the analysed hash. These are files the host never read (it skipped their part). Omitted files (scripts, binary, unreadable) can never be analysed, so they do not count. Changed files are already `changed`. Unanalysed files do **not** set `state: stale` (nothing changed), but they keep `upToDate` false.
+- **CLI:** `status [dir] [--json]`.
+  - Human text by default; repo paths go through `toDisplayText`, so a file name cannot carry terminal control characters. Lists are cut at 20 per section, with "… and N more"; `--json` has the full capped lists.
+  - Exit 0 only when `upToDate`; exit 3 for `stale`, `never` (nothing analysed yet) or unanalysed files; 2 usage; 1 error (e.g. unreadable `accepted.json`). An unreadable `triage.json` only warns, so the dismissed count is 0.
+  - `status` writes nothing.
+- **Viewer banner:** text from the shared `statusSummary`, e.g. "1 file changed since analysis, 1 finding stale." It adds "N rubrics changed" and "N files not analysed yet". It shows while annotations are on and the analysis is not up to date (also `fresh` with unanalysed files), never for `never`.
+- **`.skills-visualizer/` never stale:** it is in `IGNORED_DIR_NAMES` (H0), so the scan never lists it. Tests plant agent-looking files there (`AGENTS.md`, a `SKILL.md`, a rule, a report, an inbox file) in a pure fixture test and through the CLI on disk; status stays fresh / exit 0.
+- **Hook / CI snippet:** README "Staleness check in a git hook or CI". It warns on exit 3 and still fails on 1/2. In CI, the gitignored state directory is absent unless restored, so CI reports `never`; the local hook is the common case.
+- **Not done:** `config.json` changes (`configHash`) are not compared yet. Config has no effect on the analysis until H6/H7 read it.
+- **After review (PR #33 R1)** — these replace the matching bullets above:
+  - **Freshness follows the latest analysis.** `state` is `stale` only for file or rubric changes since the manifest. Stale findings no longer count: findings kept from earlier analyses cite old file versions, so they stay `stale` after a complete re-run. They are still counted in `findings.stale` (CLI: edit → full re-analysis → exit 0).
+  - **Rubric hashes per finding.** Accepted findings store `rubricHashes` (`id`, `version`, `hash` of each cited rubric at validation). `stale-rubric` compares these with the shipped hash, so a finding not reported again stays `stale-rubric` after a submit under an edited rubric. A re-report replaces the hashes. Findings stored before H5 fall back to the manifest's hashes.
+  - **Coverage per section and per rubric set.** In `buildManifest`, a file split into `sections` is `covered` only when every part holding one of its sections was read; a whole or directives file needs any one part. Earlier coverage carries over only when the rubric set (id, version, hash) is unchanged.
+  - **Packet eligibility.** `added` uses the packet's owners and rules (`inventoryNodes` + `isPackableOwner`): a newly created linked Markdown file counts, scripts and non-Markdown files do not. `unanalyzed` counts every packed row (directives included) that was not covered.
+  - **State dir in any letter case.** `isStateDirPath` matches `.skills-visualizer` case-insensitively at any depth. `isIgnoredPath`, the local listing (after the case-sensitive glob ignore) and `LocalFileSource.read` use it. Symlinks are never listed (unchanged).
+  - **One results generation.** `readResults` reads `manifest.json` and `accepted.json` from the same live generation and retries the pair together. The server (`Services.results`) and the CLI use it. The CLI exits 1 when results are unreadable, so the hook and CI snippets fail instead of warning.
+  - **Output screening:**
+    - Rubric ids outside the shipped grammar (`RUBRIC_ID`), or credential-shaped, are served as `redacted-rubric-<n>`.
+    - Paths are screened in both their stored and displayed (`toDisplayText`) forms.
+    - CLI errors print a fixed message plus an errno code only; `--json` escapes C1, bidi and U+2028/2029.
+  - **Cap:** `rubricChanged` lists at most 100 changes; `counts.rubricChanged` has the total, and the banner uses it.
+  - `statusSummary` moved to `status-text.ts`, so the web bundle does not import the packet code.
+- **After review (PR #33 R2)** — these replace the matching R1 bullets:
+  - **Migration of rubric hashes.** `mergeFindings` takes the rubrics of the manifest being replaced. A stored finding without `rubricHashes` (written before H5) is stamped with the hashes it was analysed under when it is carried forward. A later same-version rubric edit then still marks it `stale-rubric`.
+  - **Coverage version.** Manifests carry `coverageVersion: 2` (every layout block read, under the manifest's rubrics). Coverage from a manifest without it is never trusted:
+    - `buildManifest` does not carry it forward;
+    - `coveredBaseline` packs everything;
+    - `status` counts those files as unanalysed (one full re-run fixes it).
+  - **Layout placements.** The packet index records, per packed file, the parts holding each of its layout blocks (`inventory[].layoutParts`: full text, directives excerpt, or each section; never a pair excerpt). A file is covered only when every block sits in a read part. Packets without placements (older) keep the part-path rule.
+  - **`added` = what prepare would pack.** `unpackedNewFiles` reads only the new files and applies `wouldPack`, the packer's own predicate (readable UTF-8; a linked Markdown file needs at least one directive line). A prose-only linked file is not `added`. The CLI and `/api/status` pass the result as `unpacked`.
+  - **Plain `results/` directory dropped.** Since H3, results are always published as a generation link. A plain `results` directory is no longer read: a publish could swap it for the link between the check and the open. Readers report it as unreadable ("move `.skills-visualizer/results` aside and re-run the analysis"); `analyze submit` refuses with `results-unreadable`. The packet keeps its legacy plain-directory migration.
+  - **Unreadable state.** `StatusResponse.state` gains `unreadable`. `Services.results()` returns `absent` / `ok` / `unreadable`, never half a pair. When unreadable, `/api/status` says so (the banner shows the move-aside hint), `/api/findings` serves none, and the CLI exits 1.
+
 ### H6 — Rubrics
 `rubrics/<client>.rubric.md`: frontmatter `{id, client, version, verifiedAt, sources[{title,url}], models?[{match,note}]}`; one `## <rule-id>` per rule with `Applies to` / `Statement` / `Source` / `Check` / `Severity hint`. Overrides from `config.rubricOverrides` replace same `id/rule-id` and are marked `overridden`. Initial coverage — claude (CLAUDE.md hierarchy, `@import`, `.claude/rules` paths, skill invocation by description, subagent tools/model, project vs local MCP); cursor (4 rule modes, nested AGENTS.md, `.mdc` vs `.md`, skill paths, `.cursor` precedence incl. loading `.claude`/`.codex` skills); codex (AGENTS.md concatenation, override, size cap, `.agents/skills`); agentskills (name/description constraints, progressive disclosure); cross-client (same file read with different scoping, CLAUDE.md↔AGENTS.md duplication, contradictory directives, overlapping skill descriptions). `rubric.ts` parser, `rubrics list/show`, `docs/rubrics.md`.
 **Accept:** every rule has a Source URL · parser rejects missing fields · overrides work · rubric hash feeds `packetId`.

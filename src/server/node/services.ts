@@ -1,6 +1,7 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { rubricRules } from '../../analysis/rubric';
+import type { ShippedRubric } from '../../analysis/staleness';
 import {
   type AgentGraph,
   decodeUtf8Strict,
@@ -14,6 +15,7 @@ import {
   loadShippedRubrics,
   readAcceptedFindings,
   readManifest,
+  readResults,
   readTriage,
   StateBusyError,
   TriageTooLargeError,
@@ -39,7 +41,7 @@ export async function createLocalServices(
   const openSource = options.openSource ?? ((dir: string) => LocalFileSource.open(dir));
   let source = await openSource(realRoot);
   let graph: Promise<AgentGraph> | undefined;
-  let rubrics: Promise<{ id: string; version: number }[]> | undefined;
+  let rubrics: Promise<ShippedRubric[]> | undefined;
   let rules: ReturnType<NonNullable<Services['rubricRules']>> | undefined;
   const store = new ViewStateStore(viewStateFile(options.stateDir ?? stateBaseDir(), realRoot));
 
@@ -79,7 +81,12 @@ export async function createLocalServices(
     },
     rubricVersions: async () => {
       rubrics ??= loadShippedRubrics().then((all) =>
-        all.map((r) => ({ id: r.ref.id, version: r.ref.version })),
+        all.map(({ ref }) => ({
+          id: ref.id,
+          client: ref.client,
+          version: ref.version,
+          hash: ref.hash,
+        })),
       );
       return rubrics;
     },
@@ -88,6 +95,9 @@ export async function createLocalServices(
       return rules;
     },
     manifest: () => readManifest(realRoot),
+    // Both files from one generation; unreadable results serve no findings and an
+    // `unreadable` status (the CLI `status` exits 1).
+    results: () => readResults(realRoot),
     triage: async () => {
       const read = await readTriage(realRoot);
       if (read.state === 'unreadable') throw new Error('triage.json is unreadable');

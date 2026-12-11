@@ -2,13 +2,16 @@ import { constants as fsConstants } from 'node:fs';
 import { open, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
+import { servedFindings } from '../analysis/merge';
 import {
   estimateTokens,
   MIN_BUDGET_TOKENS,
   preparePacket,
   SnapshotSource,
 } from '../analysis/packet';
-import { CLIENTS, type Client, MAX_LIST_ENTRIES } from '../analysis/schema';
+import { CLIENTS, type Client, MAX_LIST_ENTRIES, type StatusResponse } from '../analysis/schema';
+import { analysisStatus, statusSummary, unpackedNewFiles } from '../analysis/staleness';
+import { toDisplayText } from '../analysis/text-safety';
 import { MAX_SUBMIT_BYTES } from '../analysis/validate';
 import { TOOL_VERSION } from '../analysis/version';
 import { AgentGraphSchema, dirname, normalizeRepoPath, publicGraph, type RepoPath } from '../core';
@@ -17,13 +20,15 @@ import {
   loadShippedRubrics,
   PACKET_DIR,
   readBaseline,
+  readResults,
+  readTriage,
   STATE_DIR,
   submitFindings,
   writePacket,
 } from '../server/node/analysis-store';
 import { LocalFileSource } from '../server/node/local-file-source';
 
-const COMMANDS = ['scan', 'dev', 'serve', 'analyze', 'context'] as const;
+const COMMANDS = ['scan', 'dev', 'serve', 'analyze', 'context', 'status'] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage:
@@ -32,7 +37,8 @@ const USAGE = `Usage:
   skills-visualizer serve [dir] [--port <n>]
   skills-visualizer analyze prepare [dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only]
   skills-visualizer analyze submit <file|-> [dir]
-  skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]`;
+  skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]
+  skills-visualizer status [dir] [--json]   (exit 0 up to date, 3 stale / unanalysed / never)`;
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -375,6 +381,150 @@ async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
   return 0;
 }
 
+export interface StatusArgs {
+  dir: string;
+  json: boolean;
+}
+
+/** `[dir] [--json]`; dir defaults to `.`. */
+export function parseStatusArgs(args: readonly string[]): StatusArgs | null {
+  let dir: string | undefined;
+  let json = false;
+  for (const arg of args) {
+    if (arg === '--json') json = true;
+    else if (arg !== '' && dir === undefined && !arg.startsWith('-')) dir = arg;
+    else return null;
+  }
+  return { dir: dir ?? '.', json };
+}
+
+/** Exit code of `status`: 0 only when the analysis is up to date, else 3 (stale / never / unanalysed). */
+export const STATUS_EXIT_STALE = 3;
+
+/** Paths listed per section in the human output; `--json` has the full (capped) lists. */
+const STATUS_LIST_LIMIT = 20;
+
+/** Human-readable `status` (stdout). Repo paths go through `toDisplayText` (no control chars). */
+export function formatStatus(status: StatusResponse): string {
+  const lines: string[] = [];
+  const head =
+    status.state === 'never'
+      ? 'never analysed'
+      : status.state === 'unreadable'
+        ? 'stored analysis unreadable'
+        : `${status.upToDate ? 'up to date' : status.state} (analysed ${status.analyzedAt}, ${status.runs} run${status.runs === 1 ? '' : 's'})`;
+  lines.push(`skills-visualizer status: ${head}`);
+  lines.push(statusSummary(status));
+  const section = (label: string, paths: readonly string[], total: number) => {
+    for (const p of paths.slice(0, STATUS_LIST_LIMIT)) lines.push(`  ${label} ${toDisplayText(p)}`);
+    if (total > Math.min(paths.length, STATUS_LIST_LIMIT)) {
+      lines.push(`  ${label} … and ${total - Math.min(paths.length, STATUS_LIST_LIMIT)} more`);
+    }
+  };
+  section('added:     ', status.added, status.counts.added);
+  section('changed:   ', status.changed, status.counts.changed);
+  section('removed:   ', status.removed, status.counts.removed);
+  section('unanalysed:', status.unanalyzed ?? [], status.counts.unanalyzed ?? 0);
+  for (const r of status.rubricChanged ?? []) {
+    const what =
+      r.change === 'added'
+        ? `now applies (v${r.shipped})`
+        : r.change === 'removed'
+          ? `no longer shipped (was v${r.analysed})`
+          : r.change === 'version'
+            ? `v${r.analysed} → v${r.shipped}`
+            : `v${r.analysed} text changed`;
+    lines.push(`  rubric:     ${r.id} ${what}`);
+  }
+  const rubricsListed = status.rubricChanged?.length ?? 0;
+  const rubricsTotal = status.counts.rubricChanged ?? rubricsListed;
+  if (rubricsTotal > rubricsListed) {
+    lines.push(`  rubric:     … and ${rubricsTotal - rubricsListed} more`);
+  }
+  if (status.findings.total > 0) {
+    lines.push(
+      `  findings:   ${status.findings.total} stored, ${status.findings.stale} stale` +
+        ` (${status.findings.staleRubric ?? 0} by rubric), ${status.findings.dismissed} dismissed`,
+    );
+  }
+  if (!status.upToDate) {
+    lines.push('Re-run (then ask your AI client to analyse the new packet):');
+    for (const command of status.rerun) lines.push(`  ${command}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/**
+ * `status`: compares the current files and shipped rubrics with the last analysis. No network,
+ * no model, no writes. Exit 0 up to date, 3 stale / never analysed / files left unanalysed.
+ */
+/**
+ * JSON for a terminal or CI log: C1 controls, bidi controls and line/paragraph separators are
+ * `\\u` escaped (JSON.stringify leaves them literal; they can only occur inside strings).
+ */
+export function terminalJson(value: unknown): string {
+  return JSON.stringify(value, null, 2).replace(
+    /[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`,
+  );
+}
+
+/**
+ * A status failure without the raw exception text: file-system errors carry absolute paths
+ * and repo-controlled names, so only an errno-style code is shown.
+ */
+export function statusErrorMessage(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  const safe = typeof code === 'string' && /^E[A-Z0-9]{1,20}$/.test(code) ? ` (${code})` : '';
+  return `status: could not read the repository or its analysis state${safe}`;
+}
+
+async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseStatusArgs(args);
+  if (!parsed) {
+    io.stderr(USAGE);
+    return 2;
+  }
+  const root = path.resolve(io.cwd, parsed.dir);
+  try {
+    const source = await LocalFileSource.open(root);
+    const graph = await scan(source);
+    // Manifest and findings from one results generation; corrupt results are an error (exit 1),
+    // not "never analysed", so a hook or CI step that only warns on exit 3 still fails.
+    const results = await readResults(root);
+    if (results.state === 'unreadable') {
+      io.stderr(
+        `status: ${STATE_DIR}/results is unreadable (corrupt, oversized or not a regular file); move it aside and re-run the analysis.`,
+      );
+      return 1;
+    }
+    const manifest = results.state === 'ok' ? results.manifest : null;
+    const triage = await readTriage(root);
+    if (triage.state === 'unreadable') {
+      io.stderr(`status: ${STATE_DIR}/triage.json is unreadable; dismissed findings not counted.`);
+    }
+    const rubrics = (await loadShippedRubrics()).map((r) => r.ref);
+    const status = analysisStatus({
+      manifest,
+      graph,
+      findings: servedFindings(
+        results.state === 'ok' ? results.findings : [],
+        graph,
+        rubrics,
+        manifest?.rubrics,
+      ),
+      triage: triage.state === 'unreadable' ? [] : triage.triage.entries,
+      rubrics,
+      unpacked: await unpackedNewFiles(graph, manifest, (p) => source.read(p as RepoPath)),
+    });
+    io.stdout(parsed.json ? `${terminalJson(status)}\n` : formatStatus(status));
+    return status.upToDate ? 0 : STATUS_EXIT_STALE;
+  } catch (error) {
+    io.stderr(statusErrorMessage(error));
+    return 1;
+  }
+}
+
 async function runServer(
   command: 'dev' | 'serve',
   args: readonly string[],
@@ -439,6 +589,7 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
     if (command === 'scan') return await runScan(argv.slice(1), io);
     if (command === 'analyze') return await runAnalyze(argv.slice(1), io);
     if (command === 'context') return await runContext(argv.slice(1), io);
+    if (command === 'status') return await runStatus(argv.slice(1), io);
     return await runServer(command, argv.slice(1), io);
   } catch (error) {
     io.stderr(

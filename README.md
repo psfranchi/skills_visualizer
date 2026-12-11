@@ -68,7 +68,52 @@ pnpm exec tsx src/cli/main.ts analyze submit <file|-> [dir]
 
 # Effective context (H2.5): what a client loads when working at a path (JSON; also GET /api/context?client=&dir=)
 pnpm exec tsx src/cli/main.ts context [dir] --client claude|codex|cursor [--at src/foo]
+
+# Staleness (H5): has anything changed since the last analysis? No network, no model, no writes.
+# Exit 0 up to date · 3 stale, never analysed, or files left unanalysed · 2 usage · 1 error
+# (also GET /api/status; the viewer shows it as a banner while AI annotations are on)
+pnpm exec tsx src/cli/main.ts status [dir] [--json]
 ```
+
+### Staleness check in a git hook or CI (optional, no AI needed)
+
+`status` only compares hashes, so it is cheap enough for a hook. It never re-runs the analysis;
+it tells you when to ask your AI client to. Below, `skills-visualizer` stands for however you run
+the CLI (in this repo: `pnpm exec tsx src/cli/main.ts`). Both snippets **warn, never block**, and
+still fail loudly on a real error (exit 1 / 2).
+
+Local `pre-commit` hook (`.git/hooks/pre-commit`, or your hook manager):
+
+```sh
+#!/bin/sh
+skills-visualizer status
+code=$?
+if [ "$code" -eq 3 ]; then
+  echo "skills-visualizer: agent-config analysis is out of date; ask your AI client to re-run it." >&2
+  exit 0
+fi
+exit "$code"
+```
+
+CI step (GitHub Actions):
+
+```yaml
+- name: Agent-config analysis freshness (warning only)
+  run: |
+    set +e
+    skills-visualizer status
+    code=$?
+    if [ "$code" -eq 3 ]; then
+      echo "::warning::agent-config analysis is out of date; re-run it from your AI client"
+      exit 0
+    fi
+    exit "$code"
+```
+
+The analysis results live in the gitignored `.skills-visualizer/`, so a fresh CI checkout has
+none and `status` reports `never analysed` (exit 3, a warning). The CI step is only useful when
+that directory is restored into the job (for example from a cache); the local hook is the
+common case. Writes under `.skills-visualizer/` itself never make the analysis stale.
 
 On start, the CLI prints a URL like:
 

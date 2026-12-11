@@ -8,6 +8,7 @@ import {
   buildManifest,
   findingStateFor,
   MAX_ANNOTATION_EDGES,
+  MAX_RESULTS_BYTES,
   mergeFindings,
   nodeBadges,
   serializeAccepted,
@@ -16,7 +17,7 @@ import {
 } from './merge';
 import { coveredBaseline, type Packet, preparePacket } from './packet';
 import type { LoadedRubric } from './rubric';
-import { type AcceptedFinding, ManifestSchema } from './schema';
+import { type AcceptedFinding, COVERAGE_VERSION, ManifestSchema } from './schema';
 import { validateFindings } from './validate';
 
 const FILES = {
@@ -279,5 +280,208 @@ describe('annotation layer (serve time)', () => {
       citations: finding.citations.map((c) => ({ ...c, path: '.env' })),
     };
     expect(servedFindings([tampered], graph)).toEqual([]);
+  });
+});
+
+describe('H5 review: coverage and rubric hashes', () => {
+  const base = {
+    runId: 'run-1',
+    toolVersion: '0.0.0',
+    configHash: '0'.repeat(64),
+    now: '2026-12-11T10:00:00.000Z',
+  };
+  const part = (n: number, paths: string[]) => ({
+    n,
+    file: `part-00${n}.md`,
+    tokensEst: 1,
+    paths,
+    pairIds: [],
+  });
+
+  it('a file split into sections is covered only when every section was read; pair excerpts do not count', () => {
+    const index = {
+      ...packet.index,
+      inventory: packet.index.inventory.map((e) =>
+        e.path === 'CLAUDE.md'
+          ? { ...e, inclusion: 'sections' as const, layoutParts: [[1], [2]] }
+          : e.path === 'AGENTS.md'
+            ? { ...e, layoutParts: [[2]] }
+            : e,
+      ),
+      // Part 3 holds only a pair excerpt of CLAUDE.md and AGENTS.md.
+      parts: [
+        part(0, []),
+        part(1, ['CLAUDE.md']),
+        part(2, ['AGENTS.md', 'CLAUDE.md']),
+        part(3, ['AGENTS.md', 'CLAUDE.md']),
+      ],
+    };
+    const covered = (path: string, partsRead: number[]) =>
+      buildManifest({ ...base, index, previous: null, partsRead }).files.find(
+        (f) => f.path === path,
+      )?.covered;
+    expect(covered('CLAUDE.md', [0, 1])).toBe(false);
+    expect(covered('CLAUDE.md', [0, 2])).toBe(false);
+    expect(covered('CLAUDE.md', [0, 1, 3])).toBe(false);
+    expect(covered('CLAUDE.md', [0, 1, 2])).toBe(true);
+    expect(covered('AGENTS.md', [3])).toBe(false);
+    expect(covered('AGENTS.md', [2])).toBe(true);
+    // Packets written before H5 (no placements) grant no coverage by reading parts.
+    const old = {
+      ...index,
+      inventory: index.inventory.map(({ layoutParts: _l, ...e }) => e),
+    };
+    const oldCovered = buildManifest({ ...base, index: old, previous: null, partsRead: [3] });
+    expect(oldCovered.files.find((f) => f.path === 'AGENTS.md')?.covered).toBe(false);
+  });
+
+  it('a legacy packet (no placements) grants coverage only through a version-2 previous manifest', () => {
+    // AGENTS.md: a directives excerpt in pair-excerpt part 1; CLAUDE.md: fully packed in part 2.
+    const legacy = {
+      ...packet.index,
+      inventory: packet.index.inventory.map(({ layoutParts: _l, ...e }) =>
+        e.path === 'AGENTS.md'
+          ? { ...e, inclusion: 'directives' as const }
+          : e.path === 'CLAUDE.md'
+            ? { ...e, inclusion: 'full' as const }
+            : e,
+      ),
+      parts: [part(0, []), part(1, ['AGENTS.md']), part(2, ['CLAUDE.md'])],
+    };
+    const fresh = buildManifest({ ...base, index: legacy, previous: null, partsRead: [1, 2] });
+    expect(fresh.files.find((f) => f.path === 'AGENTS.md')?.covered).toBe(false);
+    expect(fresh.files.find((f) => f.path === 'CLAUDE.md')?.covered).toBe(false);
+
+    // A version-2 manifest under the same rubrics that covered CLAUDE.md at the same hash.
+    const previous = {
+      ...fresh,
+      coverageVersion: COVERAGE_VERSION,
+      files: fresh.files.map((f) => ({ ...f, covered: f.path === 'CLAUDE.md' })),
+    };
+    const next = buildManifest({ ...base, index: legacy, previous, partsRead: [1, 2] });
+    expect(next.files.find((f) => f.path === 'CLAUDE.md')?.covered).toBe(true);
+    expect(next.files.find((f) => f.path === 'AGENTS.md')?.covered).toBe(false);
+  });
+
+  it('real packets record layout placements for every packed file', () => {
+    for (const e of packet.index.inventory) {
+      if (e.inclusion === 'omitted') {
+        expect(e.layoutParts).toBeUndefined();
+        continue;
+      }
+      expect(e.layoutParts?.length).toBeGreaterThan(0);
+      for (const parts of e.layoutParts ?? []) {
+        expect(parts.length).toBeGreaterThan(0);
+        for (const n of parts) {
+          expect(packet.index.parts.find((p) => p.n === n)?.paths).toContain(e.path);
+        }
+      }
+    }
+  });
+
+  it('coverage from a manifest written before H5 is not carried forward', () => {
+    const all = buildManifest({
+      ...base,
+      index: packet.index,
+      previous: null,
+      partsRead: packet.index.parts.map((p) => p.n),
+    });
+    const { coverageVersion: _v, ...legacy } = all;
+    const next = buildManifest({
+      ...base,
+      index: { ...packet.index, packetId: 'e'.repeat(64) },
+      previous: legacy,
+      partsRead: [],
+    });
+    expect(next.coverageVersion).toBe(2);
+    expect(next.files.every((f) => f.covered === false)).toBe(true);
+  });
+
+  it('coverage is not inherited across a rubric change', () => {
+    const all = buildManifest({
+      ...base,
+      index: packet.index,
+      previous: null,
+      partsRead: packet.index.parts.map((p) => p.n),
+    });
+    expect(all.files.every((f) => f.covered)).toBe(true);
+    const edited = {
+      ...packet.index,
+      packetId: 'e'.repeat(64),
+      rubrics: packet.index.rubrics.map((r) => ({ ...r, hash: 'e'.repeat(64) })),
+    };
+    const next = buildManifest({ ...base, index: edited, previous: all, partsRead: [] });
+    expect(next.files.every((f) => f.covered === false)).toBe(true);
+    // Same rubrics: coverage carries over as before.
+    const same = buildManifest({
+      ...base,
+      index: { ...packet.index, packetId: 'e'.repeat(64) },
+      previous: all,
+      partsRead: [],
+    });
+    expect(same.files.every((f) => f.covered)).toBe(true);
+  });
+
+  it('migrates a pre-H5 finding: stamped with the replaced manifest rubrics, so a later edit stays stale-rubric', async () => {
+    const { rubricHashes: _h, ...legacy } = await npm();
+    const analysedUnder = packet.index.rubrics.map(({ id, version, hash }) => ({
+      id,
+      version,
+      hash,
+    }));
+    const edited = {
+      ...packet.index,
+      packetId: 'e'.repeat(64),
+      rubrics: packet.index.rubrics.map((r) => ({ ...r, hash: 'e'.repeat(64) })),
+    };
+    // Without the replaced manifest's rubrics there is nothing to compare against.
+    expect(mergeFindings([legacy], [], edited).findings[0]?.state).toBe('current');
+    const merged = mergeFindings([legacy], [], edited, MAX_RESULTS_BYTES, analysedUnder);
+    expect(merged.findings[0]).toMatchObject({
+      state: 'stale-rubric',
+      rubricHashes: analysedUnder,
+    });
+    // The new manifest only knows the edited hash; the stamped finding still says stale-rubric.
+    const manifest = buildManifest({ ...base, index: edited, previous: null, partsRead: [0] });
+    const graph = await scan(source);
+    expect(servedFindings(merged.findings, graph, edited.rubrics, manifest.rubrics)[0]?.state).toBe(
+      'stale-rubric',
+    );
+  });
+
+  it('an unreported finding stays stale-rubric after a submit under an edited rubric', async () => {
+    const finding = await npm();
+    expect(finding.rubricHashes).toEqual(
+      packet.index.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
+    );
+    // Same version, other bytes: the new packet (and the new manifest) use the edited rubric.
+    const edited = {
+      ...packet.index,
+      packetId: 'e'.repeat(64),
+      rubrics: packet.index.rubrics.map((r) => ({ ...r, hash: 'e'.repeat(64) })),
+    };
+    const merged = mergeFindings([finding], [], edited);
+    expect(merged.findings[0]?.state).toBe('stale-rubric');
+    const manifest = buildManifest({ ...base, index: edited, previous: null, partsRead: [0] });
+    const graph = await scan(source);
+    // The manifest no longer holds the old hash; the finding's own record still does.
+    expect(servedFindings([finding], graph, edited.rubrics, manifest.rubrics)[0]?.state).toBe(
+      'stale-rubric',
+    );
+    // Re-reported under the edited rubric, it is current again with the new hashes.
+    const again = mergeFindings(
+      [finding],
+      [
+        {
+          ...finding,
+          rubricHashes: edited.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
+        },
+      ],
+      edited,
+    );
+    expect(again.findings[0]?.state).toBe('current');
+    expect(servedFindings(again.findings, graph, edited.rubrics, manifest.rubrics)[0]?.state).toBe(
+      'current',
+    );
   });
 });

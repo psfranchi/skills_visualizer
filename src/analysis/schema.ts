@@ -53,6 +53,8 @@ export const MAX_QUOTE_CHARS = 600;
 export const MAX_TITLE_CHARS = 120;
 export const MAX_RATIONALE_CHARS = 2000;
 export const MAX_RUBRIC_REFS = 16;
+/** Manifest coverage rules (H5): see `ManifestSchema.coverageVersion`. */
+export const COVERAGE_VERSION = 2 as const;
 export const MAX_HOSTS = 16;
 /** Per-run reports kept on one finding (newest last). */
 export const MAX_REPORTS = 64;
@@ -136,6 +138,13 @@ export const InventoryEntrySchema = z.object({
   inclusion: z.enum(INCLUSIONS),
   omittedReason: z.string().max(500).optional(),
   flags: z.array(z.enum(INVENTORY_FLAGS)).max(INVENTORY_FLAGS.length),
+  /**
+   * H5: for each block that lays the file out for reading (the full text, the directives
+   * excerpt, or each section), the parts holding that exact block. Pair excerpts of a larger
+   * file are not listed: reading only an excerpt does not cover the file. Absent on packets
+   * written before H5 and on omitted files.
+   */
+  layoutParts: z.array(z.array(Count).max(MAX_PARTS)).max(MAX_PARTS).optional(),
 });
 
 export const ContextStackSchema = z.object({
@@ -404,6 +413,15 @@ export const AcceptedFindingSchema = FindingInSchema.extend({
     )
     .max(MAX_REPORTS)
     .optional(),
+  /**
+   * H5: the rubrics (`id`, `version`, file `hash`) the cited refs named when the finding was last
+   * validated, so a rubric edited without a version bump makes it `stale-rubric` even after a
+   * later analysis that did not report it again. Absent on findings stored before H5.
+   */
+  rubricHashes: z
+    .array(z.object({ id: ShortText, version: z.number().int().positive(), hash: Sha256 }))
+    .max(MAX_RUBRIC_REFS)
+    .optional(),
   state: z.enum(FINDING_STATES),
 });
 
@@ -509,6 +527,11 @@ export const ManifestSchema = z.object({
     .array(z.object({ id: ShortText, version: z.number().int().positive(), hash: Sha256 }))
     .max(MAX_PARTS),
   configHash: Sha256,
+  /**
+   * H5: how `files[].covered` was computed. `2` = every layout block of the file was in a read
+   * part, under the manifest's rubrics. Older manifests (absent) count as not covered.
+   */
+  coverageVersion: z.literal(COVERAGE_VERSION).optional(),
   files: z
     .array(
       z.object({
@@ -559,14 +582,32 @@ export const RubricRuleSchema = z.object({
   source: z.string().max(2000).optional(),
 });
 
+/** How a rubric differs from the one the last analysis used (H5 `status`). */
+export const RUBRIC_CHANGES = ['version', 'content', 'added', 'removed'] as const;
+/** Rubric changes listed in a status response (`counts.rubricChanged` has the total). */
+export const MAX_RUBRIC_CHANGES = 100;
+/** A rubric id as shipped rubrics spell it (the id part of a `RubricRef`). */
+export const RUBRIC_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
 /**
- * `GET /api/status` (H4 minimal; H5 extends it with more fields, never renames these):
- * the last analysis against the served scan.
+ * `GET /api/status` and `skills-visualizer status --json` (H4 minimal; H5 added fields, never
+ * renames the H4 ones): the last analysis against the current scan.
  */
 export const StatusResponseSchema = z.object({
   schemaVersion: SchemaVersion,
-  /** `never`: no analysis stored; `stale`: a file or finding changed since; else `fresh`. */
-  state: z.enum(['never', 'fresh', 'stale']),
+  /**
+   * `never`: no analysis stored; `stale`: a file or rubric changed since the latest analysis (H4
+   * also counted stale findings; H5 does not, since findings kept from earlier analyses stay
+   * stale after a complete re-run); else `fresh`. Unanalysed files do not make it `stale`
+   * (nothing changed); see `upToDate`. `unreadable` (H5): the stored results exist but cannot
+   * be used (corrupt, oversized, half of a generation); nothing is served from them.
+   */
+  state: z.enum(['never', 'fresh', 'stale', 'unreadable']),
+  /**
+   * H5: `state` is `fresh` and no packed file is left unanalysed (the CLI exits 0 only then).
+   * Optional so an H4-era response still parses.
+   */
+  upToDate: z.boolean().optional(),
   analyzedAt: IsoDateTime.optional(),
   packetId: Sha256.optional(),
   runs: Count,
@@ -574,8 +615,40 @@ export const StatusResponseSchema = z.object({
   added: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
   changed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
   removed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
-  counts: z.object({ added: Count, changed: Count, removed: Count }),
-  findings: z.object({ total: Count, stale: Count, dismissed: Count }),
+  /**
+   * H5: files at their analysed hash that the packet packed but no read part covered (the host
+   * did not read them), so they have never been analysed.
+   */
+  unanalyzed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES).optional(),
+  counts: z.object({
+    added: Count,
+    changed: Count,
+    removed: Count,
+    unanalyzed: Count.optional(),
+    rubricChanged: Count.optional(),
+  }),
+  /** H5: rubrics the last analysis used (or that apply now) that changed since. */
+  rubricChanged: z
+    .array(
+      z.object({
+        /** A shipped-grammar rubric id; anything else is served as `redacted-rubric-<n>`. */
+        id: z.string().regex(RUBRIC_ID),
+        change: z.enum(RUBRIC_CHANGES),
+        /** Version the analysis used (absent for `added`). */
+        analysed: z.number().int().positive().optional(),
+        /** Version shipped now (absent for `removed`). */
+        shipped: z.number().int().positive().optional(),
+      }),
+    )
+    .max(MAX_RUBRIC_CHANGES)
+    .optional(),
+  /** `stale` counts every finding not `current`; `staleRubric` (H5) the `stale-rubric` ones. */
+  findings: z.object({
+    total: Count,
+    stale: Count,
+    staleRubric: Count.optional(),
+    dismissed: Count,
+  }),
   /** Commands that refresh the analysis (the host then re-reads the packet and submits). */
   rerun: z.array(z.string().max(500)).max(8),
 });

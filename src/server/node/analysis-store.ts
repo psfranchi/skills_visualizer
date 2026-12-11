@@ -32,7 +32,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { z } from 'zod';
 import { analysisGraph } from '../../analysis/analysis-graph';
-import { buildManifest, mergeFindings, serializeAccepted } from '../../analysis/merge';
+import {
+  buildManifest,
+  MAX_RESULTS_BYTES,
+  mergeFindings,
+  serializeAccepted,
+} from '../../analysis/merge';
 import { type Baseline, coveredBaseline, type Packet } from '../../analysis/packet';
 import { type LoadedRubric, loadRubric } from '../../analysis/rubric';
 import {
@@ -155,7 +160,12 @@ class StateDir {
     }
   }
 
-  /** The live generation directory (link target, or a legacy plain directory), or null. */
+  /**
+   * The live generation directory (link target, or a legacy plain `packet` directory), or null.
+   * `results` has always been published as a generation link (H3), so a plain `results`
+   * directory is not read (H5): a publish could swap it for the link between the check and the
+   * open. Readers report it as unreadable ("move it aside and re-run the analysis").
+   */
   async liveDir(link: GenerationLink = PACKET_DIR): Promise<string | null> {
     const live = path.join(this.dir, link);
     try {
@@ -167,6 +177,7 @@ class StateDir {
         await this.verifyDir(dir);
         return dir;
       }
+      if (link === RESULTS_DIR) return null;
       await this.verifyDir(live);
       return live;
     } catch {
@@ -387,6 +398,41 @@ export type AcceptedRead =
 export async function readAcceptedFindings(root: string): Promise<AcceptedRead> {
   const read = await readResult(root, 'accepted.json', AcceptedFindingsSchema);
   return read.state === 'ok' ? { state: 'ok', findings: read.value.findings } : read;
+}
+
+export type ResultsRead =
+  | { state: 'absent' }
+  | { state: 'ok'; manifest: Manifest; findings: AcceptedFinding[] }
+  | { state: 'unreadable' };
+
+/**
+ * `manifest.json` and `accepted.json` from **one** live `results` generation (H5), so status and
+ * annotations never mix the manifest of one submit with the findings of another. Retries the
+ * pair once when a concurrent publish removed the generation between the reads.
+ */
+export async function readResults(root: string): Promise<ResultsRead> {
+  const realRoot = await realpath(root);
+  if (await missing(path.join(realRoot, STATE_DIR, RESULTS_DIR))) return { state: 'absent' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const state = await StateDir.open(root, false);
+    if (!state) return { state: 'unreadable' };
+    const dir = await state.liveDir(RESULTS_DIR);
+    const manifestText = dir ? await state.readSmallFile(path.join(dir, 'manifest.json')) : null;
+    const acceptedText = dir ? await state.readSmallFile(path.join(dir, 'accepted.json')) : null;
+    if (manifestText === null || acceptedText === null) {
+      if (await missing(path.join(state.dir, RESULTS_DIR))) return { state: 'absent' };
+      continue;
+    }
+    try {
+      const manifest = ManifestSchema.safeParse(JSON.parse(manifestText));
+      const accepted = AcceptedFindingsSchema.safeParse(JSON.parse(acceptedText));
+      if (!manifest.success || !accepted.success) return { state: 'unreadable' };
+      return { state: 'ok', manifest: manifest.data, findings: accepted.data.findings };
+    } catch {
+      return { state: 'unreadable' };
+    }
+  }
+  return { state: 'unreadable' };
 }
 
 // --- Submit (H3) -------------------------------------------------------------------
@@ -618,6 +664,8 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
       previous.state === 'ok' ? previous.findings : [],
       result.accepted,
       index,
+      MAX_RESULTS_BYTES,
+      previousManifest.state === 'ok' ? previousManifest.value.rubrics : [],
     );
     const manifest = buildManifest({
       index,

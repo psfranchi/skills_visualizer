@@ -20,7 +20,7 @@ import {
   type TriageRequest,
   TriageRequestSchema,
 } from '../analysis/schema';
-import { analysisStatus } from '../analysis/staleness';
+import { analysisStatus, type ShippedRubric, unpackedNewFiles } from '../analysis/staleness';
 import { isStorableNote, redactSelfReported, redactTriage } from '../analysis/triage';
 import {
   type AgentGraph,
@@ -87,12 +87,22 @@ export interface Services {
   invalidateGraph(): void;
   /** Accepted host-AI findings (H3); absent or empty when there is no analysis. */
   findings?(): Promise<AcceptedFinding[]>;
-  /** Rubric versions shipped now, so `stale-rubric` is computed when serving. */
-  rubricVersions?(): Promise<{ id: string; version: number }[]>;
+  /** Rubrics shipped now, so `stale-rubric` and rubric changes (H5) are computed when serving. */
+  rubricVersions?(): Promise<ShippedRubric[]>;
   /** Shipped rubric rules (statement + source) for the finding inspector. */
   rubricRules?(): Promise<RubricRuleText[]>;
   /** The last analysis' manifest, or null (H4 `/api/status`). */
   manifest?(): Promise<Manifest | null>;
+  /**
+   * Manifest and findings from one results generation (H5); preferred over `manifest()` +
+   * `findings()` when present, so the two never come from different submits.
+   */
+  results?(): Promise<
+    | { state: 'absent' }
+    | { state: 'ok'; manifest: Manifest; findings: AcceptedFinding[] }
+    /** A results file exists but cannot be used: nothing is served, status says so. */
+    | { state: 'unreadable' }
+  >;
   /** User triage entries (H4); throws when the stored file is unreadable. */
   triage?(): Promise<TriageEntry[]>;
   /** Applies one triage action; `liveIds` = finding ids served now (kept first at the cap). */
@@ -239,6 +249,31 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
   return paths;
 }
 
+/**
+ * Stored findings with their state re-derived against `graph`, the shipped rubrics and the last
+ * analysis' manifest (a rubric whose bytes changed at the same version is `stale-rubric`, H5).
+ */
+async function loadServed(services: Services, graph: AgentGraph) {
+  let stored: { manifest: Manifest | null; findings: AcceptedFinding[]; unreadable: boolean };
+  if (services.results) {
+    const read = await services.results();
+    stored =
+      read.state === 'ok'
+        ? { manifest: read.manifest, findings: read.findings, unreadable: false }
+        : { manifest: null, findings: [], unreadable: read.state === 'unreadable' };
+  } else {
+    stored = {
+      manifest: (await services.manifest?.()) ?? null,
+      findings: (await services.findings?.()) ?? [],
+      unreadable: false,
+    };
+  }
+  const { manifest, unreadable } = stored;
+  const rubrics = await services.rubricVersions?.();
+  const findings = servedFindings(stored.findings, graph, rubrics, manifest?.rubrics);
+  return { findings, manifest, rubrics, unreadable };
+}
+
 /** Triage entries, or none when the service has no triage or its file is unreadable. */
 async function readTriageOrEmpty(services: Services): Promise<TriageEntry[]> {
   try {
@@ -266,20 +301,12 @@ function createApiApp(services: Services, authToken: string | undefined) {
       const graph = await services.graph();
       // `?annotations=1|on`: the AI annotation layer, computed per request, never stored.
       if (!ANNOTATIONS_ON.has(c.req.query('annotations') ?? '')) return c.json(publicGraph(graph));
-      const findings = servedFindings(
-        (await services.findings?.()) ?? [],
-        graph,
-        await services.rubricVersions?.(),
-      );
+      const findings = (await loadServed(services, graph)).findings;
       return c.json(publicGraph(withAnnotations(graph, findings)));
     })
     .get('/findings', async (c) => {
       const graph = await services.graph();
-      const findings = servedFindings(
-        (await services.findings?.()) ?? [],
-        graph,
-        await services.rubricVersions?.(),
-      );
+      const findings = (await loadServed(services, graph)).findings;
       const cited = new Set(findings.flatMap((f) => f.rubricRefs));
       const rules = ((await services.rubricRules?.()) ?? []).filter((r) => cited.has(r.ref));
       const body: FindingsResponse = {
@@ -293,16 +320,17 @@ function createApiApp(services: Services, authToken: string | undefined) {
     })
     .get('/status', async (c) => {
       const graph = await services.graph();
-      const findings = servedFindings(
-        (await services.findings?.()) ?? [],
-        graph,
-        await services.rubricVersions?.(),
-      );
+      const { findings, manifest, rubrics, unreadable } = await loadServed(services, graph);
       const body: StatusResponse = analysisStatus({
-        manifest: (await services.manifest?.()) ?? null,
+        manifest,
         graph,
         findings,
         triage: await readTriageOrEmpty(services),
+        ...(rubrics ? { rubrics } : {}),
+        unreadable,
+        unpacked: await unpackedNewFiles(graph, manifest, (p) =>
+          services.source().read(p as RepoPath),
+        ),
       });
       return c.json(body);
     })
@@ -321,11 +349,7 @@ function createApiApp(services: Services, authToken: string | undefined) {
         }
         // Only findings `/api/findings` serves can be triaged (ids are sha256, never paths).
         const graph = await services.graph();
-        const served = servedFindings(
-          (await services.findings?.()) ?? [],
-          graph,
-          await services.rubricVersions?.(),
-        );
+        const served = (await loadServed(services, graph)).findings;
         const ids = new Set(served.map((f) => f.id));
         if (!ids.has(request.findingId)) return error(c, 404, 'Unknown finding');
         const result = await services.updateTriage(request, ids);

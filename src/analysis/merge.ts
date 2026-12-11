@@ -3,9 +3,11 @@
 // layer. Annotation edges and badges are computed at serve time and never written to `graph.json`.
 // Pure: no node:* imports.
 import { type AgentEdge, type AgentGraph, isSecretBearingPath, type Severity } from '../core';
+import { citedRubricHashes } from './rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
+  COVERAGE_VERSION,
   type FindingState,
   MAX_HOSTS,
   MAX_LIST_ENTRIES,
@@ -32,13 +34,35 @@ function rubricOf(ref: string): string {
   return `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`;
 }
 
-/** True when a ref names a rubric version that is not in `rubrics`. */
+/** A rubric as staleness compares it; `hash` is the sha256 of the rubric file when known. */
+export interface RubricVersion {
+  id: string;
+  version: number;
+  hash?: string;
+}
+
+/**
+ * True when a ref names a rubric version that is not in `rubrics` (shipped now / used by the
+ * packet), or (H5) a rubric whose bytes changed without a version bump: the hash the finding was
+ * validated under (`rubricHashes`; for findings stored before H5, the hash in `analysed`, the
+ * manifest's rubrics) differs from the hash in `rubrics` for the same `id@version`.
+ */
 function rubricStale(
   finding: AcceptedFinding,
-  rubrics: readonly { id: string; version: number }[],
+  rubrics: readonly RubricVersion[],
+  analysed: readonly RubricVersion[] = [],
 ): boolean {
-  const known = new Set(rubrics.map((r) => `${r.id}@${r.version}`));
-  return finding.rubricRefs.some((ref) => !known.has(rubricOf(ref)));
+  const key = (r: { id: string; version: number }) => `${r.id}@${r.version}`;
+  const now = new Map(rubrics.map((r) => [key(r), r.hash]));
+  const validated = new Map(analysed.map((r) => [key(r), r.hash]));
+  for (const r of finding.rubricHashes ?? []) validated.set(key(r), r.hash);
+  return finding.rubricRefs.some((ref) => {
+    const rubric = rubricOf(ref);
+    if (!now.has(rubric)) return true;
+    const shipped = now.get(rubric);
+    const before = validated.get(rubric);
+    return shipped !== undefined && before !== undefined && shipped !== before;
+  });
 }
 
 /**
@@ -89,6 +113,12 @@ export function mergeFindings(
   incoming: readonly AcceptedFinding[],
   index: PacketIndex,
   maxBytes: number = MAX_RESULTS_BYTES,
+  /**
+   * The rubrics of the manifest being replaced (H5 migration): a stored finding without
+   * `rubricHashes` (written before H5) is stamped with the hashes it was analysed under before
+   * that manifest is gone, so a later same-version rubric edit still makes it `stale-rubric`.
+   */
+  previousRubrics: readonly { id: string; version: number; hash: string }[] = [],
 ): MergeResult {
   const before = new Map(previous.map((f) => [f.id, f]));
   type Tag = 'added' | 'updated' | 'carried' | 'stale';
@@ -104,6 +134,8 @@ export function mergeFindings(
       finding: {
         ...old,
         validatedAt: finding.validatedAt,
+        // Re-validated now: the rubric hashes of this run replace the old ones.
+        ...(finding.rubricHashes ? { rubricHashes: finding.rubricHashes } : {}),
         state: 'current',
         runIds: union(old.runIds, finding.runIds).slice(-MAX_LIST_ENTRIES),
         hosts: union(old.hosts, finding.hosts).slice(0, MAX_HOSTS),
@@ -111,8 +143,10 @@ export function mergeFindings(
       },
     });
   }
-  for (const old of previous) {
-    if (merged.has(old.id)) continue;
+  for (const stored of previous) {
+    if (merged.has(stored.id)) continue;
+    const hashes = stored.rubricHashes ?? citedRubricHashes(stored.rubricRefs, previousRubrics);
+    const old = hashes.length > 0 ? { ...stored, rubricHashes: hashes } : stored;
     const state = findingStateFor(old, index);
     merged.set(old.id, {
       finding: { ...old, state },
@@ -173,9 +207,35 @@ export function buildManifest(input: ManifestInput): Manifest {
     (a, b) => a - b,
   );
   const read = new Set(partsCovered);
-  const readPaths = new Set(index.parts.filter((p) => read.has(p.n)).flatMap((p) => p.paths));
+  /**
+   * H5: a file is covered by this run only when every layout block (full text, directives
+   * excerpt or section; never a pair excerpt) sits in a read part. Packets written before H5
+   * have no placements, so they grant no version-2 coverage: their files count as covered only
+   * through `coveredBefore` (same rubrics, `COVERAGE_VERSION`, same content hash) and otherwise
+   * need a new analysis.
+   */
+  const readNow = (e: (typeof index.inventory)[number]): boolean => {
+    if (e.inclusion === 'omitted' || !e.layoutParts) return false;
+    return (
+      e.layoutParts.length > 0 && e.layoutParts.every((parts) => parts.some((n) => read.has(n)))
+    );
+  };
+  // Coverage carries over only under the same rubrics (id, version and hash): a file analysed
+  // under another rubric has not been analysed under this one.
+  const rubricKey = (rs: readonly { id: string; version: number; hash: string }[]) =>
+    rs
+      .map((r) => `${r.id}@${r.version}#${r.hash}`)
+      .sort()
+      .join('\n');
+  // Coverage computed by older rules (whole file on any part) is not trusted either.
+  const sameRubrics =
+    previous !== null &&
+    previous.coverageVersion === COVERAGE_VERSION &&
+    rubricKey(previous.rubrics) === rubricKey(index.rubrics);
   const coveredBefore = new Map(
-    (previous?.files ?? []).filter((f) => f.covered === true).map((f) => [f.path, f.contentHash]),
+    (sameRubrics ? previous.files : [])
+      .filter((f) => f.covered === true)
+      .map((f) => [f.path, f.contentHash]),
   );
   return {
     schemaVersion: ANALYSIS_SCHEMA_VERSION,
@@ -185,15 +245,14 @@ export function buildManifest(input: ManifestInput): Manifest {
     runIds: union(samePacket ? previous.runIds : [], [input.runId]).slice(-MAX_LIST_ENTRIES),
     rubrics: index.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
     configHash: input.configHash,
+    coverageVersion: COVERAGE_VERSION,
     files: index.inventory
       .filter((e) => !e.flags.includes('secret-bearing'))
       .map((e) => ({
         path: e.path,
         contentHash: e.contentHash,
         inclusion: e.inclusion,
-        covered:
-          (e.inclusion !== 'omitted' && readPaths.has(e.path)) ||
-          coveredBefore.get(e.path) === e.contentHash,
+        covered: readNow(e) || coveredBefore.get(e.path) === e.contentHash,
       })),
     partsCovered,
   };
@@ -210,7 +269,12 @@ export function servedFindings(
   findings: readonly AcceptedFinding[],
   graph: AgentGraph,
   /** Rubric versions shipped now; when given, `stale-rubric` is recomputed instead of stored. */
-  rubrics?: readonly { id: string; version: number }[],
+  rubrics?: readonly RubricVersion[],
+  /**
+   * Rubrics of the last analysis (the manifest's); with `rubrics`, a rubric whose hash changed
+   * at the same version also makes its findings `stale-rubric` (H5).
+   */
+  analysed?: readonly RubricVersion[],
 ): AcceptedFinding[] {
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
   const out: AcceptedFinding[] = [];
@@ -222,7 +286,7 @@ export function servedFindings(
       return source?.path !== c.path || source.contentHash !== c.contentHash;
     });
     const rubricIsStale = rubrics
-      ? rubricStale(finding, rubrics)
+      ? rubricStale(finding, rubrics, analysed)
       : finding.state === 'stale-rubric';
     const state: FindingState = changed ? 'stale' : rubricIsStale ? 'stale-rubric' : 'current';
     out.push({ ...finding, citations, state });

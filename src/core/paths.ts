@@ -65,8 +65,20 @@ export function normalizeRepoPath(input: string): RepoPath {
   return (segments.length === 0 ? ROOT_DIR : segments.join('/')) as RepoPath;
 }
 
+/** Skills Visualizer's own state directory (`.skills-visualizer/`). */
+export const STATE_DIR_NAME = '.skills-visualizer';
+
+/**
+ * True when a segment of `path` is the tool's state directory in any letter case: on a
+ * case-insensitive file system `.Skills-Visualizer` is the same directory, and on any other a
+ * look-alike must not be scanned either (H5: the tool's own writes never make an analysis stale).
+ */
+export function isStateDirPath(path: string): boolean {
+  return path.split('/').some((segment) => segment.toLowerCase() === STATE_DIR_NAME);
+}
+
 export function isIgnoredPath(path: RepoPath): boolean {
-  return path.split('/').some((segment) => IGNORED.has(segment));
+  return path.split('/').some((segment) => IGNORED.has(segment)) || isStateDirPath(path);
 }
 
 export function dirname(path: RepoPath): RepoPath {

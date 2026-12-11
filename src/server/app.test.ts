@@ -603,6 +603,7 @@ describe('triage and status (H4)', () => {
     });
     return {
       app: createApp(fake.services),
+      services: fake.services,
       writes,
       node,
       finding,
@@ -723,8 +724,88 @@ describe('triage and status (H4)', () => {
     expect(body.changed).toEqual([node.source?.path]);
     expect(body.removed).toEqual(['gone.md']);
     expect(body.counts.added).toBeGreaterThan(0);
-    expect(body.findings).toEqual({ total: 1, stale: 0, dismissed: 0 });
+    expect(body.findings).toEqual({ total: 1, stale: 0, staleRubric: 0, dismissed: 0 });
     expect(body.rerun[0]).toContain('analyze prepare --changed-only');
+  });
+
+  it('GET /api/status (H5) adds rubric changes, unanalysed files and upToDate, keeping H4 fields', async () => {
+    const { app, services, node } = await withTriage();
+    const manifest = await services.manifest?.();
+    if (!manifest || !node.source) throw new Error('withTriage sets a manifest');
+    services.manifest = async () => ({
+      ...manifest,
+      rubrics: [{ id: 'cross-client', version: 1, hash: '1'.repeat(64) }],
+      files: [
+        {
+          path: node.source?.path ?? '',
+          contentHash: node.source?.contentHash ?? '',
+          inclusion: 'full',
+          covered: false,
+        },
+      ],
+    });
+    services.rubricVersions = async () => [
+      { id: 'cross-client', client: 'cross-client', version: 1, hash: '2'.repeat(64) },
+    ];
+    const json = await (await get(app, '/api/status')).json();
+    const body = StatusResponseSchema.parse(json);
+    // H4 fields are all still there with their H4 meaning.
+    for (const key of [
+      'state',
+      'runs',
+      'added',
+      'changed',
+      'removed',
+      'counts',
+      'findings',
+      'rerun',
+    ]) {
+      expect(json).toHaveProperty(key);
+    }
+    expect(body).toMatchObject({
+      state: 'stale',
+      upToDate: false,
+      changed: [],
+      unanalyzed: [node.source.path],
+      counts: { changed: 0, unanalyzed: 1 },
+      rubricChanged: [{ id: 'cross-client', change: 'content', analysed: 1, shipped: 1 }],
+      findings: { total: 1, stale: 1, staleRubric: 1 },
+    });
+    // `/api/findings` derives the same state.
+    const findings = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(findings.findings[0]?.state).toBe('stale-rubric');
+  });
+
+  it('reads manifest and findings as one pair when the service offers results()', async () => {
+    const { app, services } = await withTriage();
+    const manifest = await services.manifest?.();
+    const findings = (await services.findings?.()) ?? [];
+    let separate = 0;
+    services.manifest = async () => {
+      separate++;
+      return null;
+    };
+    services.findings = async () => {
+      separate++;
+      return [];
+    };
+    if (!manifest) throw new Error('withTriage sets a manifest');
+    services.results = async () => ({ state: 'ok', manifest, findings });
+    const status = StatusResponseSchema.parse(await (await get(app, '/api/status')).json());
+    expect(status.state).toBe('stale');
+    expect(status.findings.total).toBe(1);
+    const served = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(served.findings).toHaveLength(1);
+    expect(separate).toBe(0);
+  });
+
+  it('unreadable results give status `unreadable` and serve no findings (never half a pair)', async () => {
+    const { app, services } = await withTriage();
+    services.results = async () => ({ state: 'unreadable' });
+    const status = StatusResponseSchema.parse(await (await get(app, '/api/status')).json());
+    expect(status).toMatchObject({ state: 'unreadable', upToDate: false, findings: { total: 0 } });
+    const served = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(served.findings).toEqual([]);
   });
 
   it('GET /api/status is `never` without an analysis', async () => {

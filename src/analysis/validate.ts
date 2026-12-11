@@ -12,7 +12,7 @@ import {
 } from '../core';
 import { detectInjection } from './injection';
 import { REDACTED, redactText, type TextSpan } from './redact-text';
-import type { LoadedRubric } from './rubric';
+import { citedRubricHashes, type LoadedRubric } from './rubric';
 import {
   type AcceptedCitation,
   type AcceptedFinding,
@@ -371,6 +371,7 @@ export async function validateFindings(
           selfReported: true,
         },
       ],
+      rubricHashes: citedRubricHashes(finding.rubricRefs, index.rubrics),
       state: 'current',
     });
   }
