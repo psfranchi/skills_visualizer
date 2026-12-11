@@ -25,7 +25,7 @@ import {
   rankPairs,
 } from './pairs';
 import { REDACTED, redactText } from './redact-text';
-import type { LoadedRubric } from './rubric';
+import { type LoadedRubric, rubricApplies } from './rubric';
 import {
   ANALYSIS_SCHEMA_VERSION,
   type ContextStack,
@@ -754,12 +754,7 @@ function partZero(args: {
 function relevantRubrics(rubrics: readonly LoadedRubric[], items: readonly Item[]): LoadedRubric[] {
   const engines = new Set<string>(items.map((i) => i.entry.engine));
   return rubrics
-    .filter(
-      (r) =>
-        r.ref.client === 'cross-client' ||
-        r.ref.client === 'agentskills' ||
-        engines.has(r.ref.client),
-    )
+    .filter((r) => rubricApplies(r.ref.client, engines))
     .sort((a, b) => compare(a.ref.id, b.ref.id));
 }
 

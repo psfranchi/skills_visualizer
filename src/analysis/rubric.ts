@@ -29,6 +29,15 @@ export async function loadRubric(bytes: Uint8Array): Promise<LoadedRubric> {
   };
 }
 
+/**
+ * Whether a rubric applies to a repo whose agent files use `engines`: cross-client and
+ * agentskills rubrics always do, a client rubric when that client's files are present.
+ * Shared by `analyze prepare` (which rubrics a packet uses) and `status` (H5: did they change).
+ */
+export function rubricApplies(client: string, engines: ReadonlySet<string>): boolean {
+  return client === 'cross-client' || client === 'agentskills' || engines.has(client);
+}
+
 export interface RubricRuleText {
   /** `rubric/rule@version`, as findings cite it. */
   ref: string;

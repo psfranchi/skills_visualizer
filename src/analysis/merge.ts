@@ -32,12 +32,32 @@ function rubricOf(ref: string): string {
   return `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`;
 }
 
-/** True when a ref names a rubric version that is not in `rubrics`. */
+/** A rubric as staleness compares it; `hash` is the sha256 of the rubric file when known. */
+export interface RubricVersion {
+  id: string;
+  version: number;
+  hash?: string;
+}
+
+/**
+ * True when a ref names a rubric version that is not in `rubrics`, or (H5) one whose text
+ * changed without a version bump: `analysed` (the manifest's rubrics) has another hash for the
+ * same `id@version` than `rubrics` (shipped now).
+ */
 function rubricStale(
   finding: AcceptedFinding,
-  rubrics: readonly { id: string; version: number }[],
+  rubrics: readonly RubricVersion[],
+  analysed: readonly RubricVersion[] = [],
 ): boolean {
-  const known = new Set(rubrics.map((r) => `${r.id}@${r.version}`));
+  const before = new Map(analysed.map((r) => [`${r.id}@${r.version}`, r.hash]));
+  const known = new Set(
+    rubrics
+      .filter((r) => {
+        const old = before.get(`${r.id}@${r.version}`);
+        return old === undefined || r.hash === undefined || old === r.hash;
+      })
+      .map((r) => `${r.id}@${r.version}`),
+  );
   return finding.rubricRefs.some((ref) => !known.has(rubricOf(ref)));
 }
 
@@ -210,7 +230,12 @@ export function servedFindings(
   findings: readonly AcceptedFinding[],
   graph: AgentGraph,
   /** Rubric versions shipped now; when given, `stale-rubric` is recomputed instead of stored. */
-  rubrics?: readonly { id: string; version: number }[],
+  rubrics?: readonly RubricVersion[],
+  /**
+   * Rubrics of the last analysis (the manifest's); with `rubrics`, a rubric whose hash changed
+   * at the same version also makes its findings `stale-rubric` (H5).
+   */
+  analysed?: readonly RubricVersion[],
 ): AcceptedFinding[] {
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
   const out: AcceptedFinding[] = [];
@@ -222,7 +247,7 @@ export function servedFindings(
       return source?.path !== c.path || source.contentHash !== c.contentHash;
     });
     const rubricIsStale = rubrics
-      ? rubricStale(finding, rubrics)
+      ? rubricStale(finding, rubrics, analysed)
       : finding.state === 'stale-rubric';
     const state: FindingState = changed ? 'stale' : rubricIsStale ? 'stale-rubric' : 'current';
     out.push({ ...finding, citations, state });

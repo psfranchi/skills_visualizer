@@ -559,14 +559,25 @@ export const RubricRuleSchema = z.object({
   source: z.string().max(2000).optional(),
 });
 
+/** How a rubric differs from the one the last analysis used (H5 `status`). */
+export const RUBRIC_CHANGES = ['version', 'content', 'added', 'removed'] as const;
+
 /**
- * `GET /api/status` (H4 minimal; H5 extends it with more fields, never renames these):
- * the last analysis against the served scan.
+ * `GET /api/status` and `skills-visualizer status --json` (H4 minimal; H5 added fields, never
+ * renames the H4 ones): the last analysis against the current scan.
  */
 export const StatusResponseSchema = z.object({
   schemaVersion: SchemaVersion,
-  /** `never`: no analysis stored; `stale`: a file or finding changed since; else `fresh`. */
+  /**
+   * `never`: no analysis stored; `stale`: a file, rubric or finding changed since; else `fresh`.
+   * Unanalysed files do not make it `stale` (nothing changed); see `upToDate`.
+   */
   state: z.enum(['never', 'fresh', 'stale']),
+  /**
+   * H5: `state` is `fresh` and no packed file is left unanalysed (the CLI exits 0 only then).
+   * Optional so an H4-era response still parses.
+   */
+  upToDate: z.boolean().optional(),
   analyzedAt: IsoDateTime.optional(),
   packetId: Sha256.optional(),
   runs: Count,
@@ -574,8 +585,38 @@ export const StatusResponseSchema = z.object({
   added: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
   changed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
   removed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
-  counts: z.object({ added: Count, changed: Count, removed: Count }),
-  findings: z.object({ total: Count, stale: Count, dismissed: Count }),
+  /**
+   * H5: files at their analysed hash that the packet packed but no read part covered (the host
+   * did not read them), so they have never been analysed.
+   */
+  unanalyzed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES).optional(),
+  counts: z.object({
+    added: Count,
+    changed: Count,
+    removed: Count,
+    unanalyzed: Count.optional(),
+  }),
+  /** H5: rubrics the last analysis used (or that apply now) that changed since. */
+  rubricChanged: z
+    .array(
+      z.object({
+        id: ShortText,
+        change: z.enum(RUBRIC_CHANGES),
+        /** Version the analysis used (absent for `added`). */
+        analysed: z.number().int().positive().optional(),
+        /** Version shipped now (absent for `removed`). */
+        shipped: z.number().int().positive().optional(),
+      }),
+    )
+    .max(MAX_PARTS)
+    .optional(),
+  /** `stale` counts every finding not `current`; `staleRubric` (H5) the `stale-rubric` ones. */
+  findings: z.object({
+    total: Count,
+    stale: Count,
+    staleRubric: Count.optional(),
+    dismissed: Count,
+  }),
   /** Commands that refresh the analysis (the host then re-reads the packet and submits). */
   rerun: z.array(z.string().max(500)).max(8),
 });
