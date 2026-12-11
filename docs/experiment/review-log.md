@@ -21,6 +21,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #30 | UI5 canvas scale, incremental layout, export, CI visual checks | claude/opus | R1 codex/gpt-6 high + screenshots · cross · 1H/7M/6L · 158k; R2 codex medium · 74k · MERGE-OK, 3 not fixed → escalated; R3 codex medium · 57k · all fixed, 3L → #32 · MERGE-OK | — | 2026-12-11 by agent | #31 #32 |
 | #33 | H5 staleness status (CLI, API, banner) | claude/opus | R1 codex/gpt-6 high · cross · 3H/6M/2L · 126k; R2 codex medium · 72k · 4 not fixed + 2M; R3 codex medium · 46k · 1 new High (legacy coverage stamped v2); arbiter claude/sonnet $0.18 → (b) one targeted commit | — | 2026-12-11 by agent | #34 |
 | #36 | H6 rubrics (format, parser, overrides, client coverage) | claude/opus | R1 codex/gpt-6 high · cross · 2H/10M/6L · 143k; R2 claude/sonnet fix check $0.28 + claude/opus security escalation (fresh, fix delta > 200 lines, Codex below quota floor) $0.75 · same-family · both found the same new High (budget fallback packet never submittable); R3 claude/opus $0.57 · High fixed · 1M/2L → #38 #39 · MERGE-OK | — | 2026-12-11 by agent | #38 #39 |
+| #40 | H7 part 1: report, view, skill, fake-host e2e | claude/sonnet | R1 claude/opus reviewer $1.07 + security $0.44 · stronger same-family (Codex below floor) · 0C/1H/2M/8L; R2 claude/opus fix check $0.72 · all H/M fixed · 2L → PR B · MERGE-OK | — | 2026-12-11 by agent | — |
 
 ## Notes and lessons
 
