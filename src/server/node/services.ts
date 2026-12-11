@@ -1,5 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { rubricRules } from '../../analysis/rubric';
 import {
   type AgentGraph,
   decodeUtf8Strict,
@@ -9,7 +10,13 @@ import {
 } from '../../core';
 import { scan } from '../../scanner';
 import type { Services } from '../app';
-import { loadShippedRubrics, readAcceptedFindings } from './analysis-store';
+import {
+  loadShippedRubrics,
+  readAcceptedFindings,
+  readManifest,
+  readTriage,
+  updateTriage,
+} from './analysis-store';
 import { LocalFileSource } from './local-file-source';
 import { stateBaseDir, ViewStateStore, viewStateFile } from './view-state-store';
 
@@ -30,6 +37,7 @@ export async function createLocalServices(
   let source = await openSource(realRoot);
   let graph: Promise<AgentGraph> | undefined;
   let rubrics: Promise<{ id: string; version: number }[]> | undefined;
+  let rules: ReturnType<NonNullable<Services['rubricRules']>> | undefined;
   const store = new ViewStateStore(viewStateFile(options.stateDir ?? stateBaseDir(), realRoot));
 
   return {
@@ -72,5 +80,17 @@ export async function createLocalServices(
       );
       return rubrics;
     },
+    rubricRules: async () => {
+      rules ??= loadShippedRubrics().then((all) => all.flatMap(rubricRules));
+      return rules;
+    },
+    manifest: () => readManifest(realRoot),
+    triage: async () => {
+      const read = await readTriage(realRoot);
+      if (read.state !== 'ok') throw new Error('triage.json is unreadable');
+      return read.triage.entries;
+    },
+    updateTriage: async (request, liveIds) =>
+      (await updateTriage(realRoot, request, { liveIds })).entries,
   };
 }

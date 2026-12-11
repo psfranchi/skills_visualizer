@@ -37,7 +37,15 @@ export const FINDING_KINDS = [
 ] as const;
 export const CITATION_ROLES = ['a', 'b', 'context'] as const;
 export const FINDING_STATES = ['current', 'stale', 'stale-rubric'] as const;
-export const TRIAGE_STATES = ['accepted', 'dismissed'] as const;
+/**
+ * User triage of a finding (H4): `accepted` / `dismissed` decide it; `open` keeps only a note.
+ * Dismissed findings stay hidden on re-run while their id is unchanged.
+ */
+export const TRIAGE_STATES = ['open', 'accepted', 'dismissed'] as const;
+/** What `POST /api/triage` may do to one finding. */
+export const TRIAGE_ACTIONS = ['accept', 'dismiss', 'reopen', 'note'] as const;
+/** Longest triage note (characters). */
+export const MAX_NOTE_CHARS = 2000;
 
 export const MAX_FINDINGS = 300;
 export const MAX_CITATIONS = 6;
@@ -483,6 +491,10 @@ export const FindingsResponseSchema = z.object({
   schemaVersion: SchemaVersion,
   findings: z.array(AcceptedFindingSchema).max(MAX_LIST_ENTRIES),
   badges: z.array(NodeBadgeSchema).max(MAX_LIST_ENTRIES),
+  /** User triage of these findings (H4; absent from older servers). */
+  triage: z.lazy(() => z.array(TriageEntrySchema).max(MAX_LIST_ENTRIES)).optional(),
+  /** The shipped rubric rules the findings cite (statement + source). */
+  rules: z.lazy(() => z.array(RubricRuleSchema).max(MAX_LIST_ENTRIES)).optional(),
 });
 
 // --- Manifest, triage, config --------------------------------------------------
@@ -515,18 +527,57 @@ export const ManifestSchema = z.object({
   partsCovered: PartIndexList,
 });
 
+export const TriageEntrySchema = z.object({
+  findingId: Sha256,
+  state: z.enum(TRIAGE_STATES),
+  note: z.string().max(MAX_NOTE_CHARS).optional(),
+  at: IsoDateTime,
+});
+
+/** `.skills-visualizer/triage.json`: one entry per finding id the user triaged. */
 export const TriageSchema = z.object({
   schemaVersion: SchemaVersion,
-  entries: z
-    .array(
-      z.object({
-        findingId: Sha256,
-        state: z.enum(TRIAGE_STATES),
-        note: z.string().max(2000).optional(),
-        at: IsoDateTime,
-      }),
-    )
-    .max(MAX_LIST_ENTRIES),
+  entries: z.array(TriageEntrySchema).max(MAX_LIST_ENTRIES),
+});
+
+/** `POST /api/triage` body: one action on one finding (`note` sets or clears the note). */
+export const TriageRequestSchema = z
+  .object({
+    findingId: Sha256,
+    action: z.enum(TRIAGE_ACTIONS),
+    note: z.string().max(MAX_NOTE_CHARS).optional(),
+  })
+  .strict();
+
+/** A shipped rubric rule as the viewer shows it (trusted text: it ships with the tool). */
+export const RubricRuleSchema = z.object({
+  /** `rubric/rule@version`, as findings cite it. */
+  ref: z.string().max(200),
+  title: z.string().max(200),
+  statement: z.string().max(4000),
+  /** Vendor doc URL from the rule's `Source` line; the viewer links it only via `safeHref`. */
+  source: z.string().max(2000).optional(),
+});
+
+/**
+ * `GET /api/status` (H4 minimal; H5 extends it with more fields, never renames these):
+ * the last analysis against the served scan.
+ */
+export const StatusResponseSchema = z.object({
+  schemaVersion: SchemaVersion,
+  /** `never`: no analysis stored; `stale`: a file or finding changed since; else `fresh`. */
+  state: z.enum(['never', 'fresh', 'stale']),
+  analyzedAt: IsoDateTime.optional(),
+  packetId: Sha256.optional(),
+  runs: Count,
+  /** Repo paths compared with the manifest (capped lists; counts are exact). */
+  added: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
+  changed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
+  removed: z.array(RepoPathStringSchema).max(MAX_LIST_ENTRIES),
+  counts: z.object({ added: Count, changed: Count, removed: Count }),
+  findings: z.object({ total: Count, stale: Count, dismissed: Count }),
+  /** Commands that refresh the analysis (the host then re-reads the packet and submits). */
+  rerun: z.array(z.string().max(500)).max(8),
 });
 
 /** `.skills-visualizer/config.json` (optional, committed). */
@@ -574,6 +625,11 @@ export type AcceptedFinding = z.infer<typeof AcceptedFindingSchema>;
 export type AcceptedFindings = z.infer<typeof AcceptedFindingsSchema>;
 export type Manifest = z.infer<typeof ManifestSchema>;
 export type Triage = z.infer<typeof TriageSchema>;
+export type TriageEntry = z.infer<typeof TriageEntrySchema>;
+export type TriageAction = (typeof TRIAGE_ACTIONS)[number];
+export type TriageRequest = z.infer<typeof TriageRequestSchema>;
+export type RubricRule = z.infer<typeof RubricRuleSchema>;
+export type StatusResponse = z.infer<typeof StatusResponseSchema>;
 export type AnalysisConfig = z.infer<typeof AnalysisConfigSchema>;
 export type RunRejectionReason = (typeof RUN_REJECTION_REASONS)[number];
 export type FindingRejectionReason = (typeof FINDING_REJECTION_REASONS)[number];

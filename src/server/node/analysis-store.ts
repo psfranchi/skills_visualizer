@@ -50,7 +50,11 @@ import {
   RunRecordSchema,
   type RunRejectionReason,
   SafeIdSchema,
+  type Triage,
+  type TriageRequest,
+  TriageSchema,
 } from '../../analysis/schema';
+import { applyTriage, emptyTriage } from '../../analysis/triage';
 import { validateFindings } from '../../analysis/validate';
 import { type RepoPath, sha256Hex } from '../../core';
 
@@ -60,6 +64,8 @@ export const PACKET_DIR = 'packet';
 export const RESULTS_DIR = 'results';
 /** Host inbox (`findings/inbox/<runId>.json`) and per-run records (`findings/rejected-<runId>.json`). */
 export const FINDINGS_DIR = 'findings';
+/** User triage (H4): `.skills-visualizer/triage.json`, replaced atomically per change. */
+export const TRIAGE_FILE = 'triage.json';
 type GenerationLink = typeof PACKET_DIR | typeof RESULTS_DIR;
 /** Generation directories that a live link may point to. */
 const GENERATION: Record<GenerationLink, RegExp> = {
@@ -642,5 +648,69 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
     };
   } finally {
     await release();
+  }
+}
+
+// --- Triage (H4) -------------------------------------------------------------------
+
+export type TriageRead = { state: 'ok'; triage: Triage } | { state: 'unreadable' };
+
+/**
+ * `.skills-visualizer/triage.json` (regular file, no symlink, size-capped). Absent (or no state
+ * directory yet) reads as empty; a file that exists but does not parse is `unreadable`.
+ */
+export async function readTriage(root: string): Promise<TriageRead> {
+  const realRoot = await realpath(root);
+  const file = path.join(realRoot, STATE_DIR, TRIAGE_FILE);
+  if (await missing(path.join(realRoot, STATE_DIR))) return { state: 'ok', triage: emptyTriage() };
+  const state = await StateDir.open(root, false);
+  if (!state) return { state: 'unreadable' };
+  if (await missing(file)) return { state: 'ok', triage: emptyTriage() };
+  const text = await state.readSmallFile(file);
+  if (text === null) return { state: 'unreadable' };
+  try {
+    const parsed = TriageSchema.safeParse(JSON.parse(text));
+    return parsed.success ? { state: 'ok', triage: parsed.data } : { state: 'unreadable' };
+  } catch {
+    return { state: 'unreadable' };
+  }
+}
+
+/** Triage writes per real root, run one after another (read-modify-write). */
+const triageQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Applies one triage action and replaces `triage.json` atomically (temp file in the verified
+ * state directory, renamed over it). Writes in one process are serialized. Refuses (throws)
+ * when the stored file exists but is unreadable, so it is never silently replaced.
+ */
+export async function updateTriage(
+  root: string,
+  request: TriageRequest,
+  options: { now?: string; liveIds?: ReadonlySet<string> } = {},
+): Promise<Triage> {
+  const realRoot = await realpath(root);
+  const previous = triageQueues.get(realRoot) ?? Promise.resolve();
+  const run = previous
+    .catch(() => {})
+    .then(async () => {
+      const read = await readTriage(realRoot);
+      if (read.state !== 'ok') {
+        throw new Error('triage.json is unreadable; refusing to overwrite it');
+      }
+      const next = TriageSchema.parse(
+        applyTriage(read.triage, request, options.now ?? new Date().toISOString(), options.liveIds),
+      );
+      await ensureStateDir(realRoot);
+      const state = await StateDir.open(realRoot, true);
+      if (!state) throw new Error('could not open the state directory');
+      await replaceFile(state, path.join(state.dir, TRIAGE_FILE), `${JSON.stringify(next)}\n`);
+      return next;
+    });
+  triageQueues.set(realRoot, run);
+  try {
+    return await run;
+  } finally {
+    if (triageQueues.get(realRoot) === run) triageQueues.delete(realRoot);
   }
 }

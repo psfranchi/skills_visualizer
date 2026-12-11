@@ -4,7 +4,11 @@ import {
   ContextMatrixResponseSchema,
   ContextResponseSchema,
   FindingsResponseSchema,
+  StatusResponseSchema,
+  type TriageEntry,
+  type TriageRequest,
 } from '../analysis/schema';
+import { applyTriage, emptyTriage } from '../analysis/triage';
 import {
   type AgentGraph,
   AgentGraphSchema,
@@ -514,11 +518,152 @@ describe('AI findings (H3, read-only)', () => {
   it('works without a findings service and keeps auth on the new routes', async () => {
     const fake = fakeServices(repoFiles(), 'local:repo');
     const body = await (await get(createApp(fake.services), '/api/findings')).json();
-    expect(body).toEqual({ schemaVersion: 1, findings: [], badges: [] });
+    expect(body).toEqual({ schemaVersion: 1, findings: [], badges: [], triage: [], rules: [] });
     const locked = createApp(fake.services, { auth: { token: 't'.repeat(43) } });
     expect((await get(locked, '/api/findings')).status).toBe(401);
     expect((await get(locked, '/api/graph?annotations=1')).status).toBe(401);
     expect((await get(locked, '/api/context/matrix')).status).toBe(401);
     expect((await get(locked, '/api/context?client=claude')).status).toBe(401);
+    expect((await get(locked, '/api/status')).status).toBe(401);
+    const triage = { findingId: '1'.repeat(64), action: 'dismiss' };
+    expect((await send(locked, 'POST', '/api/triage', triage)).status).toBe(401);
+  });
+});
+
+describe('triage and status (H4)', () => {
+  const ID = '1'.repeat(64);
+
+  async function withTriage() {
+    const fake = fakeServices(repoFiles(), 'local:repo');
+    const graph = await scan(fake.source);
+    const node = graph.nodes.find((n) => n.source && n.kind === 'instruction');
+    if (!node?.source) throw new Error('fixture needs an instruction');
+    const finding: AcceptedFinding = {
+      id: ID,
+      kind: 'unclear-activation',
+      severity: 'info',
+      title: 't',
+      rationale: 'r',
+      clients: ['codex'],
+      rubricRefs: ['cross-client/unclear-or-dangling@1'],
+      confidence: 0.5,
+      validatedAt: '2026-12-11T10:00:00.000Z',
+      runIds: ['run-1'],
+      hosts: ['claude'],
+      state: 'current',
+      citations: [
+        {
+          path: node.source.path,
+          contentHash: node.source.contentHash,
+          quote: 'x',
+          role: 'a',
+          nodeId: node.id,
+          start: { offset: 0, line: 1, column: 1 },
+          end: { offset: 1, line: 1, column: 2 },
+        },
+      ],
+    };
+    let entries: TriageEntry[] = [];
+    const writes: TriageRequest[] = [];
+    fake.services.findings = async () => [finding];
+    fake.services.rubricRules = async () => [
+      {
+        ref: 'cross-client/unclear-or-dangling@1',
+        title: 'unclear-or-dangling',
+        statement: 's',
+        source: 'https://agentskills.io/specification',
+      },
+      { ref: 'cross-client/other@1', title: 'other', statement: 'not cited' },
+    ];
+    fake.services.triage = async () => entries;
+    fake.services.updateTriage = async (request) => {
+      writes.push(request);
+      entries = applyTriage(
+        { ...emptyTriage(), entries },
+        request,
+        '2026-12-11T11:00:00.000Z',
+      ).entries;
+      return entries;
+    };
+    fake.services.manifest = async () => ({
+      schemaVersion: 1,
+      toolVersion: '0.0.0',
+      analyzedAt: '2026-12-11T10:00:00.000Z',
+      packetId: 'a'.repeat(64),
+      runIds: ['run-1'],
+      rubrics: [],
+      configHash: 'b'.repeat(64),
+      files: [
+        { path: node.source?.path ?? '', contentHash: 'c'.repeat(64), inclusion: 'full' },
+        { path: 'gone.md', contentHash: 'c'.repeat(64), inclusion: 'full' },
+      ],
+      partsCovered: [0],
+    });
+    return { app: createApp(fake.services), writes, node };
+  }
+
+  it('POST /api/triage dismisses a served finding; GET /api/findings returns triage and cited rules', async () => {
+    const { app, writes } = await withTriage();
+    const res = await send(app, 'POST', '/api/triage', { findingId: ID, action: 'dismiss' });
+    expect(res.status).toBe(200);
+    expect(writes).toEqual([{ findingId: ID, action: 'dismiss' }]);
+    const body = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(body.triage).toEqual([expect.objectContaining({ findingId: ID, state: 'dismissed' })]);
+    expect(body.rules?.map((r) => r.ref)).toEqual(['cross-client/unclear-or-dangling@1']);
+  });
+
+  it.each([
+    ['unknown finding', { findingId: '2'.repeat(64), action: 'dismiss' }, 404],
+    ['bad action', { findingId: ID, action: 'delete' }, 400],
+    ['extra keys', { findingId: ID, action: 'dismiss', path: 'AGENTS.md' }, 400],
+    ['control characters in the note', { findingId: ID, action: 'note', note: 'a\u0007b' }, 400],
+    ['an oversized note', { findingId: ID, action: 'note', note: 'x'.repeat(2001) }, 400],
+  ])('POST /api/triage rejects %s', async (_name, body, status) => {
+    const { app, writes } = await withTriage();
+    expect((await send(app, 'POST', '/api/triage', body)).status).toBe(status);
+    expect(writes).toEqual([]);
+  });
+
+  it('POST /api/triage is CSRF-guarded and size-capped', async () => {
+    const { app, writes } = await withTriage();
+    const body = { findingId: ID, action: 'accept' };
+    expect(
+      (await send(app, 'POST', '/api/triage', body, { origin: 'http://evil.example' })).status,
+    ).toBe(403);
+    expect(
+      (await send(app, 'POST', '/api/triage', body, { 'sec-fetch-site': 'cross-site' })).status,
+    ).toBe(403);
+    expect(
+      (await send(app, 'POST', '/api/triage', body, { 'content-type': 'text/plain' })).status,
+    ).toBe(415);
+    const big = { ...body, note: 'x'.repeat(20 * 1024) };
+    expect((await send(app, 'POST', '/api/triage', big)).status).toBe(413);
+    expect(writes).toEqual([]);
+  });
+
+  it('POST /api/triage answers 501 without a triage service', async () => {
+    const fake = fakeServices(repoFiles(), 'local:repo');
+    const app = createApp(fake.services);
+    const res = await send(app, 'POST', '/api/triage', { findingId: ID, action: 'accept' });
+    expect(res.status).toBe(501);
+  });
+
+  it('GET /api/status compares the manifest with the scan', async () => {
+    const { app, node } = await withTriage();
+    const body = StatusResponseSchema.parse(await (await get(app, '/api/status')).json());
+    expect(body.state).toBe('stale');
+    expect(body.changed).toEqual([node.source?.path]);
+    expect(body.removed).toEqual(['gone.md']);
+    expect(body.counts.added).toBeGreaterThan(0);
+    expect(body.findings).toEqual({ total: 1, stale: 0, dismissed: 0 });
+    expect(body.rerun[0]).toContain('analyze prepare --changed-only');
+  });
+
+  it('GET /api/status is `never` without an analysis', async () => {
+    const fake = fakeServices(repoFiles(), 'local:repo');
+    const body = StatusResponseSchema.parse(
+      await (await get(createApp(fake.services), '/api/status')).json(),
+    );
+    expect(body).toMatchObject({ state: 'never', runs: 0, added: [] });
   });
 });

@@ -24,8 +24,10 @@ import {
   readBaseline,
   readManifest,
   readPacketIndex,
+  readTriage,
   type SubmitOptions,
   submitFindings,
+  updateTriage,
   writePacket,
 } from './analysis-store';
 
@@ -150,6 +152,49 @@ describe('submitFindings', () => {
       ...extra,
     });
   }
+
+  it('keeps a dismissal across a re-run (stable finding id, triage outside results)', async () => {
+    const packet = await packetFor(AGENTS);
+    await writePacket(root, packet);
+    await submit(await inbox(packet, 'run-1', ['Always use npm.']));
+    const [finding] = await stored();
+    if (!finding) throw new Error('no finding');
+    await updateTriage(root, { findingId: finding.id, action: 'dismiss' });
+    await updateTriage(root, { findingId: finding.id, action: 'note', note: 'intended' });
+    // Re-run: prepare again (same bytes) and the host reports the same finding.
+    await writePacket(root, await packetFor(AGENTS));
+    const again = await submit(await inbox(packet, 'run-2', ['Always use npm.'], 'codex'));
+    expect(again).toMatchObject({ ok: true, updated: 1, total: 1 });
+    expect((await stored()).map((f) => f.id)).toEqual([finding.id]);
+    const triage = await readTriage(root);
+    expect(triage).toMatchObject({
+      state: 'ok',
+      triage: { entries: [{ findingId: finding.id, state: 'dismissed', note: 'intended' }] },
+    });
+    expect((await lstat(path.join(state(), 'triage.json'))).mode & 0o077).toBe(0);
+  });
+
+  it('reads absent triage as empty and refuses to replace an unreadable one', async () => {
+    expect(await readTriage(root)).toEqual({
+      state: 'ok',
+      triage: { schemaVersion: 1, entries: [] },
+    });
+    await writePacket(root, await packetFor(AGENTS));
+    await writeFile(path.join(state(), 'triage.json'), '{broken');
+    expect(await readTriage(root)).toEqual({ state: 'unreadable' });
+    await expect(
+      updateTriage(root, { findingId: 'a'.repeat(64), action: 'dismiss' }),
+    ).rejects.toThrow(/unreadable/);
+    expect(await readFile(path.join(state(), 'triage.json'), 'utf8')).toBe('{broken');
+  });
+
+  it('serializes concurrent triage writes (no lost update)', async () => {
+    await writePacket(root, await packetFor(AGENTS));
+    const ids = ['a', 'b', 'c', 'd'].map((c) => c.repeat(64));
+    await Promise.all(ids.map((id) => updateTriage(root, { findingId: id, action: 'accept' })));
+    const read = await readTriage(root);
+    expect(read.state === 'ok' && read.triage.entries.map((e) => e.findingId).sort()).toEqual(ids);
+  });
 
   it('publishes accepted findings and the manifest as one generation, records each attempt', async () => {
     const packet = await packetFor(AGENTS);
