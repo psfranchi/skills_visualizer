@@ -6,11 +6,57 @@ export interface NavBox {
   y: number;
 }
 
-/** Reading order for roving focus: top to bottom, then left to right (rows within 25 px). */
+/** Nodes whose centres are within this many pixels of a row's first node share the row. */
+export const ROW_BAND = 25;
+
+/**
+ * Reading order for roving focus: rows top to bottom, then left to right within a row. Rows are
+ * bucketed first (a row starts at the topmost remaining node and takes every node within
+ * {@link ROW_BAND} of it), so the order is a consistent total order even when bands overlap.
+ */
 export function readingOrder(boxes: readonly NavBox[]): string[] {
-  return [...boxes]
-    .sort((a, b) => (Math.abs(a.y - b.y) > 25 ? a.y - b.y : a.x - b.x || a.id.localeCompare(b.id)))
-    .map((b) => b.id);
+  const byY = [...boxes].sort((a, b) => a.y - b.y || a.x - b.x || a.id.localeCompare(b.id));
+  const order: string[] = [];
+  let i = 0;
+  while (i < byY.length) {
+    const top = (byY[i] as NavBox).y;
+    let j = i;
+    while (j < byY.length && (byY[j] as NavBox).y - top <= ROW_BAND) j++;
+    const row = byY.slice(i, j).sort((a, b) => a.x - b.x || a.id.localeCompare(b.id));
+    for (const box of row) order.push(box.id);
+    i = j;
+  }
+  return order;
+}
+
+export interface NestedNavBox extends NavBox {
+  /** Enclosing cluster id (null at the top level). */
+  parent: string | null;
+}
+
+/**
+ * Reading order with clusters: each level is read in {@link readingOrder}, and a cluster's
+ * contents follow its header right away, so arrow keys walk one cluster before the next.
+ */
+export function nestedReadingOrder(boxes: readonly NestedNavBox[]): string[] {
+  const byParent = new Map<string | null, NestedNavBox[]>();
+  for (const box of boxes) {
+    const list = byParent.get(box.parent) ?? [];
+    list.push(box);
+    byParent.set(box.parent, list);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | null) => {
+    for (const id of readingOrder(byParent.get(parent) ?? [])) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (byParent.has(id)) walk(id);
+    }
+  };
+  walk(null);
+  return out;
 }
 
 /** Next focused id for a key, or null when the key does not move focus. Clamps at the ends. */

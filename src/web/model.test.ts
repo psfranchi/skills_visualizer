@@ -8,7 +8,9 @@ import {
   incidentEdges,
   inferredOnlyNodeIds,
   listedNodes,
+  nodeDiagnosticCounts,
   nodeSeverities,
+  revealFilters,
   safeHref,
   searchMatches,
   sourceDisplay,
@@ -193,6 +195,15 @@ describe('diagnostics', () => {
     expect(worst.get('rule:r')).toBe('warning');
     expect(nodeSeverities(graph, new Set(['info'])).get('skill:a')).toBe('info');
   });
+
+  it('counts diagnostics per node at the shown severities', () => {
+    const counts = nodeDiagnosticCounts(graph, defaultFilters().severities);
+    expect(counts.get('skill:a')).toBe(1);
+    expect(counts.get('rule:r')).toBe(1);
+    expect(nodeDiagnosticCounts(graph, new Set(['info', 'warning', 'error'])).get('skill:a')).toBe(
+      2,
+    );
+  });
 });
 
 describe('incidentEdges', () => {
@@ -310,5 +321,21 @@ describe('structureKey', () => {
     const key = structureKey(visibleGraph(small, base));
     expect(structureKey(visibleGraph(small, { ...base, showInferred: true }))).not.toBe(key);
     expect(structureKey(visibleGraph(small, { ...base, kinds: new Set(['skill']) }))).not.toBe(key);
+  });
+});
+
+describe('revealFilters', () => {
+  it('adds the kind and widens the engine filter of a hidden node; keeps visible ones as is', () => {
+    const filters = {
+      ...defaultFilters(),
+      kinds: new Set<NodeKind>(['rule']),
+      engines: new Set(['codex' as const]),
+    };
+    const next = revealFilters(graph, filters, 'skill:a');
+    expect(visibleGraph(graph, next).nodeIds.has('skill:a')).toBe(true);
+    expect([...next.kinds].sort()).toEqual(['rule', 'skill']);
+    const shown = defaultFilters();
+    expect(revealFilters(graph, shown, 'skill:a')).toBe(shown);
+    expect(revealFilters(graph, shown, 'nope')).toBe(shown);
   });
 });

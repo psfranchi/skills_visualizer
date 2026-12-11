@@ -62,10 +62,18 @@ export interface NodeGeometry {
   caption: (Point & { anchor: 'start' | 'middle' }) | null;
   /** Maximum label characters that fit. */
   maxChars: number;
+  /**
+   * Enlarged-name placement (zoomed out, caption and engine badge hidden): start x and the
+   * characters that fit at scale 1 across the shape's usable width.
+   */
+  /** Enlarged name: start, a character estimate, and the width (graph units) it must fit. */
+  wide: { x: number; maxChars: number; width: number };
   compact: boolean;
 }
 
 const CHAR_PX = 6.6;
+/** Enlarged names are bare lowercase file names: a tighter average width than mixed labels. */
+const WIDE_CHAR_PX = 6.2;
 const f = (n: number) => String(Math.round(n * 100) / 100);
 
 function roundedRect(x0: number, y0: number, x1: number, y1: number, r: number): string {
@@ -222,6 +230,13 @@ export function nodeGeometry(kind: NodeKind, w: number, h: number, badge = false
       label: { x: labelX, y: 0, anchor: 'start' },
       caption: null,
       maxChars: Math.max(4, Math.floor((x1 + 4 - labelX) / CHAR_PX)),
+      // Zoomed out, a compact name may use most of the column gap (the next column starts with
+      // its mark, so the measured name never reaches the neighbour's text).
+      wide: {
+        x: labelX,
+        maxChars: Math.max(4, Math.floor((x1 + 12 - labelX) / WIDE_CHAR_PX)),
+        width: x1 + 12 - labelX,
+      },
       compact: true,
     };
   }
@@ -241,6 +256,11 @@ export function nodeGeometry(kind: NodeKind, w: number, h: number, badge = false
     label: { x: textX, y: ring.y - 6, anchor: 'start' },
     caption: { x: textX, y: ring.y + 9, anchor: 'start' },
     maxChars: Math.max(4, Math.floor((right - textX) / CHAR_PX)),
+    wide: {
+      x: left + (hexagon ? 14 : 10),
+      maxChars: Math.max(4, Math.floor((x1 - left - (hexagon ? 24 : 20)) / WIDE_CHAR_PX)),
+      width: x1 - left - (hexagon ? 24 : 20),
+    },
     compact: false,
   };
 }
@@ -370,6 +390,23 @@ export function shapeAnchor(kind: NodeKind, w: number, h: number): ShapeAnchor {
         ],
       };
     }
+    case 'folder': {
+      // Follows the recessed top: the tab sits on the left, the body top is `tabH` lower.
+      const tab = Math.min(48, w * 0.35);
+      const tabH = 6;
+      const top = y0 + tabH;
+      return {
+        origin,
+        polygon: [
+          { x: x0, y: y0 },
+          { x: x0 + tab - tabH, y: y0 },
+          { x: x0 + tab, y: top },
+          { x: x1, y: top },
+          { x: x1, y: y1 },
+          { x: x0, y: y1 },
+        ],
+      };
+    }
     case 'socket':
     case 'plug': {
       const left = x0 + (shape === 'plug' ? 8 : 0);
@@ -452,6 +489,36 @@ export function clipRoute(
   const first = middle[0] ?? b.origin;
   const last = middle[middle.length - 1] ?? a.origin;
   return [boundaryPoint(a, first), ...middle, boundaryPoint(b, last)];
+}
+
+/**
+ * Straight route between a drawn node and a fixed point (an edge whose other end is hidden in a
+ * collapsed cluster): starts on the node's outline. `nodeIsSource` keeps the edge direction.
+ */
+export function routeToPoint(node: PlacedNode, point: Point, nodeIsSource: boolean): Point[] {
+  const start = boundaryPoint(placedAnchor(node), point);
+  return nodeIsSource ? [start, point] : [point, start];
+}
+
+/**
+ * Self-loop drawn on the rendered shape: leaves the outline's top a little left of the anchor
+ * origin, arcs above it, and returns a little right of it (so loops on compact marks touch the
+ * mark, not the empty layout box). `index` stacks several loops on one node.
+ */
+export function selfLoopOnShape(node: PlacedNode, index = 0): Point[] {
+  const anchor = placedAnchor(node);
+  const compact = COMPACT.has(KIND_SHAPE[node.kind]);
+  const spread = compact
+    ? nodeGeometry(node.kind, node.box.w, node.box.h).ring.r * 0.7
+    : node.box.w / 4;
+  const topAt = (x: number): Point => {
+    const from = { x, y: anchor.origin.y };
+    return boundaryPoint({ origin: from, polygon: anchor.polygon }, { x, y: from.y - 1 });
+  };
+  const start = topAt(anchor.origin.x - spread);
+  const end = topAt(anchor.origin.x + spread);
+  const peak = Math.min(start.y, end.y) - (compact ? 14 : 20) - 10 * index;
+  return [start, { x: start.x, y: peak }, { x: end.x, y: peak }, end];
 }
 
 /** `translate(x,y)` of an SVG transform attribute, or null. */

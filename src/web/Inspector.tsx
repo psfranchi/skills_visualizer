@@ -31,6 +31,9 @@ interface InspectorProps {
   severities: ReadonlySet<Severity>;
   visibleEdgeIds: ReadonlySet<string>;
   canEdit: boolean;
+  /** The selected node has a user-pinned position. */
+  pinned?: boolean;
+  onUnpin?(id: string): void;
   onSelect(id: string): void;
   onGraphApplied(graph: AgentGraph): void;
 }
@@ -258,6 +261,8 @@ export function Inspector({
   severities,
   visibleEdgeIds,
   canEdit,
+  pinned = false,
+  onUnpin,
   onSelect,
   onGraphApplied,
 }: InspectorProps) {
@@ -309,6 +314,14 @@ export function Inspector({
           </span>
         )}{' '}
         <code>{node.id}</code>
+        {pinned && onUnpin && (
+          <>
+            {' '}
+            <button type="button" className="link small" onClick={() => onUnpin(node.id)}>
+              Unpin position
+            </button>
+          </>
+        )}
       </p>
       {instructionPath && instructionPath.length > 1 && (
         <p className="instruction-path">

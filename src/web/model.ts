@@ -122,6 +122,21 @@ export function visibleGraph(graph: AgentGraph, filters: Filters): VisibleGraph 
   return { nodeIds, edgeIds };
 }
 
+/**
+ * Filters that also show `nodeId` (palette jump to a filtered-out file): adds its kind, widens
+ * the engine filter, and shows inferred edges when only those connect it. Same object when it
+ * is already visible.
+ */
+export function revealFilters(graph: AgentGraph, filters: Filters, nodeId: string): Filters {
+  const node = graph.nodes.find((n) => n.id === nodeId);
+  if (!node || visibleGraph(graph, filters).nodeIds.has(nodeId)) return filters;
+  const next: Filters = { ...filters };
+  if (!next.kinds.has(node.kind)) next.kinds = new Set([...next.kinds, node.kind]);
+  if (!nodeMatchesEngineFilter(node, next.engines)) next.engines = 'all';
+  if (!visibleGraph(graph, next).nodeIds.has(nodeId)) next.showInferred = true;
+  return next;
+}
+
 /** Case-insensitive match on name, id, and source path; null when the query is blank. */
 export function searchMatches(nodes: readonly AgentNode[], query: string): Set<string> | null {
   const needle = query.trim().toLowerCase();
@@ -228,6 +243,23 @@ export function nodeSeverities(
     if (!current || SEVERITY_RANK[d.severity] > SEVERITY_RANK[current]) worst.set(id, d.severity);
   }
   return worst;
+}
+
+/** Number of diagnostics per node id at the shown severities (same attribution as `nodeSeverities`). */
+export function nodeDiagnosticCounts(
+  graph: AgentGraph,
+  severities: ReadonlySet<Severity>,
+): Map<string, number> {
+  const byPath = new Map<string, string>();
+  for (const node of graph.nodes) {
+    if (node.source && !byPath.has(node.source.path)) byPath.set(node.source.path, node.id);
+  }
+  const counts = new Map<string, number>();
+  for (const d of filterDiagnostics(graph.diagnostics, severities)) {
+    const id = d.nodeId ?? (d.path === undefined ? undefined : byPath.get(d.path));
+    if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
 }
 
 export function incidentEdges(

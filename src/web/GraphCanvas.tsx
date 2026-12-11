@@ -1,25 +1,140 @@
-import { select, type ZoomBehavior, zoom, zoomIdentity } from 'd3';
-import { useEffect, useRef } from 'react';
+import { select, type ZoomBehavior, type ZoomTransform, zoom, zoomIdentity } from 'd3';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import type { ClusteredLayout } from '../layout';
 import { fitTransform, needsPan } from './graph-nav';
-import { layoutBounds, type RenderCallbacks, type RenderInput, renderGraph } from './graph-render';
-import { EDGE_LABEL_ZOOM, motionDuration } from './theme';
+import {
+  applyLabelScale,
+  layoutBounds,
+  type RenderCallbacks,
+  type RenderInput,
+  renderGraph,
+} from './graph-render';
+import { HOVER_CARD_ID } from './HoverCard';
+import { Minimap, type ViewStore, viewStore } from './Minimap';
+import { inverseScale, labelScale, ZOOM_LEVELS, zoomLevel } from './semantic-zoom';
+import { motionDuration } from './theme';
+import { boundViewport } from './url-state';
+
+/** Graph-space centre and scale: independent of the canvas size, so it survives in a URL. */
+export interface Viewport {
+  k: number;
+  cx: number;
+  cy: number;
+}
+
+export type CameraTarget =
+  | { type: 'fit' }
+  | { type: 'view'; view: Viewport }
+  /** Zoom to scale `k` around the current centre. */
+  | { type: 'scale'; k: number }
+  | { type: 'node'; id: string };
+
+export interface Camera {
+  /** Changing the token moves the camera to `target`. */
+  token: number;
+  target: CameraTarget;
+}
+
+export interface HoverAnchor {
+  id: string;
+  /** Node rectangle in canvas (container) pixels. */
+  rect: { left: number; top: number; right: number; bottom: number };
+  /** Opened by keyboard focus (no pointer to keep it open). */
+  byFocus: boolean;
+  /** Canvas (container) size in pixels. */
+  frame: { width: number; height: number };
+}
 
 interface GraphCanvasProps extends RenderInput, RenderCallbacks {
-  /** Changing this value fits the graph into view. */
-  fitToken: number;
+  layout: ClusteredLayout;
+  camera: Camera;
+  /**
+   * After each zoom / pan: the viewport, or null when the view is the automatic fit.
+   * `debounce` is set for the moves of a minimap drag (persisted when the drag ends).
+   */
+  onViewportChange?(view: Viewport | null, debounce?: boolean): void;
+  renderHoverCard?(anchor: HoverAnchor, keepOpen: (open: boolean) => void): ReactNode;
 }
+
+/** Cluster titles grow at most this much when zoomed out (they must fit the header band). */
+const MAX_TITLE_SCALE = 3;
+const MIN_SCALE = 0.05;
+const MAX_SCALE = 4;
+const NODE_FOCUS_SCALE = 1.6;
+const HOVER_OPEN_MS = 280;
+const HOVER_CLOSE_MS = 180;
 
 function motion(): number {
   return motionDuration(window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 
-/** React owns the `<svg>` and marker defs; D3 owns the inner `<g>` (joins, zoom, drag). */
-export function GraphCanvas({ fitToken, onSelect, onPin, ...input }: GraphCanvasProps) {
+function toViewport(t: ZoomTransform, width: number, height: number): Viewport {
+  return { k: t.k, cx: (width / 2 - t.x) / t.k, cy: (height / 2 - t.y) / t.k };
+}
+
+/**
+ * React owns the `<svg>`, marker defs and the overlays (zoom buttons, minimap, hover card); D3
+ * owns the inner `<g>` (joins, zoom, drag). The zoom scale drives semantic zoom: the root gets
+ * `zoom-far` / `zoom-mid` / `zoom-close` and `--inv-k` (screen-constant cluster titles).
+ */
+export function GraphCanvas({
+  camera,
+  onViewportChange,
+  renderHoverCard,
+  onSelect,
+  onPin,
+  onToggleCluster,
+  onNodeAction,
+  ...input
+}: GraphCanvasProps) {
+  const containerRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const rootRef = useRef<SVGGElement>(null);
   const zoomRef = useRef<ZoomBehavior<SVGSVGElement, unknown> | null>(null);
-  /** Keyboard focus on a node that is off screen (or clipped) pans it into view. */
-  const onFocusNode = (_id: string, center: { x: number; y: number }, element: SVGGElement) => {
+  const [store] = useState<ViewStore>(viewStore);
+  const [hover, setHover] = useState<HoverAnchor | null>(null);
+  const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const viewportCb = useRef(onViewportChange);
+  viewportCb.current = onViewportChange;
+  /** The last programmatic move was a fit: the URL keeps no zoom for it (fit is the default). */
+  const fitted = useRef(false);
+  /** Set while a minimap drag move runs (its zoom events are debounced, not persisted). */
+  const minimapMove = useRef(false);
+
+  const clearHoverTimer = useCallback(() => {
+    if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
+    hoverTimer.current = null;
+  }, []);
+  const anchorFor = useCallback((id: string, element: Element, byFocus: boolean) => {
+    const frame = containerRef.current?.getBoundingClientRect();
+    const box = element.getBoundingClientRect();
+    if (!frame) return null;
+    return {
+      id,
+      byFocus,
+      frame: { width: frame.width, height: frame.height },
+      rect: {
+        left: box.left - frame.left,
+        top: box.top - frame.top,
+        right: box.right - frame.left,
+        bottom: box.bottom - frame.top,
+      },
+    };
+  }, []);
+  /** Hover card stays open while the pointer is over it (`keepOpen(true)`). */
+  const keepOpen = useCallback(
+    (open: boolean) => {
+      clearHoverTimer();
+      if (!open) hoverTimer.current = setTimeout(() => setHover(null), HOVER_CLOSE_MS);
+    },
+    [clearHoverTimer],
+  );
+
+  /** Keyboard focus on an item (node or cluster header) that is off screen pans it into view. */
+  const panIntoView = (center: { x: number; y: number }, element: Element) => {
+    // Only keyboard focus pans: a click focuses too, and panning would move the target away
+    // from under the pointer before the click lands.
+    if (!document.activeElement?.matches(':focus-visible')) return;
     const svg = svgRef.current;
     const behavior = zoomRef.current;
     if (!svg || !behavior) return;
@@ -39,75 +154,298 @@ export function GraphCanvas({ fitToken, onSelect, onPin, ...input }: GraphCanvas
       select(svg).call(behavior.translateTo, center.x, center.y);
     }
   };
-  const callbacks = useRef<RenderCallbacks>({ onSelect, onPin, onFocusNode });
-  callbacks.current = { onSelect, onPin, onFocusNode };
+  const onFocusNode: RenderCallbacks['onFocusNode'] = (id, center, element) => {
+    clearHoverTimer();
+    setHover(anchorFor(id, element, true));
+    panIntoView(center, element);
+  };
+  const onFocusCluster: RenderCallbacks['onFocusCluster'] = (_id, center, element) => {
+    clearHoverTimer();
+    setHover(null);
+    panIntoView(center, element);
+  };
+  const onBlurNode = () => setHover((h) => (h?.byFocus ? null : h));
+  /** Node the open timer is running for (pointer moves inside it must not restart the timer). */
+  const pendingHover = useRef<string | null>(null);
+  const onHoverNode: RenderCallbacks['onHoverNode'] = (id, element) => {
+    if (element !== null && (pendingHover.current === id || hover?.id === id)) return;
+    clearHoverTimer();
+    pendingHover.current = null;
+    if (element === null) {
+      hoverTimer.current = setTimeout(() => setHover(null), HOVER_CLOSE_MS);
+      return;
+    }
+    pendingHover.current = id;
+    hoverTimer.current = setTimeout(() => {
+      pendingHover.current = null;
+      setHover(anchorFor(id, element, false));
+    }, HOVER_OPEN_MS);
+  };
+  const callbacks = useRef<RenderCallbacks>({ onSelect, onPin });
+  callbacks.current = {
+    onSelect,
+    onPin,
+    onFocusNode,
+    onBlurNode,
+    onHoverNode,
+    onToggleCluster,
+    onFocusCluster,
+    onNodeAction,
+  };
 
   useEffect(() => {
     const svg = svgRef.current;
     const root = rootRef.current;
     if (!svg || !root) return;
+    let startTransform: ZoomTransform | null = null;
     const behavior = zoom<SVGSVGElement, unknown>()
-      .scaleExtent([0.05, 4])
+      .scaleExtent([MIN_SCALE, MAX_SCALE])
+      .on('start', (event) => {
+        startTransform = event.transform;
+        if (event.sourceEvent) setHover(null);
+      })
       .on('zoom', (event) => {
-        select(root)
-          .attr('transform', event.transform.toString())
-          .classed('zoom-close', event.transform.k >= EDGE_LABEL_ZOOM);
+        const t: ZoomTransform = event.transform;
+        const level = zoomLevel(t.k);
+        const g = select(root).attr('transform', t.toString());
+        for (const l of ZOOM_LEVELS) g.classed(`zoom-${l}`, l === level);
+        g.style('--inv-k', String(Math.min(MAX_TITLE_SCALE, inverseScale(t.k))));
+        applyLabelScale(root, level === 'far' ? 1 : labelScale(t.k));
+        store.set({ ...store.get(), k: t.k, x: t.x, y: t.y });
+      })
+      .on('end', (event) => {
+        // A plain click also starts / ends a zoom gesture; only real movement leaves the fit.
+        const t: ZoomTransform = event.transform;
+        const moved =
+          startTransform === null ||
+          t.k !== startTransform.k ||
+          t.x !== startTransform.x ||
+          t.y !== startTransform.y;
+        if (event.sourceEvent && moved) fitted.current = false;
+        const { width, height } = svg.getBoundingClientRect();
+        viewportCb.current?.(
+          fitted.current ? null : toViewport(event.transform, width, height),
+          minimapMove.current,
+        );
       });
     select(svg).call(behavior).on('dblclick.zoom', null);
     zoomRef.current = behavior;
+    const resize = new ResizeObserver(() => {
+      const { width, height } = svg.getBoundingClientRect();
+      store.set({ ...store.get(), width, height });
+    });
+    resize.observe(svg);
     return () => {
+      resize.disconnect();
       select(svg).on('.zoom', null);
     };
-  }, []);
+  }, [store]);
 
+  const {
+    nodes,
+    edges,
+    layout,
+    clusters,
+    clusterOf,
+    matches,
+    focusIds,
+    selectedId,
+    severities,
+    flowEdgeIds,
+    pinnedIds,
+    diagnosticCounts,
+  } = input;
   useEffect(() => {
-    if (rootRef.current) renderGraph(rootRef.current, input, callbacks);
-  });
+    if (!rootRef.current) return;
+    renderGraph(
+      rootRef.current,
+      {
+        nodes,
+        edges,
+        layout,
+        clusters,
+        clusterOf,
+        matches,
+        focusIds,
+        selectedId,
+        severities,
+        flowEdgeIds,
+        pinnedIds,
+        diagnosticCounts,
+      },
+      callbacks,
+    );
+  }, [
+    nodes,
+    edges,
+    layout,
+    clusters,
+    clusterOf,
+    matches,
+    focusIds,
+    selectedId,
+    severities,
+    flowEdgeIds,
+    pinnedIds,
+    diagnosticCounts,
+  ]);
 
-  const { layout } = input;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: fit only when asked (fitToken), not on every layout change.
+  // A layout change (collapse, rescan, filter) invalidates the hover anchor.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the layout changes.
   useEffect(() => {
+    clearHoverTimer();
+    pendingHover.current = null;
+    setHover(null);
+  }, [layout]);
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+  // The preview describes its node for assistive tech while it is open.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !hover) return;
+    const node = [...root.querySelectorAll<SVGGElement>('g.node[data-node-id]')].find(
+      (el) => el.dataset.nodeId === hover.id,
+    );
+    node?.setAttribute('aria-describedby', HOVER_CARD_ID);
+    return () => node?.removeAttribute('aria-describedby');
+  }, [hover]);
+
+  const transition = (
+    apply: (svg: SVGSVGElement, behavior: ZoomBehavior<SVGSVGElement, unknown>) => void,
+  ) => {
     const svg = svgRef.current;
     const behavior = zoomRef.current;
-    const bounds = layoutBounds(layout);
-    if (!svg || !behavior || !bounds) return;
+    if (svg && behavior) apply(svg, behavior);
+  };
+  const moveTo = (transform: ZoomTransform, isFit = false) =>
+    transition((svg, behavior) => {
+      fitted.current = isFit;
+      const duration = motion();
+      if (duration > 0) {
+        select(svg).transition().duration(duration).call(behavior.transform, transform);
+      } else select(svg).call(behavior.transform, transform);
+    });
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: move only when asked (camera.token), not on every layout change.
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
     const { width, height } = svg.getBoundingClientRect();
+    const target = camera.target;
+    if (target.type === 'view') {
+      // A shared link's centre is bounded to the layout, so a hand-edited fragment cannot move
+      // the camera far off the graph (or overflow the SVG transform).
+      const bounds = layoutBounds(layout);
+      const view = bounds ? boundViewport(target.view, bounds) : target.view;
+      const k = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.k));
+      moveTo(zoomIdentity.translate(width / 2 - view.cx * k, height / 2 - view.cy * k).scale(k));
+      return;
+    }
+    if (target.type === 'scale') {
+      transition((svg, behavior) => {
+        fitted.current = false;
+        const duration = motion();
+        if (duration > 0)
+          select(svg).transition().duration(duration).call(behavior.scaleTo, target.k);
+        else select(svg).call(behavior.scaleTo, target.k);
+      });
+      return;
+    }
+    if (target.type === 'node') {
+      const owner = layout.hiddenIn[target.id];
+      const box = owner === undefined ? layout.nodes[target.id] : layout.clusters[owner];
+      if (!box) return;
+      const k = Math.max(store.get().k, NODE_FOCUS_SCALE);
+      moveTo(zoomIdentity.translate(width / 2 - box.x * k, height / 2 - box.y * k).scale(k));
+      return;
+    }
+    const bounds = layoutBounds(layout);
+    if (!bounds) return;
     const fit = fitTransform(bounds, width, height);
-    const transform = zoomIdentity.translate(fit.x, fit.y).scale(fit.k);
-    const duration = motion();
-    if (duration > 0)
-      select(svg).transition().duration(duration).call(behavior.transform, transform);
-    else select(svg).call(behavior.transform, transform);
-  }, [fitToken]);
+    moveTo(zoomIdentity.translate(fit.x, fit.y).scale(fit.k), true);
+  }, [camera.token]);
+
+  const zoomBy = (factor: number) =>
+    transition((svg, behavior) => {
+      fitted.current = false;
+      const duration = motion();
+      if (duration > 0) select(svg).transition().duration(duration).call(behavior.scaleBy, factor);
+      else select(svg).call(behavior.scaleBy, factor);
+    });
+  const fit = () => {
+    const svg = svgRef.current;
+    const bounds = layoutBounds(layout);
+    if (!svg || !bounds) return;
+    const { width, height } = svg.getBoundingClientRect();
+    const t = fitTransform(bounds, width, height);
+    moveTo(zoomIdentity.translate(t.x, t.y).scale(t.k), true);
+  };
+  const panTo = (x: number, y: number) =>
+    transition((svg, behavior) => {
+      fitted.current = false;
+      minimapMove.current = true;
+      try {
+        select(svg).call(behavior.translateTo, x, y);
+      } finally {
+        minimapMove.current = false;
+      }
+    });
+  /** Minimap released: persist the view it ended on. */
+  const onPanEnd = () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const { k, x, y } = store.get();
+    const { width, height } = svg.getBoundingClientRect();
+    viewportCb.current?.(toViewport(zoomIdentity.translate(x, y).scale(k), width, height), false);
+  };
 
   return (
-    // biome-ignore lint/a11y/useSemanticElements: an <svg> cannot be a <fieldset>; role=group (not img) keeps the node buttons exposed.
-    <svg
-      ref={svgRef}
-      className="graph-canvas"
-      role="group"
-      aria-roledescription="graph"
-      aria-label="Agent configuration graph. Tab to the graph, arrow keys move between nodes, Enter selects."
-    >
-      <defs>
-        {(['arrow', 'arrow-incident', 'arrow-flow'] as const).map((id) => (
-          <marker
-            key={id}
-            id={id}
-            className={id}
-            viewBox="0 0 10 10"
-            refX="9"
-            refY="5"
-            markerWidth="6"
-            markerHeight="6"
-            markerUnits="userSpaceOnUse"
-            orient="auto-start-reverse"
-          >
-            <path d="M 0 0.5 L 10 5 L 0 9.5 z" />
-          </marker>
-        ))}
-      </defs>
-      <g ref={rootRef} />
-    </svg>
+    <div ref={containerRef} className="graph-frame">
+      {/* biome-ignore lint/a11y/useSemanticElements: an <svg> cannot be a <fieldset>; role=group (not img) keeps the node buttons exposed. */}
+      <svg
+        ref={svgRef}
+        className="graph-canvas"
+        role="group"
+        aria-roledescription="graph"
+        aria-label="Agent configuration graph. Tab to the graph, arrow keys move between clusters and nodes, Enter selects a node or toggles a cluster."
+      >
+        <defs>
+          {(['arrow', 'arrow-incident', 'arrow-flow'] as const).map((id) => (
+            <marker
+              key={id}
+              id={id}
+              className={id}
+              viewBox="0 0 10 10"
+              refX="9"
+              refY="5"
+              markerWidth="6"
+              markerHeight="6"
+              markerUnits="userSpaceOnUse"
+              orient="auto-start-reverse"
+            >
+              <path d="M 0 0.5 L 10 5 L 0 9.5 z" />
+            </marker>
+          ))}
+        </defs>
+        <g ref={rootRef} />
+      </svg>
+      <div className="canvas-controls" role="toolbar" aria-label="Zoom">
+        <button type="button" onClick={() => zoomBy(1.4)} aria-label="Zoom in" title="Zoom in">
+          +
+        </button>
+        <button
+          type="button"
+          onClick={() => zoomBy(1 / 1.4)}
+          aria-label="Zoom out"
+          title="Zoom out"
+        >
+          −
+        </button>
+        <button type="button" onClick={fit} aria-label="Fit graph to view" title="Fit">
+          ⤢
+        </button>
+      </div>
+      <Minimap layout={layout} store={store} onPan={panTo} onPanEnd={onPanEnd} />
+      {hover && renderHoverCard?.(hover, keepOpen)}
+    </div>
   );
 }

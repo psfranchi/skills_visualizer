@@ -75,3 +75,51 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 - **Screenshots:** `pnpm shots` (playwright-core + system Chromium, `CHROMIUM_PATH`), output in `shots/` (gitignored). The browser only reaches the local server (other origins aborted, service workers blocked) and gets the token as a cookie. CI artifact upload is deferred to UI5.
 - **Highlighted path** (review round 1): "path to nearest instruction" follows only directed load edges (explicit / derived markdown links, @mentions, contains, glob and scope edges; never inferred or AI annotations), walked from the selection toward the instruction, and drawn as an animated overlay that keeps the edge's own dash and width. The inspector's "Path to nearest instruction" line uses the same helper, so both always agree.
 - **Known limitation:** on this repo dagre stacks the many unconnected skills/agents into one tall column, so the fitted overview is small; directory clusters (UI2) fix this.
+
+## UI2 notes (2026-12-11)
+
+- **Clusters, not dagre compound mode.** Dagre `compound: true` still ranks the members of a cluster in one column when they have no edges between them, so it repeats the UI1 problem (a tall, small overview). `src/layout/clustered.ts` lays out each directory cluster on its own:
+  - connected members get a per-component Dagre block
+  - members without edges get a grid
+  - blocks are shelf-packed, scored by the fitted scale of the whole graph (several grid aspects are tried and the best overall fit wins)
+  - no new dependency (no ELK)
+
+  `src/layout/clusters.ts` builds the tree: a skill lives in the directory that holds its skill folder, and a directory node lives in its own cluster. Directories with fewer than 2 members dissolve into their parent, and single-child chains collapse into one label (e.g. `overlays/typescript`). Edges between clusters are routed straight; Dagre routes are kept inside a block. On this repo the fitted overview went from k≈0.42 to k≈0.51, and enlarged labels keep names readable.
+- **Collapsing:** click a cluster title, or focus it and press Enter. A collapsed cluster shows its count, kinds and worst severity. Selecting a hidden node expands its ancestors.
+- **Severity halos:** an expanded cluster draws a halo only for issues on its direct members; a collapsed cluster draws its aggregate. Titles count nodes per worst severity, e.g. `name N · 1 error, 2 warnings`. Cluster titles sit in their own layer above the edges, so an edge crossing a title never takes its clicks.
+- **Pins and clusters:** a cluster grows to cover a pinned member dragged outside it. That growth is reserved in the packing, so siblings make room; the layout reruns up to 3 times, because moving clusters changes where the absolute pins fall. A reservation that does not shrink a side's deficit is taken back and that side is not tried again (e.g. a pin left of a cluster packed at the left edge). Growth that would still overlap a sibling is dropped, and the pinned node then floats outside its box. Grid sizing measures at most 48 column counts, so a 5,000-node directory stays fast.
+- **Semantic zoom** (`src/web/semantic-zoom.ts`):
+  - far below k 0.42: clusters, counts and halos; names hidden
+  - mid: shapes and names, enlarged up to 1.8× so they stay about 9 px on screen; edges between clusters fade
+  - close from k 1.4: cards with badges, description and globs; edge labels show
+
+  Cluster titles keep a constant screen size (capped at 3×).
+- **Hover card** (280 ms open, 180 ms close; also on keyboard focus): description, activation, globs, size (bytes and about how many tokens), and the top 3 diagnostics. The card is pointer-transparent, so it never blocks the nodes under it. Quick actions (Open source, Focus, Pin/Unpin) sit in a small toolbar above the node; from the keyboard they are O / F / P on the focused node, and the card names those keys. While open, the card is linked to its node with `aria-describedby`. Only keyboard focus pans an item into view; a click does not, so the target never moves out from under the pointer. For a cluster header, the pan targets the left-aligned title, not the centre of the header band. Dragging a node pins it, and it then shows a pin mark; unpin from the hover toolbar, the inspector, or the palette ("Unpin all").
+- **Minimap and zoom buttons** (+, −, fit) sit at the top-right of the canvas. The minimap hides while the whole graph is in view.
+- **URL state** lives in the hash, so it never reaches the server: `sel`, `q`, `kind`, `eng`, `sev`, `inf`, `focus`, repeated `col` (collapsed clusters), and `z=k,cx,cy` (zoom by graph-space centre; omitted while the view is the automatic fit).
+  - **History:** selection, filter and collapse changes push an entry; search text and zoom replace the current one. A completed zoom or pan is written at once; only minimap drag moves are debounced (300 ms, written when the pointer is released), so dragging does not flood the history. Writes land on the navigation state already committed, so a refit never rewrites the previous entry.
+  - **Back / forward** restore the entry exactly: its `z`, or a fit when it has none. URL writes are suppressed until that camera move arrives. An unknown selection is canonicalised with a replace, not a push.
+  - **Limits:** fragments longer than 64 KB are ignored, at most 4,096 `col` values are read, ids and search are capped at 4 KB, and a `z` centre is bounded to the layout plus one layout size.
+  - **Round trip:** the app never writes past those limits. The search box is capped at 4 KB, "collapse all" is written as `col=*`, and an oversized collapsed list first drops clusters already hidden inside a collapsed parent. A property test checks that every state the app writes reads back.
+- **Command palette** (`/` outside text fields, or Ctrl/Cmd-K anywhere) is a native modal `<dialog>`: the page behind it is inert, Escape closes it, and focus returns to where it was. It can jump to any file, including files hidden by the filters (marked as such; choosing one widens the filters to reveal it), jump to a directory, filter by kind or engine, toggle the theme, fit, zoom levels, collapse/expand all, toggle inferred edges and focus, clear search, unpin all. Ranking order: exact, prefix, word start, substring, path, subsequence (`src/web/palette.ts`).
+- **Issue #17 fixes:**
+  - edge anchors follow the folder outline
+  - self-loops are drawn on the shape outline, including while dragging
+  - a layout tween interrupted by a pointer press resumes when the press ends
+  - reading-order rows are bucketed, so the arrow keys follow visual rows
+- **Deviations:**
+  - the palette has no "switch view / lens" commands, because the graph is still the only view; `view` is already in the URL state for UI3
+  - close-zoom cards take a fixed band under each node, which costs some overview scale
+  - long edges from the root instructions cross clusters (faded at mid zoom)
+- **Screenshots:** `docs/screenshots/ui2/`. `pnpm shots` now also captures the hover card, the palette, the far zoom level, all clusters collapsed, and close zoom.
+- **Browser checks:** `pnpm ui-check [--no-build]` drives Chromium against `fixtures/conflicts-basic` and exits 1 on failure. It covers:
+  - back/forward camera and fragment (including a refitting filter change)
+  - collapse and reload
+  - out-of-range `z`
+  - palette modality, Escape and focus return
+  - keyboard quick actions and the `aria-describedby` link
+  - keyboard pan to a cluster header
+  - sub-threshold drags
+
+  Like `pnpm shots`, it is not run in CI before UI5.
+- **Enlarged names** are measured (`getComputedTextLength`) and cut until they fit their column.

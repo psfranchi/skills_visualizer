@@ -13,6 +13,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #8 | UI plan, CI-aware protocol, dependabot | claude/opus | R1 codex/gpt-6 medium (docs-only) · cross · 1H/3M · 55k tok · CHANGES; R2 claude/sonnet fix check · $0.13 · all fixed, 2L · MERGE-OK | — | 2026-12-11 by agent | — |
 | #10 | H2 analysis packet | claude/opus | R1 codex high · cross · 5H/10M · 122k; R2 codex medium · 63k · 7 not fixed + 2H new; R3 codex high · 81k · 3H new; arbiter claude/sonnet $0.13 → (b) one commit | — | 2026-12-11 by agent | #11 #12 #13 + new |
 | #16 | UI1 visual language | claude/opus | R1 reviewer+security codex/gpt-6 high + 4 screenshots · cross · 1H/7M/5L · 124k tok · CHANGES; R2 codex medium + screenshots · 72k · 12/13 fixed, 1M partial + 1M/1L new · MERGE-OK | — | 2026-12-11 by agent | #17 |
+| #18 | H2.5 effective context per client | claude/opus | R1 reviewer+security codex/gpt-6 high · cross · 1H/10M/3L · 127k tok · CHANGES; R2 codex medium · 69k · MERGE-OK but 6 not fixed → escalated; R3 codex medium · 53k · 0 C/H, 1 not fixed + 3M/2L new · CHANGES; arbiter claude/sonnet (inspected code) $0.17 → (a) merge | — | 2026-12-11 by agent | #19 |
 
 ## Notes and lessons
 
@@ -30,6 +31,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: cheap R2 for docs-only (#8).** R2 for a docs-only PR can use the cheaper same-vendor different model (Sonnet for an Opus build) at ~$0.13.
 - **2026-12-11: PR #10 arbiter (b)** — first arbiter-capped build; redaction is best-effort defense-in-depth; remaining items #11–#15 as issues.
 - **2026-12-11: screenshots in review (#16).** Codex reviewed the UI with the PNGs attached (`codex exec -i`) and flagged visual issues (label scale, overview legibility, glyph contrast) besides code; the orchestrator also inspected the PNGs before merge.
+- **2026-12-11: arbiter inspected code (#18).** Unlike #10 (summary-only), the arbiter read the code and showed the remaining `size()` finding was latent (all output paths filter secrets). Arbiter briefs should require code inspection for security findings. Also: R1 on #18 found a pre-existing High (credential files missing from the central denylist) — reviews of new features also surface old gaps.
 
 ## Decisions (arbiter)
 

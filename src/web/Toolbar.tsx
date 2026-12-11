@@ -1,6 +1,7 @@
 import { NODE_KINDS, type NodeKind, SEVERITIES, type Severity } from '../core';
 import { ENGINE_FILTERS, ENGINE_LABELS, type EngineFilter, type Filters } from './model';
 import { nextThemePreference, THEME_LABELS, type ThemePreference } from './theme';
+import { MAX_FIELD_CHARS } from './url-state';
 
 interface ToolbarProps {
   title: string;
@@ -13,6 +14,7 @@ interface ToolbarProps {
   onFit(): void;
   onResetLayout(): void;
   onRescan(): void;
+  onOpenPalette(): void;
   theme: ThemePreference;
   onCycleTheme(): void;
 }
@@ -44,6 +46,7 @@ export function Toolbar({
   onFit,
   onResetLayout,
   onRescan,
+  onOpenPalette,
   theme,
   onCycleTheme,
 }: ToolbarProps) {
@@ -59,6 +62,7 @@ export function Toolbar({
         placeholder="Search nodes…"
         aria-label="Search nodes"
         value={filters.search}
+        maxLength={MAX_FIELD_CHARS}
         onChange={(event) => onFilters({ ...filters, search: event.target.value })}
       />
       <fieldset className="toolbar-group">
@@ -128,6 +132,15 @@ export function Toolbar({
         Focus selection
       </label>
       <div className="toolbar-actions">
+        <button
+          type="button"
+          className="palette-button"
+          onClick={onOpenPalette}
+          title="Command palette (/ or Ctrl-K)"
+          aria-keyshortcuts="/ Control+K Meta+K"
+        >
+          Commands <kbd>/</kbd>
+        </button>
         <button type="button" onClick={onFit}>
           Fit
         </button>
