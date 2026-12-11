@@ -29,6 +29,36 @@ export function readingOrder(boxes: readonly NavBox[]): string[] {
   return order;
 }
 
+export interface NestedNavBox extends NavBox {
+  /** Enclosing cluster id (null at the top level). */
+  parent: string | null;
+}
+
+/**
+ * Reading order with clusters: each level is read in {@link readingOrder}, and a cluster's
+ * contents follow its header right away, so arrow keys walk one cluster before the next.
+ */
+export function nestedReadingOrder(boxes: readonly NestedNavBox[]): string[] {
+  const byParent = new Map<string | null, NestedNavBox[]>();
+  for (const box of boxes) {
+    const list = byParent.get(box.parent) ?? [];
+    list.push(box);
+    byParent.set(box.parent, list);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const walk = (parent: string | null) => {
+    for (const id of readingOrder(byParent.get(parent) ?? [])) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push(id);
+      if (byParent.has(id)) walk(id);
+    }
+  };
+  walk(null);
+  return out;
+}
+
 /** Next focused id for a key, or null when the key does not move focus. Clamps at the ends. */
 export function rovingStep(
   order: readonly string[],

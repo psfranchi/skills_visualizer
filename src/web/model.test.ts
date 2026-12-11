@@ -8,6 +8,7 @@ import {
   incidentEdges,
   inferredOnlyNodeIds,
   listedNodes,
+  nodeDiagnosticCounts,
   nodeSeverities,
   safeHref,
   searchMatches,
@@ -192,6 +193,15 @@ describe('diagnostics', () => {
     expect(worst.get('skill:a')).toBe('error');
     expect(worst.get('rule:r')).toBe('warning');
     expect(nodeSeverities(graph, new Set(['info'])).get('skill:a')).toBe('info');
+  });
+
+  it('counts diagnostics per node at the shown severities', () => {
+    const counts = nodeDiagnosticCounts(graph, defaultFilters().severities);
+    expect(counts.get('skill:a')).toBe(1);
+    expect(counts.get('rule:r')).toBe(1);
+    expect(nodeDiagnosticCounts(graph, new Set(['info', 'warning', 'error'])).get('skill:a')).toBe(
+      2,
+    );
   });
 });
 

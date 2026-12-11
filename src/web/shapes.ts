@@ -62,10 +62,17 @@ export interface NodeGeometry {
   caption: (Point & { anchor: 'start' | 'middle' }) | null;
   /** Maximum label characters that fit. */
   maxChars: number;
+  /**
+   * Enlarged-name placement (zoomed out, caption and engine badge hidden): start x and the
+   * characters that fit at scale 1 across the shape's usable width.
+   */
+  wide: { x: number; maxChars: number };
   compact: boolean;
 }
 
 const CHAR_PX = 6.6;
+/** Enlarged names are bare lowercase file names: a tighter average width than mixed labels. */
+const WIDE_CHAR_PX = 6.2;
 const f = (n: number) => String(Math.round(n * 100) / 100);
 
 function roundedRect(x0: number, y0: number, x1: number, y1: number, r: number): string {
@@ -222,6 +229,8 @@ export function nodeGeometry(kind: NodeKind, w: number, h: number, badge = false
       label: { x: labelX, y: 0, anchor: 'start' },
       caption: null,
       maxChars: Math.max(4, Math.floor((x1 + 4 - labelX) / CHAR_PX)),
+      // Zoomed out, a compact name may run into the gap to the next column.
+      wide: { x: labelX, maxChars: Math.max(4, Math.floor((x1 + 16 - labelX) / WIDE_CHAR_PX)) },
       compact: true,
     };
   }
@@ -241,6 +250,10 @@ export function nodeGeometry(kind: NodeKind, w: number, h: number, badge = false
     label: { x: textX, y: ring.y - 6, anchor: 'start' },
     caption: { x: textX, y: ring.y + 9, anchor: 'start' },
     maxChars: Math.max(4, Math.floor((right - textX) / CHAR_PX)),
+    wide: {
+      x: left + (hexagon ? 14 : 10),
+      maxChars: Math.max(4, Math.floor((x1 - left - (hexagon ? 24 : 20)) / WIDE_CHAR_PX)),
+    },
     compact: false,
   };
 }

@@ -230,6 +230,23 @@ export function nodeSeverities(
   return worst;
 }
 
+/** Number of diagnostics per node id at the shown severities (same attribution as `nodeSeverities`). */
+export function nodeDiagnosticCounts(
+  graph: AgentGraph,
+  severities: ReadonlySet<Severity>,
+): Map<string, number> {
+  const byPath = new Map<string, string>();
+  for (const node of graph.nodes) {
+    if (node.source && !byPath.has(node.source.path)) byPath.set(node.source.path, node.id);
+  }
+  const counts = new Map<string, number>();
+  for (const d of filterDiagnostics(graph.diagnostics, severities)) {
+    const id = d.nodeId ?? (d.path === undefined ? undefined : byPath.get(d.path));
+    if (id !== undefined) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return counts;
+}
+
 export function incidentEdges(
   graph: AgentGraph,
   id: string,
