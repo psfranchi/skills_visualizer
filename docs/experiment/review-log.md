@@ -19,6 +19,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #25 | UI3 context stack, client matrix, multi-client rings | claude/opus | R1 reviewer+security claude/opus fresh-context + claude/sonnet, both with screenshots (Codex quota unavailable) · same-family fallback · 1H/7M/5L · $1.51 + $0.35 · CHANGES; R2 claude/sonnet + screenshots · $0.28 · all fixed, ring legibility partial · MERGE-OK | — | 2026-12-11 by agent | #26 |
 | #27 | H4 findings in the viewer (incl. UI4) | claude/opus | R1 codex/gpt-6 high + screenshots · cross · 1H/8M/7L · 163k; R2 codex medium · 94k · MERGE-OK, 3 not fixed → escalated; R3 codex medium · 49k · lock rewrite 2H/1M new; arbiter claude/sonnet (inspected code) $0.16 → (b) remove auto stale-lock eviction | — | 2026-12-11 by agent | #24 closed, #28 #29 |
 | #30 | UI5 canvas scale, incremental layout, export, CI visual checks | claude/opus | R1 codex/gpt-6 high + screenshots · cross · 1H/7M/6L · 158k; R2 codex medium · 74k · MERGE-OK, 3 not fixed → escalated; R3 codex medium · 57k · all fixed, 3L → #32 · MERGE-OK | — | 2026-12-11 by agent | #31 #32 |
+| #33 | H5 staleness status (CLI, API, banner) | claude/opus | R1 codex/gpt-6 high · cross · 3H/6M/2L · 126k; R2 codex medium · 72k · 4 not fixed + 2M; R3 codex medium · 46k · 1 new High (legacy coverage stamped v2); arbiter claude/sonnet $0.18 → (b) one targeted commit | — | 2026-12-11 by agent | #34 |
 
 ## Notes and lessons
 
@@ -44,6 +45,8 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: cut the feature, not patch it again (#27).** Each lock patch bred new races (move-aside window → pid + `.break` side lock → 2H/1M new in R3). The arbiter removed automatic stale-lock eviction instead of patching it a third time: removing the heuristic was the fix. Recovery after a crash is now manual, with a message that names the lock file (#28 tracks an explicit unlock).
 - **2026-12-11: UI plan complete.** UI1–UI5 landed in 6 PRs overnight, each with screenshots reviewed by Codex and by the orchestrator. The pattern held across #18/#20/#27/#30: R2 MERGE-OK with NOT FIXED items, then one more pass, then R3 closes them; R3 still finds 2–3 Lows in the fix delta.
 - **2026-12-11: scope rule vs CI.** The reviewer asked for an artifact-upload action; pinning it needs a non-psfranchi lookup, so it was deferred to the owner (#31). The GitHub-scope rule makes some supply-chain tasks owner-only.
+- **2026-12-11: CI flake.** The `ui-check` visual job hung to the 25-minute timeout once on #33. A rerun of only the failed job passed. Lesson: rerun once before blaming the commit; consider a per-step timeout in `ui-check` (issue #35 instead of adding one here).
+- **2026-12-11: pattern.** Staleness/coverage logic produced new Highs in every fix delta (each fix redefined coverage). The arbiter's rule "missing evidence ⇒ not covered" ended it. Fail-safe defaults beat finer heuristics (see #27 lock eviction).
 
 ## Decisions (arbiter)
 
