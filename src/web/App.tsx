@@ -827,7 +827,7 @@ export function App() {
       let blob: Blob;
       if (format === 'json') {
         blob = new Blob(
-          [graphJson(graph, { annotations: includeAnnotations, findings: shownFindings })],
+          [await graphJson(graph, { annotations: includeAnnotations, findings: shownFindings })],
           { type: 'application/json' },
         );
       } else {
@@ -1164,6 +1164,7 @@ export function App() {
       {exportOpen && (
         <ExportDialog
           status={exportStatus}
+          shownFindings={shownFindings.length}
           onExport={(format, annotationsToo) => void runExport(format, annotationsToo)}
           onClose={() => setExportOpen(false)}
         />

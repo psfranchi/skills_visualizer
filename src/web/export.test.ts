@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { AcceptedFinding } from '../analysis/schema';
 import type { AgentGraph } from '../core';
+import { MemoryFileSource } from '../core';
+import { scan } from '../scanner';
 import {
   exportFileName,
   formatBytes,
@@ -158,30 +161,105 @@ describe('pngScale', () => {
 });
 
 describe('graphJson', () => {
-  const graph = {
-    schemaVersion: 1,
-    source: { id: 'local:repo' },
-    nodes: [{ id: 'a' }, { id: 'b' }],
-    edges: [
-      { id: 'e1', source: 'a', target: 'b', relation: 'references', evidence: 'explicit' },
-      { id: 'e2', source: 'a', target: 'b', relation: 'annotation', evidence: 'annotation' },
-    ],
-    diagnostics: [],
-  } as unknown as AgentGraph;
+  const SENTINEL = 'SENTINEL-NOT-A-SECRET-export-json-7f3a';
+  const files = {
+    'AGENTS.md': 'Use the [deploy skill](.claude/skills/deploy/SKILL.md).\n',
+    'CLAUDE.md': '@AGENTS.md\n',
+    '.claude/skills/deploy/SKILL.md': [
+      '---',
+      'name: deploy',
+      `description: Deploys with token ${SENTINEL}`,
+      `api_key: ${SENTINEL}`,
+      '---',
+      `Run deploy. api_key: ${SENTINEL}`,
+      '',
+    ].join('\n'),
+  };
+  /** A shown finding citing two scanned nodes, its free text and quote carrying the sentinel. */
+  const finding = (graph: AgentGraph) => {
+    const skill = graph.nodes.find((n) => n.kind === 'skill');
+    const agents = graph.nodes.find((n) => n.id === 'instruction:AGENTS.md');
+    if (!skill || !agents) throw new Error('fixture nodes missing');
+    const cite = (nodeId: string, path: string, role: 'a' | 'b') => ({
+      nodeId,
+      path,
+      role,
+      contentHash: '0'.repeat(64),
+      quote: `api_key: ${SENTINEL}`,
+      start: { line: 4, column: 1, offset: 40 },
+      end: { line: 4, column: 20, offset: 60 },
+    });
+    return {
+      id: 'f'.repeat(64),
+      kind: 'contradiction',
+      severity: 'warning',
+      state: 'current',
+      title: `Skill leaks api_key: ${SENTINEL}`,
+      rationale: `The skill sets api_key=${SENTINEL} in its frontmatter.`,
+      clients: ['claude'],
+      rubricRefs: [],
+      confidence: 0.5,
+      hosts: ['claude'],
+      runIds: ['run-1'],
+      validatedAt: '2026-12-11T00:00:00Z',
+      citations: [cite(skill.id, skill.source?.path ?? '', 'a'), cite(agents.id, 'AGENTS.md', 'b')],
+    } as unknown as AcceptedFinding;
+  };
 
-  it('is the served graph without AI annotation edges by default', () => {
-    const out = JSON.parse(graphJson(graph, { annotations: false, findings: [] }));
-    expect(out.edges.map((e: { id: string }) => e.id)).toEqual(['e1']);
-    expect(out.findings).toBeUndefined();
-    expect(out.nodes).toEqual(graph.nodes);
-    expect(out.source).toEqual(graph.source);
+  it('never carries frontmatter secrets, with or without annotations', async () => {
+    const graph = await scan(new MemoryFileSource(files));
+    // The served graph does carry the raw frontmatter: the export must not.
+    expect(JSON.stringify(graph)).toContain(SENTINEL);
+    for (const annotations of [false, true]) {
+      const text = await graphJson(graph, { annotations, findings: [finding(graph)] });
+      expect(text).not.toContain(SENTINEL);
+      expect(text).not.toContain('"frontmatter"');
+      expect(text).not.toContain('"description"');
+    }
   });
 
-  it('keeps annotations and adds the shown findings when asked', () => {
-    const findings = [{ id: 'f1' }] as never[];
-    const out = JSON.parse(graphJson(graph, { annotations: true, findings }));
-    expect(out.edges).toHaveLength(2);
-    expect(out.findings).toEqual([{ id: 'f1' }]);
+  it('keeps structure only, and no annotation edges or findings by default', async () => {
+    const graph = await scan(new MemoryFileSource(files));
+    const withServed = {
+      ...graph,
+      edges: [
+        ...graph.edges,
+        { ...graph.edges[0], id: 'annotation:x', relation: 'annotation', evidence: 'annotation' },
+      ],
+    } as AgentGraph;
+    const out = JSON.parse(await graphJson(withServed, { annotations: false, findings: [] }));
+    expect(out.format).toBe('skills-visualizer-graph-export');
+    expect(out.nodes).toHaveLength(graph.nodes.length);
+    expect(out.edges.map((e: { id: string }) => e.id)).toEqual(graph.edges.map((e) => e.id));
+    expect(out.findings).toBeUndefined();
+    expect(Object.keys(out.nodes[0]).sort()).toEqual(
+      expect.arrayContaining(['engine', 'id', 'kind', 'name']),
+    );
+    for (const n of out.nodes) {
+      expect(
+        Object.keys(n).every((k) =>
+          ['id', 'kind', 'name', 'engine', 'path', 'contentHash'].includes(k),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('derives annotation edges from the shown findings when asked', async () => {
+    const graph = await scan(new MemoryFileSource(files));
+    const f = finding(graph);
+    const off = JSON.parse(await graphJson(graph, { annotations: true, findings: [] }));
+    expect(off.edges.filter((e: { relation: string }) => e.relation === 'annotation')).toEqual([]);
+    expect(off.findings).toEqual([]);
+    const on = JSON.parse(await graphJson(graph, { annotations: true, findings: [f] }));
+    const arcs = on.edges.filter((e: { relation: string }) => e.relation === 'annotation');
+    expect(arcs).toHaveLength(1);
+    expect([arcs[0].source, arcs[0].target].sort()).toEqual(
+      f.citations.map((c) => c.nodeId).sort(),
+    );
+    expect(on.findings).toHaveLength(1);
+    expect(on.findings[0].id).toBe(f.id);
+    expect(on.findings[0].title).toContain('Skill leaks');
+    expect(on.findings[0].citations[0]).not.toHaveProperty('quote');
   });
 });
 

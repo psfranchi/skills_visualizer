@@ -24,7 +24,8 @@
  *   overlay, pointer hits (hover card, click select, drag pin) go through the quadtree,
  *   keyboard focus / quick actions / roving arrows still work, the selection's edges, AI arcs
  *   and lens dimming stay; exports: SVG (text-safe, identical from both renderers), PNG (2×)
- *   and graph JSON (the served graph, annotation edges only on request); scale: a synthetic
+ *   and graph JSON (allowlisted structure; the shown findings and their edges only on request);
+ *   scale: a synthetic
  *   2,000-node repository switches to canvas on its own and draws its first frame in budget.
  * Exits 1 on any failed check. Without Chromium it prints a note and exits 0, unless
  * `--require-browser` (CI) is given: then a missing browser fails.
@@ -1032,29 +1033,23 @@ async function runExports(page, server) {
   } catch {
     exported = null;
   }
-  const withoutAnnotations = (g) => ({
-    ...g,
-    edges: g.edges.filter((e) => e.evidence !== 'annotation' && e.relation !== 'annotation'),
-  });
-  // Key order may differ (the viewer validates the graph with its schema): compare canonically.
-  const canonical = (v) =>
-    Array.isArray(v)
-      ? v.map(canonical)
-      : v && typeof v === 'object'
-        ? Object.fromEntries(
-            Object.keys(v)
-              .sort()
-              .map((k) => [k, canonical(v[k])]),
-          )
-        : v;
-  const a = JSON.stringify(canonical(exported));
-  const b = JSON.stringify(canonical(withoutAnnotations(served)));
-  let at = 0;
-  while (at < a.length && a[at] === b[at]) at++;
+  const servedEdges = served.edges
+    .filter((e) => e.evidence !== 'annotation' && e.relation !== 'annotation')
+    .map((e) => e.id);
+  const NODE_KEYS = new Set(['id', 'kind', 'name', 'engine', 'path', 'contentHash']);
   check(
-    'graph JSON is the served graph (annotation edges left out)',
-    exported !== null && a === b && exported.findings === undefined,
-    a === b ? '' : `differs at ${at}: ${a.slice(at - 40, at + 40)} | ${b.slice(at - 40, at + 40)}`,
+    'graph JSON is the served graph structure (annotation edges left out)',
+    exported?.format === 'skills-visualizer-graph-export' &&
+      exported.nodes.length === served.nodes.length &&
+      JSON.stringify(exported.edges.map((e) => e.id)) === JSON.stringify(servedEdges) &&
+      exported.findings === undefined,
+    exported ? `${exported.nodes.length} nodes, ${exported.edges.length} edges` : 'not JSON',
+  );
+  check(
+    'graph JSON keeps allowlisted fields only (no frontmatter, attributes or messages)',
+    exported !== null &&
+      exported.nodes.every((n) => Object.keys(n).every((k) => NODE_KEYS.has(k))) &&
+      !/"(frontmatter|attributes|message|description|quote)"\s*:/.test(json.text),
   );
   // The dialog: modal, opened from the toolbar, its status names the saved file.
   await page.getByRole('button', { name: 'Export', exact: true }).click();
@@ -1069,6 +1064,47 @@ async function runExports(page, server) {
   check(
     'Escape closes the export dialog',
     (await page.locator('dialog.export-dialog[open]').count()) === 0,
+  );
+
+  // With annotations shown, the checkbox adds the shown findings and the edges derived from them.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=svg#annotations=on`);
+  await page.waitForSelector('.findings-panel [role=option]', { timeout: 30_000 });
+  await page.waitForTimeout(SETTLE_MS);
+  await captureDownloads(page);
+  const listed = await page.locator('.findings-panel [role=option]').count();
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.waitForSelector('dialog.export-dialog[open]');
+  await page.locator('dialog.export-dialog input[type=checkbox]').check();
+  const before = await page.evaluate(() => window.__exports.length);
+  await page.getByRole('button', { name: 'Graph JSON', exact: true }).click();
+  await page.waitForFunction((n) => window.__exports.length > n, before, { timeout: 60_000 });
+  const annotated = await page.evaluate((n) => window.__exports[n], before);
+  await page.keyboard.press('Escape');
+  let withAi = null;
+  try {
+    withAi = JSON.parse(annotated.text);
+  } catch {
+    withAi = null;
+  }
+  const arcs = (withAi?.edges ?? []).filter((e) => e.relation === 'annotation');
+  const findingIds = new Set((withAi?.findings ?? []).map((f) => f.id));
+  const citedPair = (e) =>
+    (withAi?.findings ?? []).some(
+      (f) =>
+        e.id.endsWith(`#finding-${f.id}`) &&
+        f.citations.some((c) => c.nodeId === e.source) &&
+        f.citations.some((c) => c.nodeId === e.target),
+    );
+  check(
+    'graph JSON with annotations has the shown findings and their annotation edges',
+    withAi !== null &&
+      listed > 0 &&
+      findingIds.size === listed &&
+      arcs.length > 0 &&
+      arcs.every(citedPair) &&
+      !/"quote"\s*:/.test(annotated.text),
+    `${findingIds.size} findings of ${listed} listed, ${arcs.length} annotation edges`,
   );
 }
 

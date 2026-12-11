@@ -4,6 +4,8 @@ import type { ExportFormat } from './export';
 interface ExportDialogProps {
   /** Shown while an export runs, then its result ("Saved …" or an error). */
   status: { busy: boolean; message: string | null; error: boolean };
+  /** AI findings the viewer shows (0 while annotations are off): the JSON can include them. */
+  shownFindings: number;
   onExport(format: ExportFormat, includeAnnotations: boolean): void;
   onClose(): void;
 }
@@ -18,7 +20,8 @@ const FORMATS: { format: ExportFormat; label: string; detail: string }[] = [
   {
     format: 'json',
     label: 'Graph JSON',
-    detail: 'The scanned graph the viewer serves (nodes, edges, diagnostics).',
+    detail:
+      'The graph structure: ids, kinds, names, paths, edges, diagnostic codes. No file text; credential-like values redacted.',
   },
 ];
 
@@ -26,7 +29,7 @@ const FORMATS: { format: ExportFormat; label: string; detail: string }[] = [
  * Export dialog (UI5) on a native modal `<dialog>`, like the command palette: the page behind
  * is inert, Escape closes it, focus returns to where it was.
  */
-export function ExportDialog({ status, onExport, onClose }: ExportDialogProps) {
+export function ExportDialog({ status, shownFindings, onExport, onClose }: ExportDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const firstRef = useRef<HTMLButtonElement>(null);
   const [annotations, setAnnotations] = useState(false);
@@ -65,7 +68,7 @@ export function ExportDialog({ status, onExport, onClose }: ExportDialogProps) {
                 type="button"
                 ref={i === 0 ? firstRef : undefined}
                 disabled={status.busy}
-                onClick={() => onExport(format, annotations)}
+                onClick={() => onExport(format, annotations && shownFindings > 0)}
               >
                 {label}
               </button>
@@ -76,10 +79,13 @@ export function ExportDialog({ status, onExport, onClose }: ExportDialogProps) {
         <label className="chip">
           <input
             type="checkbox"
-            checked={annotations}
+            checked={annotations && shownFindings > 0}
+            disabled={shownFindings === 0}
             onChange={(event) => setAnnotations(event.target.checked)}
           />
-          Include AI annotations in the JSON (annotation edges and the findings shown)
+          {shownFindings > 0
+            ? `Include AI annotations in the JSON (the ${shownFindings} findings shown and their edges)`
+            : 'Include AI annotations in the JSON (turn annotations on to show findings first)'}
         </label>
         <p className="muted export-note">
           Files are plain text-safe markup or data: no scripts, no links to other sites. The images

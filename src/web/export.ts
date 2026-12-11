@@ -1,3 +1,6 @@
+import { type AnalysisGraph, analysisGraph, buildAliases } from '../analysis/analysis-graph';
+import { annotationEdges } from '../analysis/merge';
+import { redactText } from '../analysis/redact-text';
 import type { AcceptedFinding } from '../analysis/schema';
 import type { AgentGraph } from '../core';
 
@@ -221,22 +224,82 @@ export function pngScale(w: number, h: number, preferred = 2): number {
 }
 
 export interface GraphJsonOptions {
-  /** Keep AI annotation edges and add the shown findings. Off by default. */
+  /** Add annotation edges derived from the shown findings, and those findings. Off by default. */
   annotations: boolean;
+  /** The findings the viewer shows (after filters, lens and dismissals). */
   findings?: readonly AcceptedFinding[];
 }
 
+/** A shown finding as exported: allowlisted fields, free text redacted, no verbatim quotes. */
+export interface ExportedFinding {
+  id: string;
+  kind: string;
+  severity: string;
+  state: string;
+  title: string;
+  rationale: string;
+  clients: string[];
+  rubricRefs: string[];
+  confidence: number;
+  hosts: string[];
+  citations: { nodeId: string; path: string; role: string; line: number; endLine: number }[];
+}
+
+/** The downloaded graph JSON: structure only (see {@link graphJson}). */
+export interface GraphExport extends AnalysisGraph {
+  format: 'skills-visualizer-graph-export';
+  findings?: ExportedFinding[];
+}
+
+const isAnnotationEdge = (e: AgentGraph['edges'][number]) =>
+  e.evidence === 'annotation' || e.relation === 'annotation';
+
+function safeText(value: string): string {
+  return redactText(value).text.replace(/[\r\n]+/g, ' ');
+}
+
 /**
- * The served graph as JSON. It is already the public, redacted graph the API serves (secret-
- * bearing files are never read; MCP values are redacted by the scanner), so nothing is added
- * from the browser beyond, when asked, the findings the viewer shows. AI annotation edges
- * (evidence `annotation`) are left out unless annotations are included.
+ * The graph JSON download. An export-specific allowlist, the same one as the analysis graph
+ * (H2): node ids, kinds, names, engine, path and content hash; edges; diagnostic code, severity,
+ * path, node and line. Every repo-derived string is redacted, and ids / paths that look like
+ * credentials are aliased. Raw frontmatter, descriptions, attributes and diagnostic messages
+ * never leave the browser. AI annotation edges are left out, unless `annotations` is on: then
+ * they are derived from the shown findings (exactly the arcs the viewer draws) and those
+ * findings are added, with their free text redacted and without their verbatim quotes.
  */
-export function graphJson(graph: AgentGraph, options: GraphJsonOptions): string {
-  const keepEdge = (e: AgentGraph['edges'][number]) =>
-    options.annotations || (e.evidence !== 'annotation' && e.relation !== 'annotation');
-  const out: Record<string, unknown> = { ...graph, edges: graph.edges.filter(keepEdge) };
-  if (options.annotations && options.findings) out.findings = options.findings;
+export async function graphJson(graph: AgentGraph, options: GraphJsonOptions): Promise<string> {
+  const findings = options.annotations ? (options.findings ?? []) : [];
+  const base = graph.edges.filter((e) => !isAnnotationEdge(e));
+  const full: AgentGraph = {
+    ...graph,
+    edges: options.annotations ? [...base, ...annotationEdges(findings, graph)] : base,
+  };
+  const aliases = await buildAliases(full);
+  const out: GraphExport = {
+    format: 'skills-visualizer-graph-export',
+    ...analysisGraph(full, aliases),
+  };
+  if (options.annotations) {
+    out.findings = findings.map((f) => ({
+      id: f.id,
+      kind: f.kind,
+      severity: f.severity,
+      state: f.state,
+      title: safeText(f.title),
+      rationale: safeText(f.rationale),
+      clients: [...f.clients],
+      rubricRefs: f.rubricRefs.map(safeText),
+      confidence: f.confidence,
+      hosts: f.hosts.map(safeText),
+      citations: f.citations.map((c) => ({
+        nodeId: aliases.id(c.nodeId),
+        path: aliases.path(c.path),
+        role: c.role,
+        line: c.start.line,
+        endLine: c.end.line,
+      })),
+    }));
+  }
   return `${JSON.stringify(out, null, 2)}\n`;
 }
 
