@@ -1,10 +1,12 @@
 import { curveBasis, drag, line, type Selection, select } from 'd3';
 import type { AgentEdge, AgentNode, Position, Severity } from '../core';
-import type { Box, LayoutResult } from '../layout';
+import type { Box, ClusterBox, LayoutResult } from '../layout';
 import { activationLabel } from './activation';
 import { edgeLabel, edgeShortLabel } from './edge-labels';
-import { readingOrder, rovingStep, rovingTabStop } from './graph-nav';
+import { nestedReadingOrder, rovingStep, rovingTabStop } from './graph-nav';
 import { ENGINE_LABELS, nodeEngine } from './model';
+import { type ClusterSummary, kindSummaryText, nodeCardLines } from './node-card';
+import { LABEL_PX } from './semantic-zoom';
 import {
   canTweenPath,
   clipRoute,
@@ -18,10 +20,26 @@ import {
 } from './shapes';
 import { edgeStyle, motionDuration, SEVERITY_GLYPH } from './theme';
 
+/** A cluster as drawn: its layout box, summary (counts, worst severity) and parent. */
+export interface ClusterView {
+  box: ClusterBox;
+  summary: ClusterSummary;
+  parent: string | null;
+  path: string;
+}
+
 export interface RenderInput {
   nodes: readonly AgentNode[];
   edges: readonly AgentEdge[];
   layout: LayoutResult;
+  /** Directory clusters (parents before children); none in an unclustered view. */
+  clusters?: readonly ClusterView[];
+  /** Innermost drawn cluster of each node, for keyboard reading order. */
+  clusterOf?: Readonly<Record<string, string>>;
+  /** Pinned node ids (drawn with a pin mark). */
+  pinnedIds?: ReadonlySet<string>;
+  /** Diagnostics per node at the shown severities (close-zoom cards). */
+  diagnosticCounts?: ReadonlyMap<string, number>;
   matches: ReadonlySet<string> | null;
   /** When set, nodes outside this set (and edges touching them) are dimmed. */
   focusIds: ReadonlySet<string> | null;
@@ -36,6 +54,12 @@ export interface RenderCallbacks {
   onPin(id: string, position: Position): void;
   /** Keyboard focus landed on a node (graph coordinates of its centre); used to pan it into view. */
   onFocusNode?(id: string, center: Position, element: SVGGElement): void;
+  /** Keyboard focus left a node. */
+  onBlurNode?(id: string): void;
+  /** Pointer entered (element) or left (null) a node. */
+  onHoverNode?(id: string, element: SVGGElement | null): void;
+  /** Expand / collapse a cluster. */
+  onToggleCluster?(id: string): void;
 }
 
 interface NodeDatum {
@@ -71,12 +95,14 @@ function fadeOut<D>(exit: Selection<SVGGElement, D, SVGGElement, unknown>, durat
   else exit.transition('exit').duration(duration).style('opacity', 0).remove();
 }
 
-/** Ensures the two layer groups exist inside the D3-owned root `<g>`. */
+/** Ensures the layer groups exist inside the D3-owned root `<g>` (clusters under edges under nodes). */
 function layers(root: SVGGElement) {
   const g = select(root);
+  if (g.select('g.clusters').empty()) g.insert('g', ':first-child').attr('class', 'clusters');
   if (g.select('g.edges').empty()) g.append('g').attr('class', 'edges');
   if (g.select('g.nodes').empty()) g.append('g').attr('class', 'nodes');
   return {
+    clusters: g.select<SVGGElement>('g.clusters'),
     edges: g.select<SVGGElement>('g.edges'),
     nodes: g.select<SVGGElement>('g.nodes'),
   };
@@ -122,23 +148,38 @@ function moveAttr(
 
 const always = () => true;
 
-/** Roving tab stop per canvas: the node that last had keyboard focus, and the reading order. */
-const roving = new WeakMap<SVGGElement, { focused: string | null; order: string[] }>();
-
-function nodeElement(nodeLayer: SVGGElement, id: string): SVGGElement | null {
-  let found: SVGGElement | null = null;
-  select(nodeLayer)
-    .selectAll<SVGGElement, NodeDatum>('g.node:not(.exiting)')
-    .each(function (d) {
-      if (d.node.id === id) found = this;
-    });
-  return found;
+/**
+ * Roving tab stop per canvas: the item (node or cluster header) that last had keyboard focus,
+ * the reading order, and the focusable element of each item.
+ */
+interface RovingState {
+  focused: string | null;
+  order: string[];
+  elements: Map<string, SVGGElement>;
 }
 
-function updateTabStops(nodeLayer: SVGGElement, stop: string | null): void {
-  select(nodeLayer)
-    .selectAll<SVGGElement, NodeDatum>('g.node')
-    .attr('tabindex', (d) => (d.node.id === stop ? 0 : -1));
+const roving = new WeakMap<SVGGElement, RovingState>();
+
+function updateTabStops(state: RovingState, stop: string | null): void {
+  for (const [id, el] of state.elements) el.setAttribute('tabindex', id === stop ? '0' : '-1');
+}
+
+/** Roving focus: remember the focused item and make it the single tab stop. */
+function onItemFocus(root: SVGGElement, id: string): void {
+  const state = roving.get(root);
+  if (!state) return;
+  state.focused = id;
+  updateTabStops(state, id);
+}
+
+/** Arrow / Home / End move focus along the reading order; returns true when handled. */
+function onItemArrow(root: SVGGElement, id: string, event: KeyboardEvent): boolean {
+  const state = roving.get(root);
+  const next = rovingStep(state?.order ?? [], id, event.key);
+  if (next === null) return false;
+  event.preventDefault();
+  state?.elements.get(next)?.focus();
+  return true;
 }
 
 /** Route between the rendered shapes; self-loops are drawn on the shape outline too. */
@@ -177,7 +218,9 @@ export function renderGraph(
   callbacks: { current: RenderCallbacks },
 ): void {
   const duration = motionDuration(prefersReducedMotion());
-  const { edges: edgeLayer, nodes: nodeLayer } = layers(root);
+  const { clusters: clusterLayer, edges: edgeLayer, nodes: nodeLayer } = layers(root);
+  const clusterViews = input.clusters ?? [];
+  renderClusters(root, clusterLayer, clusterViews, duration, callbacks);
   const nodeData: NodeDatum[] = input.nodes.flatMap((node) => {
     const box = input.layout.nodes[node.id];
     return box ? [{ node, box }] : [];
@@ -229,6 +272,12 @@ export function renderGraph(
       (d) => input.selectedId !== null && [d.edge.source, d.edge.target].includes(input.selectedId),
     )
     .classed('flow', (d) => input.flowEdgeIds.has(d.edge.id))
+    .classed(
+      'cross-cluster',
+      (d) =>
+        input.clusterOf !== undefined &&
+        input.clusterOf[d.edge.source] !== input.clusterOf[d.edge.target],
+    )
     .style('--edge-opacity', (d) => String(edgeStyle(d.edge).opacity));
   edgeSel.each(function (d) {
     const g = select(this);
@@ -274,12 +323,25 @@ export function renderGraph(
         severity.append('text').attr('text-anchor', 'middle').attr('dy', '0.35em');
         g.append('title');
         g.attr('tabindex', -1).attr('role', 'button');
+        g.append('path').attr('class', 'pin-mark');
+        const card = g.append('text').attr('class', 'card');
+        card.append('tspan').attr('class', 'card-badges');
+        card.append('tspan').attr('class', 'card-desc card-desc-1');
+        card.append('tspan').attr('class', 'card-desc card-desc-2');
+        card.append('tspan').attr('class', 'card-globs');
         g.on('focus', function (_event: FocusEvent, d) {
-          const state = roving.get(nodeLayer.node() as SVGGElement);
-          if (state) state.focused = d.node.id;
-          updateTabStops(nodeLayer.node() as SVGGElement, d.node.id);
+          onItemFocus(root, d.node.id);
           const at = parseTranslate(this.getAttribute('transform')) ?? d.box;
           callbacks.current.onFocusNode?.(d.node.id, { x: at.x, y: at.y }, this);
+        });
+        g.on('blur', (_event: FocusEvent, d) => callbacks.current.onBlurNode?.(d.node.id));
+        g.on('pointerenter pointermove', function (event: PointerEvent, d) {
+          // No hover card while a button is held (dragging / panning).
+          if (event.buttons !== 0) return;
+          callbacks.current.onHoverNode?.(d.node.id, this);
+        });
+        g.on('pointerleave', (_event: PointerEvent, d) => {
+          callbacks.current.onHoverNode?.(d.node.id, null);
         });
         g.on('click', (event: MouseEvent, d) => {
           event.stopPropagation();
@@ -291,11 +353,7 @@ export function renderGraph(
             callbacks.current.onSelect(d.node.id);
             return;
           }
-          const layer = nodeLayer.node() as SVGGElement;
-          const next = rovingStep(roving.get(layer)?.order ?? [], d.node.id, event.key);
-          if (next === null) return;
-          event.preventDefault();
-          nodeElement(layer, next)?.focus();
+          onItemArrow(root, d.node.id, event);
         });
         g.call(dragBehavior(edgeLayer, callbacks));
         return g;
@@ -312,14 +370,41 @@ export function renderGraph(
     })
     .classed('selected', (d) => d.node.id === input.selectedId)
     .classed('dimmed', (d) => dimmed(d.node.id))
+    .classed('pinned', (d) => input.pinnedIds?.has(d.node.id) ?? false)
     .attr('aria-label', (d) => `${nodeCaption(d.node)}: ${d.node.name}`)
     .attr('aria-pressed', (d) => String(d.node.id === input.selectedId));
-  const layerNode = nodeLayer.node() as SVGGElement;
-  const order = readingOrder(nodeData.map((d) => ({ id: d.node.id, x: d.box.x, y: d.box.y })));
-  const state = roving.get(layerNode) ?? { focused: null, order };
+  const elements = new Map<string, SVGGElement>();
+  nodeSel.each(function (d) {
+    elements.set(d.node.id, this);
+  });
+  select(clusterLayer.node() as SVGGElement)
+    .selectAll<SVGGElement, ClusterView>('g.cluster:not(.exiting) g.cluster-header')
+    .each(function (c) {
+      elements.set(c.box.id, this);
+    });
+  const drawn = new Set(clusterViews.map((c) => c.box.id));
+  const order = nestedReadingOrder([
+    ...clusterViews.map((c) => ({
+      id: c.box.id,
+      x: c.box.x - c.box.w / 2,
+      y: c.box.y - c.box.h / 2,
+      parent: c.parent !== null && drawn.has(c.parent) ? c.parent : null,
+    })),
+    ...nodeData.map((d) => {
+      const parent = input.clusterOf?.[d.node.id];
+      return {
+        id: d.node.id,
+        x: d.box.x,
+        y: d.box.y,
+        parent: parent !== undefined && drawn.has(parent) ? parent : null,
+      };
+    }),
+  ]);
+  const state = roving.get(root) ?? { focused: null, order, elements };
   state.order = order;
-  roving.set(layerNode, state);
-  updateTabStops(layerNode, rovingTabStop(order, state.focused, input.selectedId));
+  state.elements = elements;
+  roving.set(root, state);
+  updateTabStops(state, rovingTabStop(order, state.focused, input.selectedId));
   nodeSel.each(function (d) {
     const g = select(this);
     moveAttr(this, 'transform', `translate(${d.box.x},${d.box.y})`, duration, always);
@@ -342,11 +427,21 @@ export function renderGraph(
       .attr('cx', geo.ring.x)
       .attr('cy', geo.ring.y)
       .attr('r', geo.ring.r);
-    g.select('text.label')
+    const label = g
+      .select<SVGTextElement>('text.label')
       .attr('x', geo.label.x)
-      .attr('y', geo.label.y)
       .attr('text-anchor', geo.label.anchor)
-      .text(truncateLabel(d.node.name, geo.maxChars));
+      .node();
+    if (label) {
+      labels.set(label, {
+        name: d.node.name,
+        maxChars: geo.maxChars,
+        x: geo.label.x,
+        y: geo.label.y,
+        wide: { ...geo.wide, y: geo.compact ? geo.label.y : geo.ring.y },
+      });
+      scaleLabel(label, labelScales.get(root) ?? 1);
+    }
     g.select('text.caption')
       .attr('display', geo.caption ? null : 'none')
       .attr('x', geo.caption?.x ?? 0)
@@ -357,6 +452,14 @@ export function renderGraph(
       .attr('transform', `translate(${geo.severity.x},${geo.severity.y})`)
       .select('text')
       .text(severity ? SEVERITY_GLYPH[severity] : '');
+    const pinned = input.pinnedIds?.has(d.node.id) ?? false;
+    const pinAt = geo.compact
+      ? { x: geo.ring.x - geo.ring.r * 0.75, y: geo.ring.y + geo.ring.r * 0.75 }
+      : { x: d.box.w / 2 - 9, y: d.box.h / 2 - 9 };
+    g.select('path.pin-mark')
+      .attr('display', pinned ? null : 'none')
+      .attr('d', pinned ? pinPath(pinAt.x, pinAt.y) : null);
+    renderCard(g, d, input.diagnosticCounts?.get(d.node.id) ?? 0);
   });
   nodeSel.select('title').text((d) => {
     const activation = activationLabel(d.node.attributes.activation);
@@ -367,6 +470,204 @@ export function renderGraph(
     if (severity) parts.push(`worst diagnostic: ${severity}`);
     return parts.join(' · ');
   });
+}
+
+interface LabelSpec {
+  name: string;
+  /** Characters that fit at scale 1, beside the engine badge. */
+  maxChars: number;
+  x: number;
+  /** Baseline with the caption below it (scale 1). */
+  y: number;
+  /** Enlarged placement: caption and engine badge hidden, the name uses the whole shape. */
+  wide: { x: number; y: number; maxChars: number };
+}
+
+const labels = new WeakMap<SVGTextElement, LabelSpec>();
+/** Current node-name scale per canvas root (semantic zoom). */
+const labelScales = new WeakMap<SVGGElement, number>();
+
+function scaleLabel(el: SVGTextElement, scale: number): void {
+  const spec = labels.get(el);
+  if (!spec) return;
+  const wide = scale > 1;
+  const chars = wide ? spec.wide.maxChars / scale : spec.maxChars;
+  el.textContent = truncateLabel(spec.name, Math.max(3, Math.floor(chars)));
+  el.setAttribute('x', String(wide ? spec.wide.x : spec.x));
+  el.setAttribute('y', String(wide ? spec.wide.y : spec.y));
+  if (wide) el.style.fontSize = `${LABEL_PX * scale}px`;
+  else el.style.removeProperty('font-size');
+}
+
+/**
+ * Semantic zoom for node names: enlarge them (and cut them shorter) as the view zooms out, so they
+ * stay readable; captions hide meanwhile (`labels-scaled` on the root). No-op when unchanged.
+ */
+export function applyLabelScale(root: SVGGElement, scale: number): void {
+  if (labelScales.get(root) === scale) return;
+  labelScales.set(root, scale);
+  root.classList.toggle('labels-scaled', scale > 1);
+  for (const el of root.querySelectorAll<SVGTextElement>('g.node text.label'))
+    scaleLabel(el, scale);
+}
+
+/** A map pin (head + needle) at (x, y): marks a node whose position the user pinned. */
+function pinPath(x: number, y: number): string {
+  const r = 3.2;
+  return `M${x - r},${y - 2} a${r},${r} 0 1 1 ${r * 2},0 a${r},${r} 0 1 1 ${-r * 2},0 Z M${x},${y + 1} V${y + 7}`;
+}
+
+/** Card graph-unit font (7.5 px) → roughly this many pixels per character. */
+const CARD_CHAR_PX = 4.3;
+
+/** Close-zoom card under the node: badges, description (≤ 2 lines), globs. Hidden by CSS otherwise. */
+function renderCard(
+  g: Selection<SVGGElement, unknown, null, undefined>,
+  d: NodeDatum,
+  diagnosticCount: number,
+): void {
+  const width = Math.max(20, Math.floor((d.box.w + 16) / CARD_CHAR_PX));
+  const lines = nodeCardLines(d.node, diagnosticCount, width);
+  const x = -d.box.w / 2 + 2;
+  const card = g.select<SVGTextElement>('text.card').attr('y', d.box.h / 2 + 2);
+  const rows: [string, string | null][] = [
+    ['tspan.card-badges', lines.badges],
+    ['tspan.card-desc-1', lines.description[0] ?? null],
+    ['tspan.card-desc-2', lines.description[1] ?? null],
+    ['tspan.card-globs', lines.globs],
+  ];
+  let first = true;
+  for (const [selector, text] of rows) {
+    const span = card.select(selector);
+    if (text === null) {
+      span.attr('display', 'none').text('');
+      continue;
+    }
+    span
+      .attr('display', null)
+      .attr('x', x)
+      .attr('dy', first ? '1em' : '1.25em')
+      .text(text);
+    first = false;
+  }
+}
+
+const CLUSTER_TITLE_X = 12;
+
+/**
+ * Directory clusters: a tinted container with a header button (toggle, title, node count,
+ * issue count) and, when anything inside has a warning / error, a severity halo. Collapsed
+ * clusters are compact boxes with a kind summary. Positions tween like nodes.
+ */
+function renderClusters(
+  root: SVGGElement,
+  layer: Selection<SVGGElement, unknown, null, undefined>,
+  views: readonly ClusterView[],
+  duration: number,
+  callbacks: { current: RenderCallbacks },
+): void {
+  const sel = layer
+    .selectAll<SVGGElement, ClusterView>('g.cluster:not(.exiting)')
+    .data(views, (c) => c.box.id)
+    .join(
+      (enter) => {
+        const g = enter.append('g');
+        g.append('rect').attr('class', 'cluster-halo');
+        g.append('rect')
+          .attr('class', 'cluster-body')
+          .on('click', (event: MouseEvent, c) => {
+            if (!c.box.collapsed) return;
+            event.stopPropagation();
+            callbacks.current.onToggleCluster?.(c.box.id);
+          });
+        const header = g.append('g').attr('class', 'cluster-header').attr('role', 'button');
+        header.append('rect').attr('class', 'cluster-header-hit');
+        const title = header.append('text').attr('class', 'cluster-title');
+        title.append('tspan').attr('class', 'cluster-toggle');
+        title.append('tspan').attr('class', 'cluster-name');
+        title.append('tspan').attr('class', 'cluster-count');
+        title.append('tspan').attr('class', 'cluster-issues');
+        g.append('text').attr('class', 'cluster-kinds');
+        g.append('title');
+        header.on('click', (event: MouseEvent, c) => {
+          event.stopPropagation();
+          callbacks.current.onToggleCluster?.(c.box.id);
+        });
+        header.on('focus', (_event: FocusEvent, c) => onItemFocus(root, c.box.id));
+        header.on('keydown', (event: KeyboardEvent, c) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            callbacks.current.onToggleCluster?.(c.box.id);
+            return;
+          }
+          onItemArrow(root, c.box.id, event);
+        });
+        // Dragging on a cluster pans the canvas (no node drag); clicks still reach the header.
+        return g;
+      },
+      (update) => update,
+      (exit) => fadeOut(exit, duration),
+    );
+  sel
+    .attr('class', (c) => {
+      const parts = ['cluster', `depth-${Math.min(c.box.depth, 3)}`];
+      if (c.box.collapsed) parts.push('collapsed');
+      const worst = c.summary.worst;
+      if (worst === 'warning' || worst === 'error') parts.push(`severity-${worst}`);
+      // The halo marks the innermost clusters holding the issues (not every ancestor).
+      const haloed = c.box.collapsed ? worst : c.summary.directWorst;
+      if (haloed === 'warning' || haloed === 'error') parts.push('has-issues', `halo-${haloed}`);
+      return parts.join(' ');
+    })
+    .each(function (c) {
+      const g = select(this);
+      const { box, summary } = c;
+      const x0 = box.x - box.w / 2;
+      const y0 = box.y - box.h / 2;
+      moveAttr(this, 'transform', `translate(${x0},${y0})`, duration, always);
+      for (const cls of ['rect.cluster-body', 'rect.cluster-halo']) {
+        const rect = g.select<SVGRectElement>(cls).node();
+        if (!rect) continue;
+        moveAttr(rect, 'width', String(box.w), duration, always);
+        moveAttr(rect, 'height', String(box.h), duration, always);
+      }
+      g.selectAll('rect.cluster-body, rect.cluster-halo').attr('rx', box.collapsed ? 12 : 10);
+      g.select('rect.cluster-header-hit')
+        .attr('width', box.w)
+        .attr('height', box.collapsed ? box.h : 36);
+      const header = g.select('g.cluster-header');
+      header
+        .attr('aria-expanded', String(!box.collapsed))
+        .attr(
+          'aria-label',
+          `Directory ${c.path}: ${summary.size} nodes` +
+            (summary.issues > 0 ? `, ${summary.issues} with ${summary.worst}s` : '') +
+            (box.collapsed ? '. Collapsed; Enter expands.' : '. Enter collapses.'),
+        );
+      const title = header
+        .select('text.cluster-title')
+        .attr('x', CLUSTER_TITLE_X)
+        .attr('y', box.collapsed ? 22 : 8);
+      title.select('tspan.cluster-toggle').text(box.collapsed ? '▸ ' : '▾ ');
+      title.select('tspan.cluster-name').text(box.label);
+      title.select('tspan.cluster-count').text(`  ${summary.size}`);
+      title
+        .select('tspan.cluster-issues')
+        .text(
+          summary.worst === 'warning' || summary.worst === 'error'
+            ? `  · ${summary.issues} ${summary.worst}${summary.issues === 1 ? '' : 's'}`
+            : '',
+        );
+      g.select('text.cluster-kinds')
+        .attr('display', box.collapsed ? null : 'none')
+        .attr('x', CLUSTER_TITLE_X + 2)
+        .attr('y', 42)
+        .text(box.collapsed ? kindSummaryText(summary.kinds) : '');
+      g.select('title').text(
+        `${c.path} · ${summary.size} nodes (${kindSummaryText(summary.kinds, 4)})` +
+          (summary.issues > 0 ? ` · ${summary.issues} with ${summary.worst}s` : ''),
+      );
+    });
 }
 
 /** Movement below this many pixels is a click, not a drag. */
@@ -405,6 +706,7 @@ function dragBehavior(
       totalX = 0;
       totalY = 0;
       destination = targets.get(this);
+      callbacks.current.onHoverNode?.(d.node.id, null);
       select(this).interrupt('layout');
       const drawn = parseTranslate(this.getAttribute('transform'));
       if (drawn) d.box = { ...d.box, x: drawn.x, y: drawn.y };
@@ -468,7 +770,8 @@ export function layoutBounds(
   let minY = Number.POSITIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
   let any = false;
-  for (const b of Object.values(layout.nodes)) {
+  const clusters = (layout as { clusters?: Record<string, Box> }).clusters ?? {};
+  for (const b of [...Object.values(layout.nodes), ...Object.values(clusters)]) {
     any = true;
     minX = Math.min(minX, b.x - b.w / 2);
     maxX = Math.max(maxX, b.x + b.w / 2);

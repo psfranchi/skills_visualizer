@@ -13,6 +13,7 @@ interface ToolbarProps {
   onFit(): void;
   onResetLayout(): void;
   onRescan(): void;
+  onOpenPalette(): void;
   theme: ThemePreference;
   onCycleTheme(): void;
 }
@@ -44,6 +45,7 @@ export function Toolbar({
   onFit,
   onResetLayout,
   onRescan,
+  onOpenPalette,
   theme,
   onCycleTheme,
 }: ToolbarProps) {
@@ -128,6 +130,15 @@ export function Toolbar({
         Focus selection
       </label>
       <div className="toolbar-actions">
+        <button
+          type="button"
+          className="palette-button"
+          onClick={onOpenPalette}
+          title="Command palette (/ or Ctrl-K)"
+          aria-keyshortcuts="/ Control+K Meta+K"
+        >
+          Commands <kbd>/</kbd>
+        </button>
         <button type="button" onClick={onFit}>
           Fit
         </button>

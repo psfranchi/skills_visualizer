@@ -5,9 +5,9 @@
  * Targets are `fixture:<name>` (materialized with the real agent-config names into a temp dir)
  * or a directory path. Default: `fixture:conflicts-basic` and this repo. For each target it
  * starts the built static server on a free port (127.0.0.1), opens system Chromium through
- * playwright-core, and writes light + dark PNGs of the graph (overview, a node selected to
- * show the path to its nearest instruction, and a close zoom with the legend collapsed) to `shots/`
- * (gitignored).
+ * playwright-core, and writes light + dark PNGs of the graph to `shots/` (gitignored):
+ * overview, a node selected (path to its nearest instruction), a hover card, the command palette,
+ * the far zoom level, every directory collapsed, and a close zoom (cards) with the legend collapsed.
  *
  * Chromium: absolute `CHROMIUM_PATH`, else `/snap/bin/chromium` (verified executable). When
  * none is found the script prints a note and exits 0, so it never fails a machine without a
@@ -137,19 +137,26 @@ async function selectInterestingNode(page) {
   return clicked;
 }
 
-/** Wheel-zoom on the first node matching `selector` until it is drawn at a legible size. */
-async function zoomInto(page, selector) {
+/** Wheel-zoom on the first node matching `selector` until it is drawn `minHeight` px tall. */
+async function zoomInto(page, selector, minHeight = 60) {
   const node = page.locator(`.graph-canvas ${selector}`).first();
   if ((await node.count()) === 0) return false;
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 30; i++) {
     const box = await node.boundingBox();
     if (!box) return false;
-    if (box.height >= 60) break;
+    if (box.height >= minHeight) break;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.wheel(0, -180);
     await page.waitForTimeout(60);
   }
   return true;
+}
+
+/** Fresh page at the server root (no URL view state), graph drawn and settled. */
+async function freshPage(page, server) {
+  await page.goto(server.url);
+  await page.waitForSelector('.graph-canvas g.node', { timeout: 30_000 });
+  await page.waitForTimeout(SETTLE_MS);
 }
 
 async function shootTarget(browser, target, stateDir, options, written) {
@@ -164,31 +171,76 @@ async function shootTarget(browser, target, stateDir, options, written) {
       const context = await isolatedContext(browser, server, colorScheme);
       steps.push(() => context.close());
       const page = await context.newPage();
-      await page.goto(server.url);
-      await page.waitForSelector('.graph-canvas g.node', { timeout: 30_000 });
-      await page.waitForTimeout(SETTLE_MS);
       const base = path.join(options.out, `${slug(target)}-${colorScheme}`);
-      await page.screenshot({ path: `${base}.png` });
-      written.push(`${base}.png`);
+      const shot = async (suffix) => {
+        const file = `${base}${suffix}.png`;
+        await page.screenshot({ path: file });
+        written.push(file);
+      };
+      await freshPage(page, server);
+      await shot('');
+
       if (await selectInterestingNode(page)) {
         await page.waitForTimeout(SETTLE_MS);
         await zoomInto(page, 'g.node.selected');
         await page.mouse.move(0, 0); // no hover outline in the shot
         await page.waitForTimeout(SETTLE_MS / 3);
-        await page.screenshot({ path: `${base}-selected.png` });
-        written.push(`${base}-selected.png`);
+        await shot('-selected');
       }
-      // Fresh page without a selection; collapse the legend (persisted) for the close-up.
+
+      // Hover card on a node with a description, at a readable zoom.
+      await freshPage(page, server);
+      const hoverTarget = ['g.node.kind-rule', 'g.node.kind-skill', 'g.node.kind-agent', 'g.node'];
+      for (const selector of hoverTarget) {
+        if ((await page.locator(`.graph-canvas ${selector}`).count()) === 0) continue;
+        await zoomInto(page, selector, 42);
+        const box = await page.locator(`.graph-canvas ${selector}`).first().boundingBox();
+        if (!box) break;
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.waitForSelector('.hover-card', { timeout: 5_000 });
+        await page.waitForTimeout(500); // size line resolves
+        await shot('-hover');
+        break;
+      }
+
+      // Command palette with a query.
+      await freshPage(page, server);
+      await page.mouse.move(0, 0);
+      await page.keyboard.press('Control+k');
+      await page.waitForSelector('.palette-input');
+      await page.keyboard.type('re');
+      await page.waitForTimeout(200);
+      await shot('-palette');
+      await page.keyboard.press('Escape');
+
+      // Far semantic zoom: clusters with counts and severity halos.
+      await page.keyboard.press('Control+k');
+      await page.keyboard.type('zoom clusters');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(SETTLE_MS);
+      await shot('-far');
+
+      // Every directory collapsed (palette command), fitted.
+      await page.keyboard.press('Control+k');
+      await page.keyboard.type('collapse all');
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(SETTLE_MS);
+      if ((await page.locator('.graph-canvas g.cluster.collapsed').count()) > 0) {
+        await shot('-collapsed');
+      }
+
+      // Close zoom (cards) on a fresh page with the legend collapsed (persisted).
+      await freshPage(page, server);
       await page.click('.legend summary');
       await page.waitForTimeout(200); // the details `toggle` event (which persists) is async
-      await page.reload();
-      await page.waitForSelector('.graph-canvas g.node', { timeout: 30_000 });
-      await page.waitForTimeout(SETTLE_MS);
-      if (await zoomInto(page, 'g.node.kind-agent')) {
-        await page.mouse.move(0, 0);
-        await page.waitForTimeout(SETTLE_MS);
-        await page.screenshot({ path: `${base}-zoom.png` });
-        written.push(`${base}-zoom.png`);
+      await freshPage(page, server);
+      for (const selector of ['g.node.kind-rule', 'g.node.kind-agent', 'g.node']) {
+        if (await zoomInto(page, `${selector}`, 78)) {
+          await page.mouse.move(0, 0);
+          await page.waitForTimeout(SETTLE_MS);
+          await shot('-zoom');
+          break;
+        }
       }
     }
   } finally {
