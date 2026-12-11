@@ -52,6 +52,10 @@ export const COLLAPSED_HEIGHT = 58;
 /** Space under each node row for close-zoom cards (description, globs, badges). */
 export const CARD_BAND = 30;
 const GRID_GAP_X = 18;
+/** Bottom padding: room for the last row's cards (badges + two lines). */
+const CLUSTER_BOTTOM = CARD_BAND;
+/** Vertical gap between packed rows of blocks: room for the cards above. */
+const BLOCK_GAP_Y = CARD_BAND + 2;
 const BLOCK_GAP = 26;
 const TOP_MARGIN = 20;
 /** Aspect (width / height) the packing aims at: a landscape canvas beside two side panels. */
@@ -219,7 +223,7 @@ function shelf(blocks: readonly Placed[], order: readonly number[], limit: numbe
   for (const i of order) {
     const block = blocks[i] as Placed;
     if (x > 0 && x + block.w > limit) {
-      y += rowH + BLOCK_GAP;
+      y += rowH + BLOCK_GAP_Y;
       x = 0;
       rowH = 0;
     }
@@ -412,7 +416,8 @@ export function layoutClustered(
       const placed = layoutGroup(items, levelEdges, aspect, dagreCache);
       contents.set(id, placed);
       const w = Math.max(placed.w, c.label.length * 7.5 + 80) + CLUSTER_PAD * 2;
-      const h = placed.h + CLUSTER_HEADER + CLUSTER_PAD;
+      // The bottom row's close-zoom cards hang below it: keep them inside the box.
+      const h = placed.h + CLUSTER_HEADER + CLUSTER_BOTTOM;
       sizes.set(id, { w, h });
       return { id, cluster: true, w, h };
     };

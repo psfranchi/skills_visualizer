@@ -517,8 +517,8 @@ function pinPath(x: number, y: number): string {
   return `M${x - r},${y - 2} a${r},${r} 0 1 1 ${r * 2},0 a${r},${r} 0 1 1 ${-r * 2},0 Z M${x},${y + 1} V${y + 7}`;
 }
 
-/** Card graph-unit font (7.5 px) → roughly this many pixels per character. */
-const CARD_CHAR_PX = 4.3;
+/** Card graph-unit font (7 px) → roughly this many pixels per character. */
+const CARD_CHAR_PX = 4;
 
 /** Close-zoom card under the node: badges, description (≤ 2 lines), globs. Hidden by CSS otherwise. */
 function renderCard(

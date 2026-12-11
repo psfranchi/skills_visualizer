@@ -564,6 +564,25 @@ button.link.small {
   stroke-width: 2.5;
 }
 
+.legend-cluster rect {
+  fill: var(--cluster-fill-far);
+  stroke: var(--cluster-stroke);
+}
+
+.legend-cluster.halo rect {
+  stroke: var(--severity-warning);
+  stroke-opacity: 0.6;
+  stroke-width: 3;
+}
+
+.legend kbd {
+  padding: 0 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
 .legend-note {
   margin: 2px 10px 2px;
   font-size: 10.5px;
@@ -1038,7 +1057,7 @@ button.link.small {
 .graph-canvas .node .card {
   display: none;
   font-family: var(--font-sans);
-  font-size: 7.5px;
+  font-size: 7px;
   fill: var(--muted);
   pointer-events: none;
 }
