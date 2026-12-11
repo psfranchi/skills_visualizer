@@ -9,6 +9,7 @@ import {
   preparePacket,
   SnapshotSource,
 } from '../analysis/packet';
+import { type ReportInput, renderReport, reportSummary } from '../analysis/report';
 import { type RubricRule, rubricApplies, rubricClients } from '../analysis/rubric';
 import {
   CLIENTS,
@@ -45,10 +46,21 @@ import {
   STATE_DIR,
   submitFindings,
   writePacket,
+  writeReport,
 } from '../server/node/analysis-store';
 import { LocalFileSource } from '../server/node/local-file-source';
 
-const COMMANDS = ['scan', 'dev', 'serve', 'analyze', 'context', 'status', 'rubrics'] as const;
+const COMMANDS = [
+  'scan',
+  'dev',
+  'serve',
+  'analyze',
+  'context',
+  'status',
+  'report',
+  'view',
+  'rubrics',
+] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage:
@@ -60,6 +72,8 @@ const USAGE = `Usage:
   skills-visualizer analyze submit <file|-> [dir]
   skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]
   skills-visualizer status [dir] [--json]   (exit 0 up to date, 3 stale / unanalysed / never)
+  skills-visualizer report [dir]   (writes .skills-visualizer/report.md; exit 0 up to date, 3 otherwise)
+  skills-visualizer view [dir] [--port <n>] [--annotations on|off]
   skills-visualizer rubrics list [dir] [--json]
   skills-visualizer rubrics show <id> [dir] [--json]`;
 
@@ -536,52 +550,93 @@ export function statusErrorMessage(error: unknown): string {
   return `status: could not read the repository or its analysis state${safe}`;
 }
 
+/** Everything `status` and `report` derive from the repo and its stored analysis. */
+interface Analysis extends ReportInput {
+  status: StatusResponse;
+}
+
+/**
+ * Scans the repo and reads the stored analysis (one results generation): the status plus the
+ * findings as served. Null after printing why (`results` unreadable: exit 1, not "never analysed",
+ * so a hook or CI step that only warns on exit 3 still fails).
+ */
+async function readAnalysis(root: string, io: CliIo, command: string): Promise<Analysis | null> {
+  const source = await LocalFileSource.open(root);
+  const graph = await scan(source);
+  const results = await readResults(root);
+  if (results.state === 'unreadable') {
+    io.stderr(
+      `${command}: ${STATE_DIR}/results is unreadable (corrupt, oversized or not a regular file); move it aside and re-run the analysis.`,
+    );
+    return null;
+  }
+  const manifest = results.state === 'ok' ? results.manifest : null;
+  const triage = await readTriage(root);
+  if (triage.state === 'unreadable') {
+    io.stderr(
+      `${command}: ${STATE_DIR}/triage.json is unreadable; dismissed findings not counted.`,
+    );
+  }
+  const rubricSet = await repoRubrics(root, source, io, command, overridesAllowed(io));
+  const rubrics = rubricSet.rubrics.map((r) => r.ref);
+  const findings = servedFindings(
+    results.state === 'ok' ? results.findings : [],
+    graph,
+    rubrics,
+    manifest?.rubrics,
+  );
+  const entries = triage.state === 'unreadable' ? [] : triage.triage.entries;
+  const status = analysisStatus({
+    manifest,
+    graph,
+    findings,
+    triage: entries,
+    rubrics,
+    unpacked: await unpackedNewFiles(graph, manifest, (p) => source.read(p as RepoPath)),
+    paths: await source.list(),
+  });
+  // H6: configured overrides and whether they apply (only with the user's opt-in).
+  const overrides = rubricOverrideState(rubricSet);
+  if (overrides.configured > 0) status.rubricOverrides = overrides;
+  return { status, findings, triage: entries, manifest };
+}
+
 async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
   const parsed = parseStatusArgs(args);
   if (!parsed) {
     io.stderr(USAGE);
     return 2;
   }
-  const root = path.resolve(io.cwd, parsed.dir);
   try {
-    const source = await LocalFileSource.open(root);
-    const graph = await scan(source);
-    // Manifest and findings from one results generation; corrupt results are an error (exit 1),
-    // not "never analysed", so a hook or CI step that only warns on exit 3 still fails.
-    const results = await readResults(root);
-    if (results.state === 'unreadable') {
-      io.stderr(
-        `status: ${STATE_DIR}/results is unreadable (corrupt, oversized or not a regular file); move it aside and re-run the analysis.`,
-      );
-      return 1;
-    }
-    const manifest = results.state === 'ok' ? results.manifest : null;
-    const triage = await readTriage(root);
-    if (triage.state === 'unreadable') {
-      io.stderr(`status: ${STATE_DIR}/triage.json is unreadable; dismissed findings not counted.`);
-    }
-    const rubricSet = await repoRubrics(root, source, io, 'status', overridesAllowed(io));
-    const rubrics = rubricSet.rubrics.map((r) => r.ref);
-    const status: StatusResponse = analysisStatus({
-      manifest,
-      graph,
-      findings: servedFindings(
-        results.state === 'ok' ? results.findings : [],
-        graph,
-        rubrics,
-        manifest?.rubrics,
-      ),
-      triage: triage.state === 'unreadable' ? [] : triage.triage.entries,
-      rubrics,
-      unpacked: await unpackedNewFiles(graph, manifest, (p) => source.read(p as RepoPath)),
-      paths: await source.list(),
-    });
-    const overrides = rubricOverrideState(rubricSet);
-    if (overrides.configured > 0) status.rubricOverrides = overrides;
+    const analysis = await readAnalysis(path.resolve(io.cwd, parsed.dir), io, 'status');
+    if (!analysis) return 1;
+    const { status } = analysis;
     io.stdout(parsed.json ? `${terminalJson(status)}\n` : formatStatus(status));
     return status.upToDate ? 0 : STATUS_EXIT_STALE;
   } catch (error) {
     io.stderr(statusErrorMessage(error));
+    return 1;
+  }
+}
+
+/** `report`: write `.skills-visualizer/report.md`; JSON summary on stdout, exit 3 unless up to date. */
+async function runReport(args: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseStatusArgs(args);
+  if (!parsed) {
+    io.stderr(USAGE);
+    return 2;
+  }
+  try {
+    const root = path.resolve(io.cwd, parsed.dir);
+    const analysis = await readAnalysis(root, io, 'report');
+    if (!analysis) return 1;
+    await writeReport(root, renderReport(analysis));
+    const summary = reportSummary(analysis);
+    io.stdout(`${terminalJson({ path: `${STATE_DIR}/report.md`, ...summary })}\n`);
+    io.stderr(`report: ${statusSummary(analysis.status)}`);
+    return analysis.status.upToDate ? 0 : STATUS_EXIT_STALE;
+  } catch (error) {
+    io.stderr(statusErrorMessage(error).replace(/^status:/, 'report:'));
     return 1;
   }
 }
@@ -789,6 +844,58 @@ async function runServer(
   return 0;
 }
 
+export interface ViewArgs extends ServerArgs {
+  annotations?: 'on' | 'off';
+}
+
+/** `[dir] [--port <n>] [--annotations on|off]`; dir defaults to `.`. */
+export function parseViewArgs(args: readonly string[]): ViewArgs | null {
+  const rest: string[] = [];
+  let annotations: 'on' | 'off' | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i] ?? '';
+    const [flag, inline] = arg.startsWith('--') ? arg.split(/=(.*)/s, 2) : [arg, undefined];
+    if (flag === '--annotations') {
+      const value = inline ?? args[++i];
+      if (value !== 'on' && value !== 'off') return null;
+      annotations = value;
+    } else {
+      rest.push(arg);
+    }
+  }
+  const server = parseServerArgs(rest);
+  if (!server) return null;
+  return annotations === undefined ? server : { ...server, annotations };
+}
+
+/** The URL `view` prints: token exchange plus the optional annotation switch. */
+export function viewUrl(
+  server: { url: string; token: string },
+  annotations?: 'on' | 'off',
+): string {
+  return `${server.url}?token=${server.token}${annotations ? `&annotations=${annotations}` : ''}`;
+}
+
+/** `view`: serve the built UI for one repo in the foreground; prints the token URL on stderr. */
+async function runView(args: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseViewArgs(args);
+  if (!parsed) {
+    io.stderr(USAGE);
+    return 2;
+  }
+  const { startStaticServer } = await import('../server/node/main');
+  const root = path.resolve(io.cwd, parsed.dir);
+  const server = await startStaticServer({
+    root,
+    ...(parsed.port === undefined ? {} : { port: parsed.port }),
+  });
+  // The token only appears in this terminal line; the exchange redirect keeps `annotations`.
+  io.stderr(
+    `skills-visualizer view: ${viewUrl(server, parsed.annotations)} (root: ${path.basename(root)})`,
+  );
+  return 0;
+}
+
 function summarize(counts: Iterable<string>): string {
   const tally = new Map<string, number>();
   for (const key of counts) tally.set(key, (tally.get(key) ?? 0) + 1);
@@ -833,6 +940,8 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
     if (command === 'analyze') return await runAnalyze(argv.slice(1), io);
     if (command === 'context') return await runContext(argv.slice(1), io);
     if (command === 'status') return await runStatus(argv.slice(1), io);
+    if (command === 'report') return await runReport(argv.slice(1), io);
+    if (command === 'view') return await runView(argv.slice(1), io);
     if (command === 'rubrics') return await runRubrics(argv.slice(1), io);
     return await runServer(command, argv.slice(1), io);
   } catch (error) {

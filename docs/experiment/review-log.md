@@ -20,6 +20,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #27 | H4 findings in the viewer (incl. UI4) | claude/opus | R1 codex/gpt-6 high + screenshots · cross · 1H/8M/7L · 163k; R2 codex medium · 94k · MERGE-OK, 3 not fixed → escalated; R3 codex medium · 49k · lock rewrite 2H/1M new; arbiter claude/sonnet (inspected code) $0.16 → (b) remove auto stale-lock eviction | — | 2026-12-11 by agent | #24 closed, #28 #29 |
 | #30 | UI5 canvas scale, incremental layout, export, CI visual checks | claude/opus | R1 codex/gpt-6 high + screenshots · cross · 1H/7M/6L · 158k; R2 codex medium · 74k · MERGE-OK, 3 not fixed → escalated; R3 codex medium · 57k · all fixed, 3L → #32 · MERGE-OK | — | 2026-12-11 by agent | #31 #32 |
 | #33 | H5 staleness status (CLI, API, banner) | claude/opus | R1 codex/gpt-6 high · cross · 3H/6M/2L · 126k; R2 codex medium · 72k · 4 not fixed + 2M; R3 codex medium · 46k · 1 new High (legacy coverage stamped v2); arbiter claude/sonnet $0.18 → (b) one targeted commit | — | 2026-12-11 by agent | #34 |
+| #36 | H6 rubrics (format, parser, overrides, client coverage) | claude/opus | R1 codex/gpt-6 high · cross · 2H/10M/6L · 143k; R2 claude/sonnet fix check $0.28 + claude/opus security escalation (fresh, fix delta > 200 lines, Codex below quota floor) $0.75 · same-family · both found the same new High (budget fallback packet never submittable); R3 claude/opus $0.57 · High fixed · 1M/2L → #38 #39 · MERGE-OK | — | 2026-12-11 by agent | #38 #39 |
 
 ## Notes and lessons
 
@@ -47,6 +48,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: scope rule vs CI.** The reviewer asked for an artifact-upload action; pinning it needs a non-psfranchi lookup, so it was deferred to the owner (#31). The GitHub-scope rule makes some supply-chain tasks owner-only.
 - **2026-12-11: CI flake.** The `ui-check` visual job hung to the 25-minute timeout once on #33. A rerun of only the failed job passed. Lesson: rerun once before blaming the commit; consider a per-step timeout in `ui-check` (issue #35 instead of adding one here).
 - **2026-12-11: pattern.** Staleness/coverage logic produced new Highs in every fix delta (each fix redefined coverage). The arbiter's rule "missing evidence ⇒ not covered" ended it. Fail-safe defaults beat finer heuristics (see #27 lock eviction).
+- **2026-12-11: same High from two reviewers (#36).** Sonnet's cheap fix check and Opus's fresh escalation independently found the identical new High in the fix delta (the fix for 'overrides overflow the header' broke submit); the R1 fix had a passing test that asserted the wrong thing (index held shipped hashes).
 
 ## Decisions (arbiter)
 

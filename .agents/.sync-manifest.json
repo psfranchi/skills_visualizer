@@ -20,6 +20,7 @@
     ".claude/skills/pr-review/SKILL.md",
     ".claude/skills/quota-dispatch/SKILL.md",
     ".claude/skills/ship-checklist/SKILL.md",
+    ".claude/skills/skills-visualizer/SKILL.md",
     ".claude/skills/stack-commands/SKILL.md",
     ".codex/agents/builder.toml",
     ".codex/agents/explorer.toml",
@@ -48,6 +49,7 @@
     ".cursor/skills/pr-review/SKILL.md",
     ".cursor/skills/quota-dispatch/SKILL.md",
     ".cursor/skills/ship-checklist/SKILL.md",
+    ".cursor/skills/skills-visualizer/SKILL.md",
     ".cursor/skills/stack-commands/SKILL.md",
     "CLAUDE.md"
   ]

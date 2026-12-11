@@ -715,6 +715,17 @@ async function replaceFile(state: StateDir, file: string, text: string): Promise
   }
 }
 
+/** Basename of the Markdown report inside the state directory (H7). */
+export const REPORT_FILE = 'report.md';
+
+/** Atomically writes `.skills-visualizer/report.md` (private, never follows links). */
+export async function writeReport(root: string, text: string): Promise<void> {
+  await ensureStateDir(root);
+  const state = await StateDir.open(root, true);
+  if (!state) throw new Error('could not open the state directory');
+  await replaceFile(state, path.join(state.dir, REPORT_FILE), text);
+}
+
 async function configHash(state: StateDir): Promise<string> {
   const text = (await state.readSmallFile(path.join(state.dir, 'config.json'))) ?? '';
   return sha256Hex(new TextEncoder().encode(text));
