@@ -29,6 +29,11 @@ export class MemoryFileSource implements FileSource {
     return [...this.#files.keys()].filter((path) => !isIgnoredPath(path)).sort();
   }
 
+  async size(path: RepoPath): Promise<number | null> {
+    const bytes = this.#files.get(path);
+    return bytes && !isIgnoredPath(path) ? bytes.length : null;
+  }
+
   async read(path: RepoPath): Promise<Uint8Array | null> {
     const bytes = this.#files.get(path);
     return bytes && !isIgnoredPath(path) ? new Uint8Array(bytes) : null;

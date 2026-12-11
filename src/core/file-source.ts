@@ -9,6 +9,11 @@ export interface FileSource {
   list(): Promise<RepoPath[]>;
   /** Null when the path is missing or not readable through this source. */
   read(path: RepoPath): Promise<Uint8Array | null>;
+  /**
+   * Size in bytes of a listed file without reading it (from the listing), or null when unknown.
+   * Optional: callers that budget reads check it first and fall back to reading.
+   */
+  size?(path: RepoPath): Promise<number | null>;
   /** Issues found while listing (skipped symlinks, oversized files). */
   diagnostics?(): Promise<GraphDiagnostic[]>;
 }
