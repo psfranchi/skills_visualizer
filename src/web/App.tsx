@@ -14,6 +14,7 @@ import {
 import { GraphCanvas } from './GraphCanvas';
 import { Inspector } from './Inspector';
 import { Legend } from './Legend';
+import { instructionLoadPath } from './load-path';
 import {
   defaultFilters,
   type Filters,
@@ -21,9 +22,8 @@ import {
   focusNeighborhood,
   listedNodes,
   nodeSeverities,
-  pathEdgeIds,
-  pathToNearestInstruction,
   searchMatches,
+  structureKey,
   visibleGraph,
 } from './model';
 import { NodeList } from './NodeList';
@@ -127,6 +127,10 @@ export function App() {
     () => (graph ? searchMatches(graph.nodes, filters.search) : null),
     [graph, filters.search],
   );
+  // Dagre reruns only when the visible structure changes: search, focus and severity toggles
+  // produce a new `visible` object with the same ids and must not relayout.
+  const visibleKey = visible ? structureKey(visible) : '';
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by structure (visibleKey), not by the `visible` object identity.
   const layout = useMemo(
     () =>
       graph && visible
@@ -136,7 +140,7 @@ export function App() {
             pinned,
           })
         : null,
-    [graph, visible, pinned],
+    [graph, visibleKey, pinned],
   );
   const severities = useMemo(
     () => (graph ? nodeSeverities(graph, filters.severities) : new Map()),
@@ -193,12 +197,19 @@ export function App() {
   const selected = graph.nodes.find((n) => n.id === selectedId) ?? null;
   const shownNodes = graph.nodes.filter((n) => visible.nodeIds.has(n.id));
   const shownEdges = graph.edges.filter((e) => visible.edgeIds.has(e.id));
-  const focusIds = focusNeighborhood(graph, selectedId, visible.edgeIds, filters.focusSelection);
-  const flowEdgeIds = pathEdgeIds(
-    shownEdges,
-    pathToNearestInstruction(graph, selectedId, visible.edgeIds),
+  const instructionPath = instructionLoadPath(graph, selectedId, visible.edgeIds);
+  const flowEdgeIds = new Set(instructionPath?.edgeIds ?? []);
+  const neighborhood = focusNeighborhood(
+    graph,
+    selectedId,
     visible.edgeIds,
+    filters.focusSelection,
   );
+  // Keep the whole path to the nearest instruction bright, not only direct neighbours.
+  const focusIds =
+    neighborhood && instructionPath
+      ? new Set([...neighborhood, ...instructionPath.nodeIds])
+      : neighborhood;
   const canEdit = nodeIsEditable(selected, meta?.capabilities.write === true, editablePaths);
 
   const onGraphApplied = (next: AgentGraph) => {

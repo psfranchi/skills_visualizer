@@ -12,6 +12,7 @@ import { activationLabel } from './activation';
 import { fetchFile } from './api';
 import { canRichMarkdownPreview, type DocViewMode, initialDocViewMode } from './doc-view';
 import { edgeLabel } from './edge-labels';
+import { instructionLoadPath } from './load-path';
 import { MarkdownPreview } from './MarkdownPreview';
 import {
   diagnosticsForNode,
@@ -19,7 +20,6 @@ import {
   filterDiagnostics,
   incidentEdges,
   nodeEngine,
-  pathToNearestInstruction,
   safeHref,
   sourceDisplay,
 } from './model';
@@ -290,7 +290,7 @@ export function Inspector({
   const focus = focusedEdge?.provenance ?? node.source;
   const activation = activationLabel(node.attributes.activation);
   const engine = nodeEngine(node);
-  const instructionPath = pathToNearestInstruction(graph, node.id, visibleEdgeIds);
+  const instructionPath = instructionLoadPath(graph, node.id, visibleEdgeIds)?.nodeIds ?? null;
 
   return (
     <aside className="inspector" aria-label="Inspector">
@@ -312,7 +312,7 @@ export function Inspector({
       </p>
       {instructionPath && instructionPath.length > 1 && (
         <p className="instruction-path">
-          Path to instruction:{' '}
+          Path to nearest instruction:{' '}
           {instructionPath.map((id, index) => (
             <span key={id}>
               {index > 0 && ' → '}

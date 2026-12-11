@@ -9,13 +9,12 @@ import {
   inferredOnlyNodeIds,
   listedNodes,
   nodeSeverities,
-  pathEdgeIds,
-  pathToNearestInstruction,
   safeHref,
   searchMatches,
   sourceDisplay,
   splitHighlight,
   stepSelection,
+  structureKey,
   visibleGraph,
 } from './model';
 
@@ -219,29 +218,6 @@ describe('focusNeighborhood', () => {
   });
 });
 
-describe('pathToNearestInstruction', () => {
-  it('finds a short path over visible edges', () => {
-    const withInstruction: AgentGraph = {
-      ...graph,
-      nodes: [...graph.nodes, node('instruction:root', 'instruction', 'AGENTS.md', 'AGENTS.md')],
-      edges: [
-        ...graph.edges,
-        {
-          id: 'e4',
-          source: 'instruction:root',
-          target: 'directory:docs',
-          relation: 'applies-to',
-          evidence: 'derived',
-          explanation: 'scope',
-          supportedOperations: [],
-        },
-      ],
-    };
-    const path = pathToNearestInstruction(withInstruction, 'file:docs/x.md', new Set(['e3', 'e4']));
-    expect(path).toEqual(['file:docs/x.md', 'directory:docs', 'instruction:root']);
-  });
-});
-
 describe('safeHref', () => {
   it.each([
     ['https://example.com/a?b', 'https://example.com/a?b'],
@@ -307,30 +283,32 @@ describe('sourceDisplay', () => {
   });
 });
 
-describe('pathEdgeIds', () => {
-  const edges = [
-    { id: 'ab', source: 'a', target: 'b' },
-    { id: 'cb', source: 'c', target: 'b' },
-    { id: 'cd', source: 'c', target: 'd' },
-  ].map(
-    (e) =>
-      ({
-        ...e,
-        relation: 'references',
-        evidence: 'explicit',
-        explanation: '',
-        supportedOperations: [],
-      }) as AgentEdge,
-  );
+describe('structureKey', () => {
+  const small: AgentGraph = {
+    schemaVersion: 1,
+    nodes: [node('a', 'skill', 'a'), node('b', 'file', 'b')],
+    edges: [edge('ab', 'a', 'b', 'explicit'), edge('ba', 'b', 'a', 'inferred')],
+    diagnostics: [],
+  } as unknown as AgentGraph;
 
-  it('collects one visible edge per consecutive pair, in either direction', () => {
-    const all = new Set(['ab', 'cb', 'cd']);
-    expect([...pathEdgeIds(edges, ['a', 'b', 'c'], all)]).toEqual(['ab', 'cb']);
+  it('ignores id order', () => {
+    expect(structureKey({ nodeIds: new Set(['a', 'b']), edgeIds: new Set(['x', 'y']) })).toBe(
+      structureKey({ nodeIds: new Set(['b', 'a']), edgeIds: new Set(['y', 'x']) }),
+    );
   });
 
-  it('skips hidden edges and empty or single-node paths', () => {
-    expect([...pathEdgeIds(edges, ['a', 'b', 'c'], new Set(['ab']))]).toEqual(['ab']);
-    expect(pathEdgeIds(edges, ['a'], new Set(['ab'])).size).toBe(0);
-    expect(pathEdgeIds(edges, null, new Set(['ab'])).size).toBe(0);
+  it('is unchanged by search, focus and severity filters (no relayout)', () => {
+    const base = defaultFilters();
+    const key = structureKey(visibleGraph(small, base));
+    expect(structureKey(visibleGraph(small, { ...base, search: 'zzz' }))).toBe(key);
+    expect(structureKey(visibleGraph(small, { ...base, focusSelection: false }))).toBe(key);
+    expect(structureKey(visibleGraph(small, { ...base, severities: new Set() }))).toBe(key);
+  });
+
+  it('changes when the visible structure changes', () => {
+    const base = defaultFilters();
+    const key = structureKey(visibleGraph(small, base));
+    expect(structureKey(visibleGraph(small, { ...base, showInferred: true }))).not.toBe(key);
+    expect(structureKey(visibleGraph(small, { ...base, kinds: new Set(['skill']) }))).not.toBe(key);
   });
 });
