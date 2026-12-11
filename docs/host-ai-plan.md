@@ -394,6 +394,11 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
     - Exposing why a file is missing from a codex stack (override, cap or unread): the packet keeps verified layers only, and the rubric now says the reason is not given.
     - The parent-directory symlink race in `LocalFileSource` reads: same root cause as #12.
     - A user opt-in before overrides apply: the fenced-data design makes override text inert, and an opt-in would mean another config switch.
+- **After review (PR #36 R2)** — these replace the matching R1 bullets:
+  - **Budget fallback can be submitted.** After a fallback the packet index (and `packetId`) records the rubrics **in effect** (override hashes), not the shipped ones; only the override data blocks are left out of part 0. Submit compares like with like, so the run is accepted while the overrides are unchanged and still refused (`rubrics-changed`) after an override edit. Trade-off: findings are stamped with the override hashes although the host saw only the shipped digests; prepare warns, and `status` does not flag it. `packetId` also hashes whether the fallback happened.
+  - **Pre-H5 findings in `/api/findings`.** A stored finding without `rubricHashes` is served with the hashes of the manifest's rubrics (`citedRubricHashes`), so its rule text matches instead of showing "changed or removed".
+  - **Unknown old hashes keep the merge.** A re-reported finding whose old hashes are unknown (no `rubricHashes`, no manifest entry) merges as before (run ids, hosts, reports kept) instead of being replaced.
+  - **Deferred:** a non-local `FileSource` still checks the override cap after a full read (bounded by its listed size and the source's own read limit). `FileSource` has no capped read, and the production path is the local source.
 
 ### H7 — Dogfood loop in this repo (Improvement E)
 `.agents/skills/skills-visualizer/SKILL.md` (template with `SV_BIN=node dist/cli/main.js`), `scripts/agentic_sync.py`; full loop from **Claude Code and Codex** on this repo and on `conflicts-basic`; cross-host agreement visible; scripted **fake-host e2e** (canned inbox → prepare → submit → status → report). `report.ts` + sanitized `docs/dogfood-findings.md`.

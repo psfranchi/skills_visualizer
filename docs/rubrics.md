@@ -99,7 +99,7 @@ An override file uses the rubric format above, and works like this:
   - `/api/findings` `rules[].overridden`;
   - the viewer's finding inspector.
 - **Hash:** the overridden rubric is re-rendered (see "Versions and hashes") and hashed. So adding, editing or removing an override rule changes `packetId` and marks findings `stale-rubric`, exactly like a rubric edit.
-- **Budget:** when the override data does not fit part 0 at the chosen budget, `prepare` uses the shipped rules for that packet and says so on stderr. `status` then still reports the rubric as changed, because the override was never analysed.
+- **Budget:** when the override data does not fit part 0 at the chosen budget, `prepare` leaves the override blocks out of that packet (the host sees only the shipped digests) and says so on stderr. The packet index still records the rubrics in effect (override hashes), so `analyze submit` accepts the run while the overrides are unchanged and refuses it (`rubrics-changed`) after an edit. `status` does not flag this case: prepare again at a larger budget to have the override text judged.
 
 Override files are **untrusted repo content**. Each file is applied whole or skipped whole; a skipped file leaves the shipped rules in place, and the reason is printed on stderr (fixed reason codes, never file text). A file is skipped when:
 
