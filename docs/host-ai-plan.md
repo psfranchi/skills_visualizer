@@ -283,6 +283,14 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
     - The side-panel switch is a pair of pressed buttons.
     - The host count reads "N hosts (self-reported)".
     - The minimap can be folded away.
+- **After review (PR #27 R2):**
+  - **State locks:** the shared lock helper for the submit lock (H3) and the triage lock now writes `pid:<pid> <token>`. A lock counts as stale only when it is old and its holder process is gone. It is broken only under an O_EXCL `<lock>.break` lock, after re-reading it, and is deleted rather than moved aside. So no taker can remove a fresh lock: the move-aside / put-back window is gone. This also covers the identical H3 race tracked in issue #24.
+  - **Triage store size:** a write over the cap is allowed when it shrinks the store, so a store above 8 MiB (still below the 16 MiB read cap) can be cleaned up from the UI.
+  - **Rejected state directory:** a state directory that fails verification is reported as unreadable (409), not as a server error.
+  - **Run ids:** host-chosen run ids that look like credentials are served as `redacted-run-<n>`.
+  - **Lens and the client matrix:** the lens only uses a client matrix computed for the shown graph version. While a refresh is pending, or if it fails, nothing is dimmed.
+  - **Search dimming:** it still wins over the lens's uncertain half-fade.
+  - **Minimap toggle:** one toggle stays mounted, so keyboard focus stays on it.
 - **Deferred:** palette commands for annotations and lens; showing H3 rejected runs; choosing the stale citation first in the inspector.
 
 ### H5 — Staleness (`status`)
