@@ -110,6 +110,54 @@ describe('preparePacket', () => {
     expect(packet.index.rubrics.map((r) => r.id)).toEqual(['cross-client']);
   });
 
+  it('fills stacks (H2.5), adds same-stack pairs, and lists stacks in part 0', async () => {
+    const packet = await prepare(loadFixture('conflicts-basic'));
+    expect(packet.index.stacks).toContainEqual({
+      client: 'codex',
+      dir: 'packages/api',
+      orderVerified: true,
+      nodeIds: ['instruction:AGENTS.md', 'instruction:packages/api/AGENTS.md'],
+    });
+    // The fallback index carries the same order caveat as part 0.
+    expect(
+      packet.index.stacks.find((s) => s.client === 'claude' && s.dir === 'packages/api')
+        ?.orderVerified,
+    ).toBe(false);
+    const pair = packet.index.pairs.find(
+      (p) => p.a === 'instruction:AGENTS.md' && p.b === 'instruction:packages/api/AGENTS.md',
+    );
+    expect(pair?.reasons).toContain('same-stack');
+    // house-style.mdc mixes description + alwaysApply (unverified): never same-stack.
+    expect(
+      packet.index.pairs.some(
+        (p) =>
+          p.reasons.includes('same-stack') &&
+          (p.a === 'rule:.cursor/rules/house-style.mdc' ||
+            p.b === 'rule:.cursor/rules/house-style.mdc'),
+      ),
+    ).toBe(false);
+    expect(packet.parts[0]?.text).toContain(
+      '- codex dir="packages/api" order=documented nodes=["instruction:AGENTS.md","instruction:packages/api/AGENTS.md"]',
+    );
+    expect(packet.parts[0]?.text).toContain('- claude dir="packages/api" order=undocumented');
+    expect(packet.parts[0]?.text).not.toContain('Not computed yet');
+  });
+
+  it('changes packetId when only a Codex override (not a graph node) changes the stacks', async () => {
+    const files = readFixtureFiles('conflicts-basic');
+    files.set('packages/api/AGENTS.override.md', new Uint8Array());
+    const empty = await prepare(new MemoryFileSource(files));
+    files.set('packages/api/AGENTS.override.md', new TextEncoder().encode('# Override\n'));
+    const filled = await prepare(new MemoryFileSource(files));
+    expect(filled.index.stacks).toContainEqual({
+      client: 'codex',
+      dir: 'packages/api',
+      orderVerified: true,
+      nodeIds: ['instruction:AGENTS.md'],
+    });
+    expect(filled.index.packetId).not.toBe(empty.index.packetId);
+  });
+
   it('fits the agentic-base snapshot in at most 2 parts at 40k', async () => {
     const packet = await prepare(loadFixture('agentic-base-snapshot'), 40_000);
     expect(packet.index.parts.length).toBeLessThanOrEqual(2);
@@ -205,8 +253,12 @@ describe('preparePacket', () => {
 
   it('never asks the source for a secret-bearing path', async () => {
     const inner = new MemoryFileSource({
-      'AGENTS.md': 'See [env](.env), [creds](credentials.json) and [cfg](.claude/settings.json).\n',
+      'AGENTS.md':
+        'See [env](.env), [creds](credentials.json) and [cfg](.claude/settings.json).\n' +
+        'Also [claude](.claude/.credentials.json) and [codex](.codex/auth.json).\n',
       '.env': 'API_TOKEN=x\n',
+      '.claude/.credentials.json': '{"t":"SENTINEL-NOT-A-SECRET-claude"}\n',
+      '.codex/auth.json': '{"t":"SENTINEL-NOT-A-SECRET-codex"}\n',
       'credentials.json': '{}\n',
       '.claude/settings.json': '{}\n',
     });
@@ -217,7 +269,9 @@ describe('preparePacket', () => {
       list: () => inner.list(),
       read: async (path: RepoPath) => {
         requested.push(path);
-        if (/\.env$|credentials|settings\.json$/.test(path)) throw new Error(`read ${path}`);
+        if (/\.env$|credentials|settings\.json$|auth\.json$/.test(path)) {
+          throw new Error(`read ${path}`);
+        }
         return inner.read(path);
       },
     };
@@ -226,6 +280,16 @@ describe('preparePacket', () => {
     const env = packet.index.inventory.find((e) => e.path === '.env');
     expect(env).toMatchObject({ inclusion: 'omitted', flags: ['secret-bearing'] });
     expect(env?.contentHash).toBe('0'.repeat(64));
+    for (const path of ['.claude/.credentials.json', '.codex/auth.json']) {
+      expect(packet.index.inventory.find((e) => e.path === path)).toMatchObject({
+        inclusion: 'omitted',
+        flags: ['secret-bearing'],
+        contentHash: '0'.repeat(64),
+        bytes: 0,
+      });
+    }
+    const all = JSON.stringify([packet.index, packet.parts, packet.graph]);
+    expect(all).not.toContain('SENTINEL-NOT-A-SECRET');
   });
 
   it('uses one byte snapshot for graph, hashes, packetId, and packed text', async () => {

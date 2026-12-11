@@ -7,6 +7,7 @@ import {
   fileNodePaths,
   type GraphDiagnostic,
   type GraphFragment,
+  isSecretBearingPath,
   type RepoPath,
   sha256Hex,
 } from '../core';
@@ -50,11 +51,30 @@ function unreadCodexDocs(
   return [...unread];
 }
 
+/**
+ * Secret-bearing paths (`src/core/secret-paths.ts`) are denied before any read: the scanner sees
+ * them as unreadable, so they never get a content hash and their bytes never enter the process.
+ */
+function denySecretReads(source: FileSource): FileSource {
+  return {
+    id: source.id,
+    capabilities: source.capabilities,
+    list: () => source.list(),
+    read: (path) => (isSecretBearingPath(path) ? Promise.resolve(null) : source.read(path)),
+    size: async (path) =>
+      isSecretBearingPath(path) ? null : ((await source.size?.(path)) ?? null),
+    ...(source.diagnostics
+      ? { diagnostics: () => source.diagnostics?.() ?? Promise.resolve([]) }
+      : {}),
+  };
+}
+
 /** Lists, classifies, parses, and builds the graph. Reads only; never writes or executes. */
 export async function scan(
-  source: FileSource,
+  input: FileSource,
   adapter: ClientAdapter = multiEngineAdapter,
 ): Promise<AgentGraph> {
+  const source = denySecretReads(input);
   const files = await source.list();
   const diagnostics: GraphDiagnostic[] = [...((await source.diagnostics?.()) ?? [])];
   const classified = adapter.classify(files);

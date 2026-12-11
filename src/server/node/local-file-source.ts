@@ -39,6 +39,8 @@ function isInside(root: string, candidate: string): boolean {
 
 interface Listing {
   paths: RepoPath[];
+  /** Sizes from the listing's lstat (a read may still see a different size later). */
+  sizes: Map<string, number>;
   diagnostics: GraphDiagnostic[];
 }
 
@@ -99,6 +101,10 @@ export class LocalFileSource implements WritableFileSource {
 
   async diagnostics(): Promise<GraphDiagnostic[]> {
     return (await this.#list()).diagnostics;
+  }
+
+  async size(repoPath: RepoPath): Promise<number | null> {
+    return (await this.#list()).sizes.get(repoPath) ?? null;
   }
 
   async read(repoPath: RepoPath): Promise<Uint8Array | null> {
@@ -346,6 +352,7 @@ export class LocalFileSource implements WritableFileSource {
       ignore: IGNORE_PATTERNS,
     });
     const paths: RepoPath[] = [];
+    const sizes = new Map<string, number>();
     const diagnostics: GraphDiagnostic[] = [];
     for (const entry of entries.sort()) {
       let repoPath: RepoPath;
@@ -368,8 +375,9 @@ export class LocalFileSource implements WritableFileSource {
       }
       if (!(await this.#resolveSafe(repoPath))) continue;
       paths.push(repoPath);
+      sizes.set(repoPath, stat.size);
     }
-    return { paths, diagnostics };
+    return { paths, sizes, diagnostics };
   }
 }
 

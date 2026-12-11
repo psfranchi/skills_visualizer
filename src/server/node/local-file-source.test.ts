@@ -28,6 +28,14 @@ describe('LocalFileSource', () => {
     await rm(outside, { recursive: true, force: true });
   });
 
+  it('reports listed sizes without reading; null for unlisted files', async () => {
+    const source = await LocalFileSource.open(root);
+    const bytes = await source.read('AGENTS.md' as RepoPath);
+    expect(await source.size('AGENTS.md' as RepoPath)).toBe(bytes?.length);
+    expect(await source.size('big/huge.md' as RepoPath)).toBeNull();
+    expect(await source.size('escape-link.md' as RepoPath)).toBeNull();
+  });
+
   it('applies the ignore list, keeps dot dirs, and never lists symlinks or huge files', async () => {
     const source = await LocalFileSource.open(root);
     const paths = await source.list();

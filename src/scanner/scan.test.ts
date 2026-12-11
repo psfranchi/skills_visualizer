@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type FileSource, MemoryFileSource } from '../core';
+import { type FileSource, isSecretBearingPath, MemoryFileSource } from '../core';
 import { CODEX_PROJECT_DOC_MAX_BYTES, MAX_DIAGNOSTICS_PER_CODE } from './conflicts';
 import { scan } from './scan';
 
@@ -60,5 +60,35 @@ describe('scan: Codex cap with unread project docs', () => {
         .filter((d) => d.code.startsWith('codex-project-doc-cap'))
         .map((d) => `${d.code} ${d.path}`),
     ).toEqual(['codex-project-doc-cap-incomplete a/AGENTS.override.md']);
+  });
+});
+
+describe('scan: secret-bearing paths', () => {
+  it('never reads a denylisted path, even when a link or @mention reaches it', async () => {
+    const inner = new MemoryFileSource({
+      'AGENTS.md':
+        'See [env](.env), [creds](.claude/.credentials.json) and [auth](.codex/auth.json).\n',
+      '.cursor/rules/r.mdc': '---\nalwaysApply: true\n---\nRead @.codex/auth.json.\n',
+      '.env': 'TOKEN=SENTINEL-NOT-A-SECRET-env\n',
+      '.claude/.credentials.json': '{"t":"SENTINEL-NOT-A-SECRET-claude"}\n',
+      '.codex/auth.json': '{"t":"SENTINEL-NOT-A-SECRET-codex"}\n',
+    });
+    const reads: string[] = [];
+    const source: FileSource = {
+      id: 'memory:secrets',
+      capabilities: inner.capabilities,
+      list: () => inner.list(),
+      read: (path) => {
+        reads.push(path);
+        return inner.read(path);
+      },
+    };
+    const graph = await scan(source);
+    expect(reads.filter((p) => isSecretBearingPath(p))).toEqual([]);
+    for (const path of ['.env', '.claude/.credentials.json', '.codex/auth.json']) {
+      const node = graph.nodes.find((n) => n.attributes.path === path || n.source?.path === path);
+      expect(node?.source).toBeUndefined();
+    }
+    expect(JSON.stringify(graph)).not.toContain('SENTINEL-NOT-A-SECRET');
   });
 });

@@ -2,7 +2,7 @@ import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PacketIndexSchema } from '../analysis/schema';
+import { ContextResponseSchema, PacketIndexSchema } from '../analysis/schema';
 import { TOOL_VERSION } from '../analysis/version';
 import { AgentGraphSchema } from '../core';
 import { materializeFixture } from '../test-support/fixtures';
@@ -10,13 +10,14 @@ import {
   type CliIo,
   parseAnalyzePrepareArgs,
   parseCommand,
+  parseContextArgs,
   parseScanArgs,
   parseServerArgs,
   run,
 } from './main';
 
 describe('parseCommand', () => {
-  it.each(['scan', 'dev', 'serve', 'analyze'] as const)('recognizes %s', (command) => {
+  it.each(['scan', 'dev', 'serve', 'analyze', 'context'] as const)('recognizes %s', (command) => {
     expect(parseCommand([command, 'fixtures/cursor-basic'])).toBe(command);
   });
 
@@ -290,6 +291,64 @@ describe('analyze prepare --changed-only manifest reading', () => {
       await rm(repo, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });
     }
+  });
+});
+
+describe('parseContextArgs', () => {
+  it('parses dir, --client, and --at (normalized); defaults dir and --at to .', () => {
+    expect(parseContextArgs(['--client', 'codex'])).toEqual({ dir: '.', client: 'codex', at: '.' });
+    expect(parseContextArgs(['repo', '--client=claude', '--at', 'src/./foo/', '--json'])).toEqual({
+      dir: 'repo',
+      client: 'claude',
+      at: 'src/foo',
+    });
+  });
+
+  it('rejects a missing or unknown client, paths outside the repo, and unknown flags', () => {
+    expect(parseContextArgs([])).toBeNull();
+    expect(parseContextArgs(['--client', 'gemini'])).toBeNull();
+    expect(parseContextArgs(['--client', 'cursor', '--at', '../x'])).toBeNull();
+    expect(parseContextArgs(['--client', 'cursor', '--at', '/etc'])).toBeNull();
+    expect(parseContextArgs(['--client', 'cursor', '--at'])).toBeNull();
+    expect(parseContextArgs(['--client', 'cursor', '--bogus'])).toBeNull();
+    expect(parseContextArgs(['a', 'b', '--client', 'cursor'])).toBeNull();
+  });
+});
+
+describe('context command', () => {
+  let repo: string;
+
+  beforeAll(async () => {
+    repo = await materializeFixture('conflicts-basic');
+  });
+
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  it('prints the ordered stack for a client at a directory', async () => {
+    const { io, out, err } = captureIo(repo);
+    expect(await run(['context', '--client', 'codex', '--at', 'packages/api'], io)).toBe(0);
+    const response = ContextResponseSchema.parse(JSON.parse(out.join('')));
+    expect(response.dir).toBe('packages/api');
+    expect(response.layers.map((l) => l.path)).toEqual(['AGENTS.md', 'packages/api/AGENTS.md']);
+    expect(err.join('')).toContain('codex at packages/api: 2 layer(s), 0 unverified');
+  });
+
+  it('uses the directory of a file given to --at', async () => {
+    const { io, out } = captureIo(repo);
+    expect(
+      await run(['context', '.', '--client', 'claude', '--at', 'packages/api/AGENTS.md'], io),
+    ).toBe(0);
+    const response = ContextResponseSchema.parse(JSON.parse(out.join('')));
+    expect(response.dir).toBe('packages/api');
+    expect(response.layers.map((l) => l.path)).toContain('packages/api/CLAUDE.md');
+  });
+
+  it('reports usage errors', async () => {
+    const { io, err } = captureIo(repo);
+    expect(await run(['context', '--client', 'nope'], io)).toBe(2);
+    expect(err.join('')).toContain('Usage:');
   });
 });
 

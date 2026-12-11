@@ -27,6 +27,12 @@ export class OverlayFileSource implements FileSource {
     return this.#base.diagnostics?.() ?? Promise.resolve([]);
   }
 
+  async size(path: RepoPath): Promise<number | null> {
+    const override = this.#overrides.get(path);
+    if (override !== undefined) return override.length;
+    return (await this.#base.size?.(path)) ?? null;
+  }
+
   async read(path: RepoPath): Promise<Uint8Array | null> {
     const override = this.#overrides.get(path);
     if (override !== undefined) return new Uint8Array(override);

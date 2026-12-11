@@ -3,9 +3,12 @@
 /** Basenames that may hold credentials; never served even when the graph references them. */
 export const SECRET_BEARING_FILE =
   /^(?:\.env(?:\..*)?|.*\.env|\.envrc|\.npmrc|\.pypirc|\.netrc|\.git-credentials|\.pgpass|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|credentials.*|secrets\..*|.*\.(?:pem|key|p12|pfx|keystore|jks|ppk|tfvars|tfstate(?:\.backup)?))$/i;
-/** Agent / tool configs that may hold tokens; identified by their parent folder. */
+/**
+ * Agent / tool configs and client credential stores that may hold tokens, identified by their
+ * parent folder (repo-local copies of `~/.claude/.credentials.json`, `~/.codex/auth.json`, …).
+ */
 export const SECRET_BEARING_CONFIG =
-  /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|\.codex\/config\.toml|\.gemini\/settings\.json|\.docker\/config\.json|\.kube\/config)$/i;
+  /(?:^|\/)(?:\.claude\/settings(?:\.local)?\.json|\.claude\/\.credentials\.json|\.codex\/config\.toml|\.codex\/auth\.json|\.gemini\/settings\.json|\.gemini\/oauth_creds\.json|\.docker\/config\.json|\.kube\/config)$/i;
 /** MCP configs (`mcp.json` / `.mcp.json`); only ever exposed re-serialized without secrets. */
 export const MCP_CONFIG_FILE = /^\.?mcp\.json$/i;
 

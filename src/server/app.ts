@@ -3,6 +3,8 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { validator } from 'hono/validator';
 import { z } from 'zod';
+import { contextInputs, effectiveContext } from '../analysis/context-stack';
+import { CLIENTS, type ContextResponse } from '../analysis/schema';
 import {
   type AgentGraph,
   type FileSource,
@@ -120,6 +122,10 @@ const guard: MiddlewareHandler = async (c, next) => {
 
 const ScanRequestSchema = z.object({}).strict();
 const FileQuerySchema = z.object({ path: z.string().min(1).max(4096) });
+const ContextQuerySchema = z.object({
+  client: z.enum(CLIENTS),
+  dir: z.string().min(1).max(4096).optional(),
+});
 const EditRequestSchema = z
   .object({
     path: z.string().min(1).max(4096),
@@ -215,9 +221,10 @@ function createApiApp(services: Services, authToken: string | undefined) {
       } catch {
         return error(c, 400, 'Invalid path');
       }
+      // Deny first: secret-bearing files are never scanned (no hash, no source) nor served.
+      if (isSecretBearingPath(path)) return error(c, 403, 'File may contain secrets');
       const known = servablePaths(await services.graph()).get(path);
       if (!known) return error(c, 404, 'Not a graph file');
-      if (isSecretBearingPath(path)) return error(c, 403, 'File may contain secrets');
       const file = await services.file(path);
       if (!file) return error(c, 404, 'File not readable');
       const body: FileResponse = {
@@ -226,6 +233,20 @@ function createApiApp(services: Services, authToken: string | undefined) {
         hash: file.hash,
         redacted: known.redact,
       };
+      return c.json(body);
+    })
+    .get('/context', validator('query', parseWith(ContextQuerySchema)), async (c) => {
+      const query = c.req.valid('query');
+      let dir: RepoPath;
+      try {
+        dir = normalizeRepoPath(query.dir ?? '.');
+      } catch {
+        return error(c, 400, 'Invalid path');
+      }
+      // Reads only CLAUDE.md @import targets, `.claude/rules` and Codex project docs through the
+      // source; secret-bearing paths are never read or listed (see context-stack.ts).
+      const inputs = await contextInputs(await services.graph(), services.source());
+      const body: ContextResponse = await effectiveContext(inputs, { client: query.client, dir });
       return c.json(body);
     })
     .get('/view-state', async (c) => c.json(await services.getView()))
