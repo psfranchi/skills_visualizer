@@ -39,11 +39,17 @@ import {
   serializeAccepted,
 } from '../../analysis/merge';
 import { type Baseline, coveredBaseline, type Packet } from '../../analysis/packet';
-import { type LoadedRubric, loadRubric } from '../../analysis/rubric';
+import {
+  applyRubricOverrides,
+  type LoadedRubric,
+  loadRubric,
+  type OverrideResult,
+} from '../../analysis/rubric';
 import {
   type AcceptedFinding,
   AcceptedFindingsSchema,
   ANALYSIS_SCHEMA_VERSION,
+  AnalysisConfigSchema,
   type FindingRejection,
   type Manifest,
   ManifestSchema,
@@ -88,6 +94,68 @@ export const RUBRICS_DIR = fileURLToPath(new URL('../../../rubrics/', import.met
 export async function loadShippedRubrics(dir: string = RUBRICS_DIR): Promise<LoadedRubric[]> {
   const names = (await readdir(dir)).filter((n) => n.endsWith('.rubric.md')).sort();
   return Promise.all(names.map(async (n) => loadRubric(await readFile(path.join(dir, n)))));
+}
+
+/** Largest `config.json` read (H6; it is a small committed file). */
+export const MAX_CONFIG_BYTES = 64 * 1024;
+
+export interface RubricSet {
+  /** Shipped rubrics with the repo's overrides applied (what prepare, submit and status use). */
+  rubrics: LoadedRubric[];
+  /** `absent`: no config.json; `invalid`: unreadable or not `AnalysisConfigSchema` (no overrides). */
+  config: 'absent' | 'ok' | 'invalid';
+  /** One entry per `config.rubricOverrides` path, in order. */
+  overrides: OverrideResult[];
+}
+
+/**
+ * The rubrics for a repo (H6): the shipped ones plus `config.rubricOverrides` from
+ * `.skills-visualizer/config.json`. Override files are untrusted repo files read through `read`
+ * (callers pass a source that denies secret-bearing paths); every problem skips the override
+ * and keeps the shipped rules, so a bad config never breaks the analysis.
+ */
+export async function loadRepoRubrics(
+  root: string,
+  read: (repoPath: RepoPath) => Promise<Uint8Array | null>,
+  dir: string = RUBRICS_DIR,
+): Promise<RubricSet> {
+  const shipped = await loadShippedRubrics(dir);
+  const config = await readConfig(root);
+  if (config.state !== 'ok') return { rubrics: shipped, config: config.state, overrides: [] };
+  const paths = config.config.rubricOverrides ?? [];
+  const files = await Promise.all(
+    paths.map(async (p) => ({ path: p, bytes: await read(p as RepoPath).catch(() => null) })),
+  );
+  const { rubrics, results } = await applyRubricOverrides(shipped, files);
+  return { rubrics, config: 'ok', overrides: results };
+}
+
+async function readConfig(
+  root: string,
+): Promise<
+  | { state: 'absent' }
+  | { state: 'invalid' }
+  | { state: 'ok'; config: z.infer<typeof AnalysisConfigSchema> }
+> {
+  const present = (p: string) =>
+    lstat(p).then(
+      () => true,
+      () => false,
+    );
+  const realRoot = await realpath(root);
+  const file = path.join(realRoot, STATE_DIR, 'config.json');
+  if (!(await present(file))) return { state: 'absent' };
+  // A config inside a state directory that fails verification is not trusted.
+  const state = await StateDir.open(realRoot, false).catch(() => null);
+  if (!state) return { state: 'invalid' };
+  const text = await state.readSmallFile(file);
+  if (text === null || text.length > MAX_CONFIG_BYTES) return { state: 'invalid' };
+  try {
+    const parsed = AnalysisConfigSchema.safeParse(JSON.parse(text));
+    return parsed.success ? { state: 'ok', config: parsed.data } : { state: 'invalid' };
+  } catch {
+    return { state: 'invalid' };
+  }
 }
 
 class StateDir {

@@ -87,9 +87,12 @@ export interface Services {
   invalidateGraph(): void;
   /** Accepted host-AI findings (H3); absent or empty when there is no analysis. */
   findings?(): Promise<AcceptedFinding[]>;
-  /** Rubrics shipped now, so `stale-rubric` and rubric changes (H5) are computed when serving. */
+  /**
+   * Rubrics shipped now (with the repo's overrides, H6), so `stale-rubric` and rubric changes
+   * (H5) are computed when serving.
+   */
   rubricVersions?(): Promise<ShippedRubric[]>;
-  /** Shipped rubric rules (statement + source) for the finding inspector. */
+  /** Rubric rules (statement, source, `overridden` mark) for the finding inspector. */
   rubricRules?(): Promise<RubricRuleText[]>;
   /** The last analysis' manifest, or null (H4 `/api/status`). */
   manifest?(): Promise<Manifest | null>;

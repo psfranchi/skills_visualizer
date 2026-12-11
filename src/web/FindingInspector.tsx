@@ -233,6 +233,9 @@ export function FindingInspector(props: FindingInspectorProps) {
               return (
                 <li key={ref}>
                   <code>{ref}</code>
+                  {rule?.overridden && (
+                    <span className="muted"> (overridden by repository config, not shipped)</span>
+                  )}
                   {rule ? (
                     <>
                       <div className="rule-statement">{rule.statement}</div>

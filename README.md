@@ -73,6 +73,11 @@ pnpm exec tsx src/cli/main.ts context [dir] --client claude|codex|cursor [--at s
 # Exit 0 up to date · 3 stale, never analysed, or files left unanalysed · 2 usage · 1 error
 # (also GET /api/status; the viewer shows it as a banner while AI annotations are on)
 pnpm exec tsx src/cli/main.ts status [dir] [--json]
+
+# Rubrics (H6): shipped per-client rules, with the repo's overrides (config.rubricOverrides) marked
+# (format and override rules: docs/rubrics.md)
+pnpm exec tsx src/cli/main.ts rubrics list [dir] [--json]
+pnpm exec tsx src/cli/main.ts rubrics show <id> [dir] [--json]
 ```
 
 ### Staleness check in a git hook or CI (optional, no AI needed)

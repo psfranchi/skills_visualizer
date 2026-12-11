@@ -9,16 +9,36 @@ import {
   preparePacket,
   SnapshotSource,
 } from '../analysis/packet';
-import { CLIENTS, type Client, MAX_LIST_ENTRIES, type StatusResponse } from '../analysis/schema';
+import {
+  type LoadedRubric,
+  type RubricRule,
+  rubricApplies,
+  rubricClients,
+} from '../analysis/rubric';
+import {
+  CLIENTS,
+  type Client,
+  MAX_LIST_ENTRIES,
+  RUBRIC_ID,
+  type StatusResponse,
+} from '../analysis/schema';
 import { analysisStatus, statusSummary, unpackedNewFiles } from '../analysis/staleness';
 import { toDisplayText } from '../analysis/text-safety';
 import { MAX_SUBMIT_BYTES } from '../analysis/validate';
 import { TOOL_VERSION } from '../analysis/version';
-import { AgentGraphSchema, dirname, normalizeRepoPath, publicGraph, type RepoPath } from '../core';
+import {
+  AgentGraphSchema,
+  dirname,
+  type FileSource,
+  normalizeRepoPath,
+  publicGraph,
+  type RepoPath,
+} from '../core';
 import { scan } from '../scanner';
 import {
-  loadShippedRubrics,
+  loadRepoRubrics,
   PACKET_DIR,
+  type RubricSet,
   readBaseline,
   readResults,
   readTriage,
@@ -28,7 +48,7 @@ import {
 } from '../server/node/analysis-store';
 import { LocalFileSource } from '../server/node/local-file-source';
 
-const COMMANDS = ['scan', 'dev', 'serve', 'analyze', 'context', 'status'] as const;
+const COMMANDS = ['scan', 'dev', 'serve', 'analyze', 'context', 'status', 'rubrics'] as const;
 type Command = (typeof COMMANDS)[number];
 
 const USAGE = `Usage:
@@ -38,7 +58,9 @@ const USAGE = `Usage:
   skills-visualizer analyze prepare [dir] [--budget <tokens>] [--max-pairs <n>] [--changed-only]
   skills-visualizer analyze submit <file|-> [dir]
   skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]
-  skills-visualizer status [dir] [--json]   (exit 0 up to date, 3 stale / unanalysed / never)`;
+  skills-visualizer status [dir] [--json]   (exit 0 up to date, 3 stale / unanalysed / never)
+  skills-visualizer rubrics list [dir] [--json]
+  skills-visualizer rubrics show <id> [dir] [--json]`;
 
 export interface CliIo {
   stdout: (text: string) => void;
@@ -307,7 +329,7 @@ async function runAnalyzeSubmit(args: readonly string[], io: CliIo): Promise<num
   const result = await submitFindings(root, {
     json,
     read: (repoPath) => source.read(repoPath),
-    rubrics: await loadShippedRubrics(),
+    rubrics: await repoRubrics(root, source, io, 'analyze submit'),
     toolVersion: TOOL_VERSION,
   });
   if (!result.ok) return rejectRun(result.reason, result.detail);
@@ -343,7 +365,7 @@ async function runAnalyze(args: readonly string[], io: CliIo): Promise<number> {
   }
   const packet = await preparePacket(source, {
     toolVersion: TOOL_VERSION,
-    rubrics: await loadShippedRubrics(),
+    rubrics: await repoRubrics(root, source, io, 'analyze prepare'),
     ...(parsed.budget === undefined ? {} : { budgetTokens: parsed.budget }),
     ...(parsed.maxPairs === undefined ? {} : { maxPairs: parsed.maxPairs }),
     ...(baseline ? { baseline } : {}),
@@ -503,7 +525,7 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
     if (triage.state === 'unreadable') {
       io.stderr(`status: ${STATE_DIR}/triage.json is unreadable; dismissed findings not counted.`);
     }
-    const rubrics = (await loadShippedRubrics()).map((r) => r.ref);
+    const rubrics = (await repoRubrics(root, source, io, 'status')).map((r) => r.ref);
     const status = analysisStatus({
       manifest,
       graph,
@@ -523,6 +545,166 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
     io.stderr(statusErrorMessage(error));
     return 1;
   }
+}
+
+/** Warnings about the repo's rubric config (fixed text; paths shown via `toDisplayText`). */
+export function rubricSetWarnings(set: RubricSet): string[] {
+  const warnings: string[] = [];
+  if (set.config === 'invalid') {
+    warnings.push(
+      `${STATE_DIR}/config.json is unreadable or invalid; rubric overrides ignored (shipped rubrics used).`,
+    );
+  }
+  for (const o of set.overrides) {
+    if (!o.applied) {
+      warnings.push(
+        `rubric override ${JSON.stringify(toDisplayText(o.path))} skipped (${o.problem ?? 'invalid'}); shipped rules kept.`,
+      );
+    }
+  }
+  return warnings;
+}
+
+/**
+ * Shipped rubrics plus the repo's overrides (H6). Override files are read through a source that
+ * denies secret-bearing paths; problems are printed on stderr and never stop the command.
+ */
+async function repoRubrics(
+  root: string,
+  source: FileSource,
+  io: CliIo,
+  command: string,
+): Promise<LoadedRubric[]> {
+  const reader = source instanceof SnapshotSource ? source : new SnapshotSource(source);
+  const set = await loadRepoRubrics(root, (p) => reader.read(p));
+  for (const warning of rubricSetWarnings(set)) io.stderr(`${command}: ${warning}`);
+  return set.rubrics;
+}
+
+export interface RubricsArgs {
+  sub: 'list' | 'show';
+  id?: string;
+  dir: string;
+  json: boolean;
+}
+
+/** `list [dir] [--json]` / `show <id> [dir] [--json]`; dir defaults to `.`. */
+export function parseRubricsArgs(args: readonly string[]): RubricsArgs | null {
+  const [sub, ...rest] = args;
+  if (sub !== 'list' && sub !== 'show') return null;
+  let json = false;
+  const positional: string[] = [];
+  for (const arg of rest) {
+    if (arg === '--json') json = true;
+    else if (arg === '' || arg.startsWith('-')) return null;
+    else positional.push(arg);
+  }
+  if (sub === 'list') {
+    if (positional.length > 1) return null;
+    return { sub, dir: positional[0] ?? '.', json };
+  }
+  const [id, dir, extra] = positional;
+  if (id === undefined || extra !== undefined || !RUBRIC_ID.test(id)) return null;
+  return { sub, id, dir: dir ?? '.', json };
+}
+
+function ruleSummary(rule: RubricRule) {
+  return {
+    id: rule.id,
+    appliesTo: rule.appliesTo,
+    statement: rule.statement,
+    source: rule.source,
+    check: rule.check,
+    severityHint: rule.severityHint,
+    verifiedAt: rule.verifiedAt,
+    ...(rule.overriddenBy ? { overridden: true, overriddenBy: rule.overriddenBy } : {}),
+  };
+}
+
+/** `rubrics list` / `rubrics show <id>`: shipped rubrics with the repo's overrides marked. */
+async function runRubrics(args: readonly string[], io: CliIo): Promise<number> {
+  const parsed = parseRubricsArgs(args);
+  if (!parsed) {
+    io.stderr(USAGE);
+    return 2;
+  }
+  const root = path.resolve(io.cwd, parsed.dir);
+  const source = new SnapshotSource(await LocalFileSource.open(root));
+  const set = await loadRepoRubrics(root, (p) => source.read(p));
+  for (const warning of rubricSetWarnings(set)) io.stderr(`rubrics: ${warning}`);
+  // Every string may come from a repo override: display form for text, escaped JSON otherwise.
+  const text = (value: string) => toDisplayText(value).replace(/[\r\n]+/g, ' ');
+
+  if (parsed.sub === 'list') {
+    const graph = await scan(source);
+    const engines = rubricClients(
+      graph.nodes.map((n) => ({ engine: n.attributes.engine, path: n.source?.path })),
+    );
+    const rubrics = set.rubrics.map((r) => ({
+      id: r.ref.id,
+      client: r.ref.client,
+      version: r.ref.version,
+      hash: r.ref.hash,
+      verifiedAt: r.frontmatter.verifiedAt,
+      appliesHere: rubricApplies(r.ref.client, engines),
+      rules: r.rules.length,
+      unverified: r.rules.filter((rule) => rule.verifiedAt === 'unverified').length,
+      overridden: r.rules.filter((rule) => rule.overriddenBy).length,
+    }));
+    if (parsed.json) {
+      io.stdout(`${terminalJson({ config: set.config, rubrics, overrides: set.overrides })}\n`);
+      return 0;
+    }
+    const lines = rubrics.map(
+      (r) =>
+        `${r.id}@${r.version}  client=${r.client}  rules=${r.rules}  unverified=${r.unverified}  ` +
+        `overridden=${r.overridden}  verifiedAt=${r.verifiedAt}  applies=${r.appliesHere ? 'yes' : 'no'}  ` +
+        `hash=${r.hash.slice(0, 12)}`,
+    );
+    for (const o of set.overrides) {
+      lines.push(
+        `override ${JSON.stringify(text(o.path))}: ${o.applied ? `applied (${o.rules.join(', ')})` : `skipped (${o.problem ?? 'invalid'})`}`,
+      );
+    }
+    io.stdout(`${lines.join('\n')}\n`);
+    return 0;
+  }
+
+  const rubric = set.rubrics.find((r) => r.ref.id === parsed.id);
+  if (!rubric) {
+    io.stderr(
+      `rubrics show: no rubric with id ${JSON.stringify(parsed.id)} (see \`rubrics list\`).`,
+    );
+    return 1;
+  }
+  if (parsed.json) {
+    io.stdout(
+      `${terminalJson({ ref: rubric.ref, frontmatter: rubric.frontmatter, rules: rubric.rules.map(ruleSummary) })}\n`,
+    );
+    return 0;
+  }
+  const fm = rubric.frontmatter;
+  const lines = [
+    `${rubric.ref.id}@${rubric.ref.version}  client=${rubric.ref.client}  verifiedAt=${fm.verifiedAt}  hash=${rubric.ref.hash}`,
+    ...fm.sources.map((s) => `source: ${text(s.title)} <${text(s.url)}>`),
+  ];
+  for (const rule of rubric.rules) {
+    lines.push(
+      '',
+      `## ${rubric.ref.id}/${rule.id}@${rubric.ref.version}` +
+        (rule.overriddenBy
+          ? `  [OVERRIDDEN by ${JSON.stringify(text(rule.overriddenBy))}: repo-authored, not shipped]`
+          : ''),
+      `  Applies to:    ${text(rule.appliesTo)}`,
+      `  Statement:     ${text(rule.statement)}`,
+      `  Source:        ${text(rule.source)}`,
+      `  Check:         ${text(rule.check)}`,
+      `  Severity hint: ${text(rule.severityHint)}`,
+      `  Verified at:   ${text(rule.verifiedAt)}`,
+    );
+  }
+  io.stdout(`${lines.join('\n')}\n`);
+  return 0;
 }
 
 async function runServer(
@@ -590,6 +772,7 @@ export async function run(argv: readonly string[], io: CliIo): Promise<number> {
     if (command === 'analyze') return await runAnalyze(argv.slice(1), io);
     if (command === 'context') return await runContext(argv.slice(1), io);
     if (command === 'status') return await runStatus(argv.slice(1), io);
+    if (command === 'rubrics') return await runRubrics(argv.slice(1), io);
     return await runServer(command, argv.slice(1), io);
   } catch (error) {
     io.stderr(
