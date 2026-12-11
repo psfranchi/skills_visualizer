@@ -262,6 +262,13 @@ describe('annotation overlay', () => {
     expect([...lanes.values()]).toEqual([0, 1, 0]);
   });
 
+  it('puts the mark beside two close stacked boxes, clear of their captions', () => {
+    const upper = { x: 100, y: 0, w: 96, h: 48 };
+    const lower = { x: 100, y: 68, w: 96, h: 48 };
+    const geo = arcGeometry(upper, lower, 0);
+    expect(Math.abs((geo?.mid.x ?? 100) - 100)).toBeGreaterThan(48 + 8);
+  });
+
   it('bows two findings on one pair apart whichever end each cites first', () => {
     const a = { x: 0, y: 0, w: 30, h: 20 };
     const b = { x: 200, y: 40, w: 30, h: 20 };

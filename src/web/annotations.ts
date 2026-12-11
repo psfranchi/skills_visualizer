@@ -73,6 +73,9 @@ export interface ArcGeometry {
   mid: Position;
 }
 
+/** Room kept around a box for its caption line (kind / engine) when placing the "AI" mark. */
+const LABEL_CLEARANCE = 22;
+
 /** Distance from a box centre to its outline along a direction (unit vector). */
 function exitDistance(box: Box, ux: number, uy: number): number {
   const tx = ux === 0 ? Number.POSITIVE_INFINITY : box.w / 2 / Math.abs(ux);
@@ -99,7 +102,15 @@ export function arcGeometry(from: Box, to: Box, lane = 0): ArcGeometry | null {
   const uy = dy / dist;
   // Normal (left of a → b); alternate sides per lane.
   const side = lane % 2 === 0 ? 1 : -1;
-  const bow = side * (Math.min(80, 18 + dist * 0.12) + Math.floor(lane / 2) * 16);
+  // The "AI" mark sits halfway, half the bow off the a–b line. When the boxes are close (the
+  // midpoint would fall on a box or the caption under it), bow out past the boxes' sides so
+  // the mark lands beside them instead of on their labels.
+  const along = (box: Box) => (Math.abs(ux) * box.w) / 2 + (Math.abs(uy) * box.h) / 2;
+  const across = (box: Box) => (Math.abs(uy) * box.w) / 2 + (Math.abs(ux) * box.h) / 2;
+  const base = Math.min(80, 18 + dist * 0.12);
+  const near = dist / 2 < Math.max(along(a), along(b)) + LABEL_CLEARANCE;
+  const clear = near ? Math.min(180, 2 * (Math.max(across(a), across(b)) + 14)) : 0;
+  const bow = side * (Math.max(base, clear) + Math.floor(lane / 2) * 16);
   const cx = (a.x + b.x) / 2 - uy * bow;
   const cy = (a.y + b.y) / 2 + ux * bow;
   // Clip along the directions toward the control point.
