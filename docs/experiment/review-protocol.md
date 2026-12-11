@@ -8,7 +8,7 @@ Status: v1, 2026-12-11 (owner direction). This repo is a product **and** an expe
 2. **Checking fixes is narrow.** Once a deep review has produced a finding list, checking that each item was fixed and nothing regressed is bounded work, so a cheaper model may do it.
 3. **The author fixes.** The builder model fixes its own PR locally. That keeps authorship clear and puts the author's learning into the same context.
 4. **Bounded.** At most 3 review rounds. If still blocked, stop and ask the owner. No open-ended loops.
-5. **Use Codex a lot (owner, 2026-12-11), quota-aware.** `ai-quota advise --json`: Codex is usable when `verdict` is `ok`, **or** `low` only because of pace (`pace: will_run_out`) with `headroom_pct` ≥ 30. It is skipped only when `out`, or `headroom_pct` < 30. `headroom_pct` is what is **left** (100 − used%). Prefer Codex as the R1 deep reviewer of Claude builds, and as the builder for some phases so Claude reviews it (we want data on both directions).
+5. **Use Codex when it has room (owner, 2026-12-11).** Codex is a second budget: use it for reviews and other tasks *when ai-quota shows spare capacity*, not by default and not to burn it. `ai-quota advise --json`: Codex has room when `verdict` is `ok`, or `low` only because of pace (`pace: will_run_out`) with `headroom_pct` ≥ 30. No room when `out` or `headroom_pct` < 30 → Claude takes the work. `headroom_pct` is what is **left** (100 − used%). When it has room, Codex is the preferred R1 deep reviewer of Claude builds and may build phases that Claude then reviews.
 
 ## Roles per PR
 
@@ -23,7 +23,16 @@ Status: v1, 2026-12-11 (owner direction). This repo is a product **and** an expe
 | Verify | Verifier (any model) | Acceptance criteria, `pnpm check`, `pnpm build`, no AI trailers, secrets |
 | Merge | Orchestrator | `gh pr merge --merge --delete-branch` once there is no open Critical/High |
 
-Every review comment starts with: round, role, `engine/model`, and builder `engine/model`.
+**PR comment format.** One comment per round (and role, if run separately):
+
+```
+## Review round N · <role(s)> · <engine>/<model> (<effort>)
+Builder: <engine>/<model> · relation: cross-family|same-family|weaker · cost: <tokens or $> · verdict: **MERGE-OK|CHANGES-REQUESTED**
+
+### High / ### Medium / ### Low …
+```
+
+Only the reviewer's final message, never its tool transcript. File references are repo-relative `path:line`, linked as GitHub permalinks at the reviewed commit (`https://github.com/psfranchi/skills_visualizer/blob/<sha>/<path>#L<n>`), never local absolute paths. Briefs tell reviewers to cite `path:line` without links.
 
 ## Briefs
 
@@ -34,7 +43,7 @@ Every review comment starts with: round, role, `engine/model`, and builder `engi
 ## Invocation
 
 - Claude reviewers: `claude -p --agent <reviewer|security|verifier> --model <opus|sonnet> --output-format json --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(pnpm check),Bash(pnpm test:*)"` with the brief on stdin. The JSON gives cost and usage for the log.
-- Codex reviewers: `scripts/codex-vetted exec -s read-only -` with the brief on stdin (prints `tokens used`). The wrapper auto-trusts the folder and runs only reviewed hooks.
+- Codex reviewers: `scripts/codex-vetted exec -s read-only -c model_reasoning_effort="high" -o <file> -` with the brief on stdin. `-o` keeps **only the final message**; the transcript must never go into a PR comment. Token count: the `tokens used` line of the run output.
 - In a git worktree, Codex loads project hooks from the **main checkout**, so the main checkout must be up to date with `main` (verified 2026-12-11; see `review-log.md` notes).
 
 ## What we measure (per PR, in `review-log.md`)

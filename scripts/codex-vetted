@@ -1,53 +1,90 @@
 #!/usr/bin/env bash
-# Launch Codex for this repo without manual trust prompts, but only run hooks that were reviewed.
+# Launch Codex for this repo without hook-approval prompts, but only when every hook source it
+# loads from this repo is byte-identical to reviewed origin/main.
 #
-#   scripts/codex-vetted exec -s read-only -        # headless (brief on stdin)
-#   scripts/codex-vetted [codex args...]            # interactive TUI
-#   scripts/codex-vetted --herdr-args               # print extra agent args for:
-#       herdr agent start <name> --kind codex --pane <id> -- $(scripts/codex-vetted --herdr-args)
-#   scripts/codex-vetted --check                    # exit 0 if vetted, 1 if not (prints why)
+#   scripts/codex-vetted exec [codex exec args]     # headless, e.g. exec -s read-only - (brief on stdin)
+#   scripts/codex-vetted [codex TUI args]           # interactive
+#   scripts/codex-vetted --check [dir]              # exit 0 if vetted, 1 if not (prints why)
+#   scripts/codex-vetted --herdr-args <pane-dir>    # extra agent args for that pane's checkout:
+#       herdr agent start <n> --kind codex --pane <id> -- $(scripts/codex-vetted --herdr-args <dir>)
 #
-# "Vetted" = origin is github.com psfranchi/skills_visualizer AND .codex/hooks.json + .agents/hooks/
-# are byte-identical to origin/main (i.e. merged through the PR review loop) with no local changes.
-# Vetted   -> adds --dangerously-bypass-hook-trust (hooks run in any worktree/path without a
-#             persisted approval) and, for `exec`, --trust (saves folder trust for new worktrees).
-# Unvetted -> plain codex; Codex's own trust/hook prompts apply. Owner decision 2026-12-11.
+# Vetted = for the caller's checkout AND the repo's main checkout (Codex loads project hooks from the
+# main checkout when run in a git worktree): origin is psfranchi/skills_visualizer, and every file under
+# VET_PATHS on disk is a regular file whose bytes and exec bit equal freshly fetched origin/main
+# (git hash-object, not the index), with no extra or missing files. Any error -> not vetted.
+# Vetted   -> codex --dangerously-bypass-hook-trust (no per-path hook approval prompts).
+# Unvetted -> plain codex; Codex's own trust/hook prompts apply.
+# No --trust: worktrees resolve to the main checkout, which the owner trusted once.
+# Refuses the bypass with -C/--cd (the launch dir would differ from the vetted one).
+#
+# Threat model: blocks unreviewed hook changes arriving via branches, agents or local edits. It does not
+# defend against someone who can already rewrite this machine's git refs or ~/.codex (they run code as
+# you). User-level and plugin hooks in ~/.codex are also covered by the bypass flag; they are the owner's.
+# Python __pycache__ under .agents/hooks is ignored (Python revalidates .pyc against source mtime/size).
+# Owner decisions 2026-12-11; reviewed per docs/experiment/review-protocol.md.
 set -euo pipefail
 
-HOOK_PATHS=(.codex/hooks.json .agents/hooks)
+VET_PATHS=(.codex/hooks.json .codex/config.toml .agents/hooks)
 
-vetted() {
-  local root url
-  root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repo" >&2; return 1; }
-  cd "$root"
-  url=$(git remote get-url origin 2>/dev/null || true)
-  case "$url" in
+origin_ok() {
+  case "$1" in
     git@github.com:psfranchi/skills_visualizer|git@github.com:psfranchi/skills_visualizer.git|\
     https://github.com/psfranchi/skills_visualizer|https://github.com/psfranchi/skills_visualizer.git|\
-    ssh://git@github.com/psfranchi/skills_visualizer|ssh://git@github.com/psfranchi/skills_visualizer.git) ;;
-    *) echo "origin is not psfranchi/skills_visualizer ($url)" >&2; return 1 ;;
+    ssh://git@github.com/psfranchi/skills_visualizer|ssh://git@github.com/psfranchi/skills_visualizer.git) return 0 ;;
   esac
-  git rev-parse -q --verify origin/main >/dev/null || { echo "no origin/main ref (git fetch origin)" >&2; return 1; }
-  if ! git diff --quiet origin/main -- "${HOOK_PATHS[@]}"; then
-    echo "hook files differ from origin/main (unreviewed)" >&2; return 1
-  fi
-  if [ -n "$(git status --porcelain --untracked-files=all -- "${HOOK_PATHS[@]}")" ]; then
-    echo "hook files have uncommitted or untracked changes" >&2; return 1
-  fi
+  return 1
+}
+
+# vet_tree <checkout-root> <baseline-sha>
+vet_tree() {
+  local root=$1 base=$2 mode type sha path actual expected_list actual_list f
+  expected_list=$(git -C "$root" ls-tree -r --full-tree "$base" -- "${VET_PATHS[@]}") || return 1
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    read -r mode type sha path <<<"${line%%$'\t'*} ${line#*$'\t'}"
+    f="$root/$path"
+    [ "$type" = blob ] || { echo "unexpected tree entry $path" >&2; return 1; }
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "$path missing or not a regular file in $root" >&2; return 1; }
+    actual=$(git -C "$root" hash-object --no-filters -- "$f") || return 1
+    [ "$actual" = "$sha" ] || { echo "$path differs from reviewed origin/main in $root" >&2; return 1; }
+    if [ "$mode" = 100755 ]; then [ -x "$f" ] || { echo "$path lost exec bit in $root" >&2; return 1; }
+    else [ ! -x "$f" ] || { echo "$path gained exec bit in $root" >&2; return 1; }; fi
+  done <<<"$expected_list"
+  # No extra files (tracked, untracked or ignored), except Python bytecode caches.
+  actual_list=$(cd "$root" && find "${VET_PATHS[@]}" \( -type d -name __pycache__ -prune \) -o \( ! -type d -print \) 2>/dev/null | sort)
+  expected_list=$(printf '%s\n' "$expected_list" | cut -f2 | sort)
+  [ "$actual_list" = "$expected_list" ] || { echo "extra or missing files under hook paths in $root" >&2; return 1; }
+}
+
+vetted() {
+  local dir=${1:-$PWD} root main url base
+  root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || { echo "not a git repo: $dir" >&2; return 1; }
+  url=$(git -C "$root" remote get-url origin 2>/dev/null) || { echo "no origin remote" >&2; return 1; }
+  origin_ok "$url" || { echo "origin is not psfranchi/skills_visualizer ($url)" >&2; return 1; }
+  timeout 30 git -C "$root" fetch -q origin main 2>/dev/null || { echo "cannot fetch origin/main (offline?)" >&2; return 1; }
+  base=$(git -C "$root" rev-parse -q --verify 'refs/remotes/origin/main^{commit}') || { echo "no origin/main" >&2; return 1; }
+  main=$(git -C "$root" worktree list --porcelain | sed -n '1s/^worktree //p')
+  [ -n "$main" ] || { echo "cannot resolve main checkout" >&2; return 1; }
+  vet_tree "$root" "$base" || return 1
+  if [ "$main" != "$root" ]; then vet_tree "$main" "$base" || return 1; fi
   return 0
 }
 
+has_cd() { local a; for a in "$@"; do case "$a" in -C|--cd|--cd=*|-C?*) return 0 ;; esac; done; return 1; }
+
 case "${1:-}" in
-  --check) vetted && echo "vetted"; exit $? ;;
-  --herdr-args) if vetted 2>/dev/null; then echo "--dangerously-bypass-hook-trust"; fi; exit 0 ;;
+  --check) shift; if vetted "${1:-$PWD}"; then echo vetted; exit 0; fi; exit 1 ;;
+  --herdr-args)
+    shift; [ -n "${1:-}" ] || { echo "usage: codex-vetted --herdr-args <pane-dir>" >&2; exit 2; }
+    if vetted "$1" 2>/dev/null; then echo "--dangerously-bypass-hook-trust"; fi; exit 0 ;;
 esac
 
-if vetted; then
-  if [ "${1:-}" = "exec" ]; then
-    shift
-    exec codex exec --trust --dangerously-bypass-hook-trust "$@"
-  fi
+if has_cd "$@"; then
+  echo "codex-vetted: -C/--cd given -> plain codex (hook prompts apply)" >&2
+  exec codex "$@"
+fi
+if vetted "$PWD"; then
   exec codex --dangerously-bypass-hook-trust "$@"
 fi
-echo "codex-vetted: not vetted -> plain codex (manual trust/hook prompts apply)" >&2
+echo "codex-vetted: not vetted -> plain codex (hook prompts apply)" >&2
 exec codex "$@"
