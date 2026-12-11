@@ -1,7 +1,5 @@
 # Workflow: explore → plan → build → STOP (lean or full)
 
-> **This repo:** `workflow: full` plus the autonomous-mode overrides in [`AGENTS.md`](../AGENTS.md) → Project notes (review → fix once → verify every phase; builder commits and pushes to `origin`).
-
 Every app picks a **workflow mode** at install / adopt (`workflow` in `.agents/config.json`; the sync renders it into the `agentic:workflow` block of `AGENTS.md`):
 
 - **lean** (default, recommended): the path ends after build. Review, security, and verify run **on request** or when the user says ship / merge-ready.
