@@ -29,6 +29,19 @@ function union<T>(a: readonly T[], b: readonly T[]): T[] {
   return [...new Set([...a, ...b])];
 }
 
+/** Same rubric hashes (`rubricHashes` are sorted by id). */
+function sameHashes(
+  a: readonly { id: string; version: number; hash: string }[],
+  b: readonly { id: string; version: number; hash: string }[],
+): boolean {
+  const key = (xs: typeof a) =>
+    xs
+      .map((x) => `${x.id}@${x.version}#${x.hash}`)
+      .sort()
+      .join('\n');
+  return key(a) === key(b);
+}
+
 /** `rubric@version` of a `rubric/rule@version` ref. */
 function rubricOf(ref: string): string {
   return `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`;
@@ -127,6 +140,15 @@ export function mergeFindings(
     const old = before.get(finding.id);
     if (!old) {
       merged.set(finding.id, { finding, tag: 'added' });
+      continue;
+    }
+    // H6: re-reported under other rubric text (same version, other hash, e.g. an edited
+    // override): the earlier wording and host agreement were judged against rules that no longer
+    // apply, so this run's finding replaces them instead of inheriting them. Unknown old hashes
+    // (stored before H5, no manifest entry) count as unchanged: keep the merge.
+    const oldHashes = old.rubricHashes ?? citedRubricHashes(old.rubricRefs, previousRubrics);
+    if (oldHashes.length > 0 && !sameHashes(oldHashes, finding.rubricHashes ?? [])) {
+      merged.set(finding.id, { finding, tag: 'updated' });
       continue;
     }
     merged.set(finding.id, {

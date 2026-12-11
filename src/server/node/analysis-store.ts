@@ -39,11 +39,19 @@ import {
   serializeAccepted,
 } from '../../analysis/merge';
 import { type Baseline, coveredBaseline, type Packet } from '../../analysis/packet';
-import { type LoadedRubric, loadRubric } from '../../analysis/rubric';
+import {
+  applyRubricOverrides,
+  type LoadedRubric,
+  loadRubric,
+  MAX_OVERRIDE_BYTES,
+  type OverrideResult,
+  overridePathOk,
+} from '../../analysis/rubric';
 import {
   type AcceptedFinding,
   AcceptedFindingsSchema,
   ANALYSIS_SCHEMA_VERSION,
+  AnalysisConfigSchema,
   type FindingRejection,
   type Manifest,
   ManifestSchema,
@@ -59,7 +67,8 @@ import {
 } from '../../analysis/schema';
 import { applyTriage, emptyTriage } from '../../analysis/triage';
 import { validateFindings } from '../../analysis/validate';
-import { type RepoPath, sha256Hex } from '../../core';
+import { type FileSource, isSecretBearingPath, type RepoPath, sha256Hex } from '../../core';
+import { LocalFileSource } from './local-file-source';
 
 export const STATE_DIR = '.skills-visualizer';
 export const PACKET_DIR = 'packet';
@@ -88,6 +97,97 @@ export const RUBRICS_DIR = fileURLToPath(new URL('../../../rubrics/', import.met
 export async function loadShippedRubrics(dir: string = RUBRICS_DIR): Promise<LoadedRubric[]> {
   const names = (await readdir(dir)).filter((n) => n.endsWith('.rubric.md')).sort();
   return Promise.all(names.map(async (n) => loadRubric(await readFile(path.join(dir, n)))));
+}
+
+/** Largest `config.json` read (H6; it is a small committed file). */
+export const MAX_CONFIG_BYTES = 64 * 1024;
+
+export interface RubricSet {
+  /** Shipped rubrics with the repo's overrides applied (what prepare, submit and status use). */
+  rubrics: LoadedRubric[];
+  /** `absent`: no config.json; `invalid`: unreadable or not `AnalysisConfigSchema` (no overrides). */
+  config: 'absent' | 'ok' | 'invalid';
+  /** One entry per `config.rubricOverrides` path, in order. */
+  overrides: OverrideResult[];
+}
+
+/** Reads one override file with a byte cap; null when unreadable, `too-large` over the cap. */
+export type OverrideReader = (
+  repoPath: RepoPath,
+  maxBytes: number,
+) => Promise<Uint8Array | null | 'too-large'>;
+
+/**
+ * The override reader for a source: secret-bearing paths are never read; a local source
+ * enforces the cap on the opened file, any other source on its listed size and the bytes read.
+ */
+export function overrideReader(source: FileSource): OverrideReader {
+  return async (repoPath, maxBytes) => {
+    if (isSecretBearingPath(repoPath)) return null;
+    if (source instanceof LocalFileSource) return source.readCapped(repoPath, maxBytes);
+    const size = await source.size?.(repoPath);
+    if (size != null && size > maxBytes) return 'too-large';
+    const bytes = await source.read(repoPath);
+    return bytes && bytes.byteLength > maxBytes ? 'too-large' : bytes;
+  };
+}
+
+/**
+ * The rubrics for a repo (H6): the shipped ones plus `config.rubricOverrides` from
+ * `.skills-visualizer/config.json`. Override files are untrusted repo files: unsafe,
+ * credential-shaped or secret-bearing paths are never read (reported as an alias), and each
+ * read is capped at `MAX_OVERRIDE_BYTES`. Every problem skips the override and keeps the shipped
+ * rules, so a bad config never breaks the analysis.
+ */
+export async function loadRepoRubrics(
+  root: string,
+  read: OverrideReader,
+  dir: string = RUBRICS_DIR,
+): Promise<RubricSet> {
+  const shipped = await loadShippedRubrics(dir);
+  const config = await readConfig(root);
+  if (config.state !== 'ok') return { rubrics: shipped, config: config.state, overrides: [] };
+  const paths = config.config.rubricOverrides ?? [];
+  const files = await Promise.all(
+    paths.map(async (p) => ({
+      path: p,
+      bytes: overridePathOk(p)
+        ? await read(p as RepoPath, MAX_OVERRIDE_BYTES).catch(() => null)
+        : null,
+    })),
+  );
+  const { rubrics, results } = await applyRubricOverrides(shipped, files);
+  return { rubrics, config: 'ok', overrides: results };
+}
+
+async function readConfig(
+  root: string,
+): Promise<
+  | { state: 'absent' }
+  | { state: 'invalid' }
+  | { state: 'ok'; config: z.infer<typeof AnalysisConfigSchema> }
+> {
+  const present = (p: string) =>
+    lstat(p).then(
+      () => true,
+      () => false,
+    );
+  const realRoot = await realpath(root);
+  const file = path.join(realRoot, STATE_DIR, 'config.json');
+  if (!(await present(file))) return { state: 'absent' };
+  // A config inside a state directory that fails verification is not trusted.
+  const state = await StateDir.open(realRoot, false).catch(() => null);
+  if (!state) return { state: 'invalid' };
+  // Capped on the opened file; strict UTF-8.
+  const bytes = await state.readSmallBytes(file, MAX_CONFIG_BYTES);
+  if (bytes === null) return { state: 'invalid' };
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    const parsed = AnalysisConfigSchema.safeParse(JSON.parse(text));
+    return parsed.success ? { state: 'ok', config: parsed.data } : { state: 'invalid' };
+  } catch {
+    return { state: 'invalid' };
+  }
 }
 
 class StateDir {
@@ -187,10 +287,15 @@ class StateDir {
 
   /** Reads a regular file (no symlinks) of at most `MAX_STATE_FILE_BYTES`, or null. */
   async readSmallFile(file: string): Promise<string | null> {
+    return (await this.readSmallBytes(file, MAX_STATE_FILE_BYTES))?.toString('utf8') ?? null;
+  }
+
+  /** Reads a regular file (no symlinks) of at most `maxBytes` (checked on the open handle). */
+  async readSmallBytes(file: string, maxBytes: number): Promise<Buffer | null> {
     try {
       await this.verifyDir(path.dirname(file));
       const before = await lstat(file);
-      if (!before.isFile() || before.size > MAX_STATE_FILE_BYTES) return null;
+      if (!before.isFile() || before.size > maxBytes) return null;
       // O_NONBLOCK: a FIFO swapped in after the lstat cannot block the open.
       const handle = await open(
         file,
@@ -198,10 +303,10 @@ class StateDir {
       );
       try {
         const stat = await handle.stat();
-        if (!stat.isFile() || stat.size > MAX_STATE_FILE_BYTES) return null;
+        if (!stat.isFile() || stat.size > maxBytes) return null;
         const buffer = Buffer.alloc(stat.size);
         const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
-        return buffer.subarray(0, bytesRead).toString('utf8');
+        return buffer.subarray(0, bytesRead);
       } finally {
         await handle.close();
       }
@@ -442,7 +547,11 @@ export interface SubmitOptions {
   json: unknown;
   /** Current bytes of a repo file (callers deny secret-bearing paths before reading). */
   read: (repoPath: RepoPath) => Promise<Uint8Array | null>;
-  rubrics: readonly LoadedRubric[];
+  /**
+   * The repo's rubrics, or a loader called **under the submit lock** (H6), so a rubric or
+   * override edit after `prepare` is caught against the live packet before anything is written.
+   */
+  rubrics: readonly LoadedRubric[] | (() => Promise<readonly LoadedRubric[]>);
   toolVersion: string;
   /** Defaults to the current time. */
   now?: string;
@@ -631,9 +740,26 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
     }
 
     const index = await readPacketIndex(root);
+    const rubrics =
+      typeof options.rubrics === 'function' ? await options.rubrics() : options.rubrics;
+    // H6: the packet's rubrics (shipped + overrides) must be the ones in effect now; otherwise
+    // the host judged rules that no longer apply. Whole-run refusal, nothing written.
+    const live = new Map(rubrics.map((r) => [r.ref.id, r.ref]));
+    const drifted = index?.rubrics.some((used) => {
+      const now = live.get(used.id);
+      return !now || now.version !== used.version || now.hash !== used.hash;
+    });
+    if (index && drifted) {
+      return {
+        ok: false,
+        reason: 'rubrics-changed',
+        detail:
+          'the rubrics (or rubric overrides) changed since analyze prepare; run analyze prepare again and re-read the packet',
+      };
+    }
     const result = await validateFindings(options.json, {
       index,
-      rubrics: options.rubrics,
+      rubrics,
       read: options.read,
       now,
     });

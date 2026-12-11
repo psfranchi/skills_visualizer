@@ -339,7 +339,11 @@ export function App() {
     [findingsData],
   );
   const rules = useMemo(
-    () => new Map<string, RubricRule>((findingsData?.rules ?? []).map((r) => [r.ref, r])),
+    // Keyed by ref and rubric hash: a finding shows the text of the rule it was validated under.
+    () =>
+      new Map<string, RubricRule>(
+        (findingsData?.rules ?? []).map((r) => [`${r.ref}#${r.hash ?? ''}`, r]),
+      ),
     [findingsData],
   );
   /** Findings after the finding filters, lens and dismissals; empty while annotations are off. */

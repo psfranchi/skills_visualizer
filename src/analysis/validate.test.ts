@@ -43,7 +43,7 @@ const FILES: Record<string, string> = {
 let rubrics: LoadedRubric[] = [];
 let packet: Packet;
 let source: MemoryFileSource;
-const RULE = 'cross-client/contradictory-directives@1';
+const RULE = 'cross-client/contradictory-directives@2';
 
 beforeAll(async () => {
   rubrics = await loadShippedRubrics();
@@ -246,7 +246,7 @@ describe('validateFindings: run-level rejections', () => {
     expect(result).toMatchObject({ ok: false, reason: 'no-packet' });
   });
 
-  it('enumerates every run-level reason (too-large / invalid-json / resubmit-limit live in the CLI and store)', () => {
+  it('enumerates every run-level reason (too-large / invalid-json / resubmit-limit / rubrics-changed live in the CLI and store)', () => {
     expect(RUN_REJECTION_REASONS).toEqual([
       'too-large',
       'invalid-json',
@@ -256,6 +256,7 @@ describe('validateFindings: run-level rejections', () => {
       'unknown-part',
       'resubmit-limit',
       'results-unreadable',
+      'rubrics-changed',
     ]);
     expect(MAX_SUBMIT_BYTES).toBe(4 * 1024 * 1024);
   });
@@ -298,10 +299,10 @@ const PER_FINDING: [
   ['unsafe-text', () => finding({ title: 'lone \uD800 surrogate' })],
   ['invalid-finding', () => finding({ citations: [cite('CLAUDE.md', '\uDC00Always')] })],
   ['unknown-pair', () => finding({ pairId: 'p-0000000000000000' })],
-  ['unknown-rubric-ref', () => finding({ rubricRefs: ['cross-client/no-such-rule@1'] })],
+  ['unknown-rubric-ref', () => finding({ rubricRefs: ['cross-client/no-such-rule@2'] })],
   [
     'unknown-rubric-ref',
-    () => finding({ rubricRefs: ['cross-client/contradictory-directives@2'] }),
+    () => finding({ rubricRefs: ['cross-client/contradictory-directives@3'] }),
   ],
   ['unknown-rubric-ref', () => finding({ rubricRefs: ['claude/memory-hierarchy@1'] })],
   [

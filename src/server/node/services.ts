@@ -12,7 +12,8 @@ import {
 import { scan } from '../../scanner';
 import type { Services } from '../app';
 import {
-  loadShippedRubrics,
+  loadRepoRubrics,
+  overrideReader,
   readAcceptedFindings,
   readManifest,
   readResults,
@@ -41,8 +42,10 @@ export async function createLocalServices(
   const openSource = options.openSource ?? ((dir: string) => LocalFileSource.open(dir));
   let source = await openSource(realRoot);
   let graph: Promise<AgentGraph> | undefined;
-  let rubrics: Promise<ShippedRubric[]> | undefined;
-  let rules: ReturnType<NonNullable<Services['rubricRules']>> | undefined;
+  // Shipped rubrics plus the repo's overrides (H6), read per request: an override edit shows
+  // up (as a rubric change) without a restart. Secret-bearing paths are denied before any read,
+  // and each read is capped.
+  const repoRubrics = () => loadRepoRubrics(realRoot, overrideReader(source));
   const store = new ViewStateStore(viewStateFile(options.stateDir ?? stateBaseDir(), realRoot));
 
   return {
@@ -79,20 +82,25 @@ export async function createLocalServices(
       const read = await readAcceptedFindings(realRoot);
       return read.state === 'ok' ? read.findings : [];
     },
-    rubricVersions: async () => {
-      rubrics ??= loadShippedRubrics().then((all) =>
-        all.map(({ ref }) => ({
+    rubricVersions: async (): Promise<ShippedRubric[]> =>
+      (await repoRubrics()).rubrics.map(({ ref }) => ({
+        id: ref.id,
+        client: ref.client,
+        version: ref.version,
+        hash: ref.hash,
+      })),
+    rubricRules: async () => (await repoRubrics()).rubrics.flatMap(rubricRules),
+    rubricSnapshot: async () => {
+      const { rubrics } = await repoRubrics();
+      return {
+        versions: rubrics.map(({ ref }) => ({
           id: ref.id,
           client: ref.client,
           version: ref.version,
           hash: ref.hash,
         })),
-      );
-      return rubrics;
-    },
-    rubricRules: async () => {
-      rules ??= loadShippedRubrics().then((all) => all.flatMap(rubricRules));
-      return rules;
+        rules: rubrics.flatMap(rubricRules),
+      };
     },
     manifest: () => readManifest(realRoot),
     // Both files from one generation; unreadable results serve no findings and an

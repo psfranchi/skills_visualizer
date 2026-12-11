@@ -139,7 +139,7 @@ describe('analysisStatus on conflicts-basic (H5)', () => {
             title: 'npm vs pnpm',
             rationale: 'r',
             clients: ['claude', 'codex'],
-            rubricRefs: ['cross-client/contradictory-directives@1'],
+            rubricRefs: ['cross-client/contradictory-directives@2'],
             confidence: 0.9,
             citations: [
               {
@@ -256,7 +256,7 @@ describe('analysisStatus on conflicts-basic (H5)', () => {
       state: 'stale',
       upToDate: false,
       changed: [],
-      rubricChanged: [{ id: 'cross-client', change: 'version', analysed: 1, shipped: 2 }],
+      rubricChanged: [{ id: 'cross-client', change: 'version', analysed: 2, shipped: 3 }],
       findings: { stale: 1, staleRubric: 1 },
     });
     expect(statusSummary(status)).toBe('1 finding stale, 1 rubric changed.');
@@ -268,19 +268,25 @@ describe('analysisStatus on conflicts-basic (H5)', () => {
     );
     const status = await statusOf(FIXTURE, { shipped: edited });
     expect(status.rubricChanged).toEqual([
-      { id: 'cross-client', change: 'content', analysed: 1, shipped: 1 },
+      { id: 'cross-client', change: 'content', analysed: 2, shipped: 2 },
     ]);
     expect(status.findings).toMatchObject({ stale: 1, staleRubric: 1 });
   });
 
   it('a newly applicable or removed rubric is a rubric change', async () => {
-    const extra = { id: 'claude', client: 'claude', version: 1, hash: 'd'.repeat(64) };
+    const extra = { id: 'claude-extra', client: 'claude', version: 1, hash: 'd'.repeat(64) };
     const unrelated = { id: 'gemini', client: 'gemini', version: 1, hash: 'd'.repeat(64) };
     const added = await statusOf(FIXTURE, { shipped: [...shipped, extra, unrelated] });
-    expect(added.rubricChanged).toEqual([{ id: 'claude', change: 'added', shipped: 1 }]);
+    expect(added.rubricChanged).toEqual([{ id: 'claude-extra', change: 'added', shipped: 1 }]);
     expect(added.state).toBe('stale');
     const removed = await statusOf(FIXTURE, { shipped: [] });
-    expect(removed.rubricChanged).toEqual([{ id: 'cross-client', change: 'removed', analysed: 1 }]);
+    expect(removed.rubricChanged).toContainEqual({
+      id: 'cross-client',
+      change: 'removed',
+      analysed: 2,
+    });
+    expect(removed.rubricChanged?.every((c) => c.change === 'removed')).toBe(true);
+    expect(removed.rubricChanged).toHaveLength(shipped.length);
   });
 
   it('unanalysed: packed files in parts the host did not read keep it from being up to date', async () => {
@@ -509,9 +515,11 @@ describe('analysisStatus review fixes (H5 R1)', () => {
       })),
     };
     const status = await statusFor(files, many);
-    expect(status.counts.rubricChanged).toBe(1001);
+    // 1000 removed + the 4 shipped rubrics that apply to an AGENTS.md-only repo (agentskills,
+    // codex, cross-client, cursor) as added.
+    expect(status.counts.rubricChanged).toBe(1004);
     expect(status.rubricChanged).toHaveLength(100);
     expect(StatusResponseSchema.safeParse(status).success).toBe(true);
-    expect(statusSummary(status)).toContain('1001 rubrics changed');
+    expect(statusSummary(status)).toContain('1004 rubrics changed');
   });
 });

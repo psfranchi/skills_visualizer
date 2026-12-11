@@ -228,11 +228,16 @@ export function FindingInspector(props: FindingInspectorProps) {
           <h3>Rubric rules</h3>
           <ul className="finding-rules">
             {finding.rubricRefs.map((ref) => {
-              const rule = props.rules.get(ref);
+              const rubricId = ref.slice(0, ref.indexOf('/'));
+              const hash = finding.rubricHashes?.find((h) => h.id === rubricId)?.hash ?? '';
+              const rule = props.rules.get(`${ref}#${hash}`);
               const href = rule?.source ? safeHref(rule.source) : null;
               return (
                 <li key={ref}>
                   <code>{ref}</code>
+                  {rule?.overridden && (
+                    <span className="muted"> (overridden by repository config, not shipped)</span>
+                  )}
                   {rule ? (
                     <>
                       <div className="rule-statement">{rule.statement}</div>
@@ -246,7 +251,7 @@ export function FindingInspector(props: FindingInspectorProps) {
                     </>
                   ) : (
                     <div className="muted">
-                      Rule not in the shipped rubrics (changed or removed).
+                      This rule changed or was removed since the finding was validated.
                     </div>
                   )}
                 </li>

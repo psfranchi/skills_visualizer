@@ -106,8 +106,16 @@ describe('preparePacket', () => {
     expect(pair?.reasons).toContain('opposing-directives');
     expectPairsColocated(packet);
     expectWithinBudget(packet);
-    expect(packet.parts[0]?.text).toContain('## Rubric cross-client@1');
-    expect(packet.index.rubrics.map((r) => r.id)).toEqual(['cross-client']);
+    expect(packet.parts[0]?.text).toContain('## Rubric cross-client@2');
+    expect(packet.parts[0]?.text).toContain('### cross-client/contradictory-directives@2');
+    // conflicts-basic has Claude, Cursor and AGENTS.md (Codex) files: every rubric applies.
+    expect(packet.index.rubrics.map((r) => r.id)).toEqual([
+      'agentskills',
+      'claude',
+      'codex',
+      'cross-client',
+      'cursor',
+    ]);
   });
 
   it('fills stacks (H2.5), adds same-stack pairs, and lists stacks in part 0', async () => {

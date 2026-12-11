@@ -30,7 +30,7 @@ export const SEEDED_FINDINGS = [
     rationale:
       'Claude Code reads CLAUDE.md and is told to use npm for installs and scripts, while Codex and Cursor read AGENTS.md, which forbids npm and asks for pnpm. The same repo gives opposite package-manager rules per client.',
     clients: ['claude', 'codex', 'cursor'],
-    rubricRefs: ['cross-client/contradictory-directives@1', 'cross-client/client-divergence@1'],
+    rubricRefs: ['cross-client/contradictory-directives@2', 'cross-client/client-divergence@2'],
     confidence: 0.9,
     citations: [
       {
@@ -52,7 +52,7 @@ export const SEEDED_FINDINGS = [
     rationale:
       'Cursor loads the always-apply house-style rule together with AGENTS.md, so the same three directives reach the model twice; the copies will drift when only one is edited.',
     clients: ['cursor'],
-    rubricRefs: ['cross-client/duplicated-guidance@1'],
+    rubricRefs: ['cross-client/duplicated-guidance@2'],
     confidence: 0.8,
     citations: [
       {
@@ -68,13 +68,13 @@ export const SEEDED_FINDINGS = [
     ],
   },
   {
-    kind: 'activation-ambiguity',
-    severity: 'warning',
-    title: 'Two skills claim the same release-notes trigger',
+    kind: 'duplicate',
+    severity: 'info',
+    title: 'Claude and Cursor keep near-identical release-notes skills',
     rationale:
-      'Both descriptions say they draft notes from merged pull requests and commit history, so a request for release notes can pick either skill.',
+      'Both descriptions say they draft notes from merged pull requests and commit history. No single client is documented to load both folders, so this is guidance kept twice (it can drift), not activation ambiguity.',
     clients: ['claude', 'cursor'],
-    rubricRefs: ['cross-client/overlapping-skill-descriptions@1'],
+    rubricRefs: ['cross-client/duplicated-guidance@2'],
     confidence: 0.7,
     citations: [
       {
@@ -98,7 +98,7 @@ export const SEEDED_FINDINGS = [
     rationale:
       'Both files describe the API package with identical text; edit one and the clients diverge.',
     clients: ['claude', 'codex', 'cursor'],
-    rubricRefs: ['cross-client/duplicated-guidance@1'],
+    rubricRefs: ['cross-client/duplicated-guidance@2'],
     confidence: 0.6,
     citations: [
       {
@@ -120,7 +120,7 @@ export const SEEDED_FINDINGS = [
     rationale:
       'The directive has no trigger or scope, so the model cannot tell whether it applies to code review, planning or chat.',
     clients: ['claude'],
-    rubricRefs: ['cross-client/unclear-or-dangling@1'],
+    rubricRefs: ['cross-client/unclear-or-dangling@2'],
     confidence: 0.4,
     citations: [
       {

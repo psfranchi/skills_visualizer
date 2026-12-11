@@ -123,6 +123,23 @@ export class LocalFileSource implements WritableFileSource {
   }
 
   /**
+   * Like `read`, but with a smaller byte cap checked on the opened handle (before any buffer is
+   * allocated): `too-large` when the regular file is bigger than `maxBytes` (H6 rubric overrides).
+   */
+  async readCapped(repoPath: RepoPath, maxBytes: number): Promise<Uint8Array | null | 'too-large'> {
+    if (isStateDirPath(repoPath)) return null;
+    const absolute = await this.#resolveSafe(repoPath);
+    if (!absolute) return null;
+    try {
+      const before = await lstat(absolute);
+      if (before.isFile() && before.size > maxBytes) return 'too-large';
+      return (await this.#readRegularFile(absolute, maxBytes))?.bytes ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Atomic replace: write a temp file in the same directory (mode preserved), then rename.
    * Refuses symlinks and non-regular files. Re-checks that the real path still sits inside the root.
    * On Linux, temp create + rename go through `/proc/self/fd/<dirfd>/…` so they are bound to the
@@ -229,16 +246,19 @@ export class LocalFileSource implements WritableFileSource {
   }
 
   /** Open a regular file with O_NOFOLLOW (+ O_NONBLOCK); verify fstat matches the initial lstat. */
-  async #readRegularFile(absolute: string): Promise<{ bytes: Uint8Array; node: DevIno } | null> {
+  async #readRegularFile(
+    absolute: string,
+    maxBytes: number = MAX_FILE_BYTES,
+  ): Promise<{ bytes: Uint8Array; node: DevIno } | null> {
     const before = await lstat(absolute);
     if (!before.isFile() || before.isSymbolicLink()) return null;
-    if (before.size > MAX_FILE_BYTES) return null;
+    if (before.size > maxBytes) return null;
     const handle = await open(absolute, OPEN_READ);
     try {
       const st = await handle.stat();
       if (!st.isFile() || st.isSymbolicLink()) return null;
       if (st.dev !== before.dev || st.ino !== before.ino) return null;
-      if (st.size > MAX_FILE_BYTES) return null;
+      if (st.size > maxBytes) return null;
       const buf = Buffer.alloc(Number(st.size));
       let offset = 0;
       while (offset < buf.length) {

@@ -57,7 +57,7 @@ async function accept(
           title: 't',
           rationale: 'r',
           clients: ['claude'],
-          rubricRefs: ['cross-client/contradictory-directives@1'],
+          rubricRefs: ['cross-client/contradictory-directives@2'],
           citations: citations.map(([path, quote, role]) => ({
             path,
             contentHash: hash(path),
@@ -424,11 +424,10 @@ describe('H5 review: coverage and rubric hashes', () => {
 
   it('migrates a pre-H5 finding: stamped with the replaced manifest rubrics, so a later edit stays stale-rubric', async () => {
     const { rubricHashes: _h, ...legacy } = await npm();
-    const analysedUnder = packet.index.rubrics.map(({ id, version, hash }) => ({
-      id,
-      version,
-      hash,
-    }));
+    // The finding cites cross-client rules only, so only that rubric is stamped.
+    const analysedUnder = packet.index.rubrics
+      .filter((r) => r.id === 'cross-client')
+      .map(({ id, version, hash }) => ({ id, version, hash }));
     const edited = {
       ...packet.index,
       packetId: 'e'.repeat(64),
@@ -452,7 +451,9 @@ describe('H5 review: coverage and rubric hashes', () => {
   it('an unreported finding stays stale-rubric after a submit under an edited rubric', async () => {
     const finding = await npm();
     expect(finding.rubricHashes).toEqual(
-      packet.index.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
+      packet.index.rubrics
+        .filter((r) => r.id === 'cross-client')
+        .map(({ id, version, hash }) => ({ id, version, hash })),
     );
     // Same version, other bytes: the new packet (and the new manifest) use the edited rubric.
     const edited = {
@@ -483,5 +484,51 @@ describe('H5 review: coverage and rubric hashes', () => {
     expect(servedFindings(again.findings, graph, edited.rubrics, manifest.rubrics)[0]?.state).toBe(
       'current',
     );
+  });
+});
+
+describe('re-report after a rubric hash change (H6 R1)', () => {
+  it('replaces the earlier wording and host agreement instead of inheriting them', async () => {
+    const claude = await npm();
+    const stored = mergeFindings([], [claude], packet.index).findings;
+    const edited = (claude.rubricHashes ?? []).map((h) => ({ ...h, hash: 'e'.repeat(64) }));
+    const codex = await accept(
+      [
+        ['CLAUDE.md', 'Always use npm.', 'a'],
+        ['AGENTS.md', 'Never use npm.', 'b'],
+      ],
+      { title: 'codex wording under the edited rule' },
+      'codex',
+    );
+    const merged = mergeFindings(stored, [{ ...codex, rubricHashes: edited }], packet.index);
+    expect(merged).toMatchObject({ updated: 1 });
+    expect(merged.findings[0]).toMatchObject({
+      title: 'codex wording under the edited rule',
+      hosts: ['codex'],
+      runIds: codex.runIds,
+      rubricHashes: edited,
+    });
+    // Same hashes: the first author's text and the agreement are kept (unchanged H3 rule).
+    const same = mergeFindings(stored, [codex], packet.index);
+    expect(same.findings[0]).toMatchObject({ title: claude.title, hosts: ['claude', 'codex'] });
+  });
+
+  it('keeps the merge when the old hashes are unknown (pre-H5 finding, no manifest entry)', async () => {
+    const { rubricHashes: _h, ...legacy } = await npm();
+    const codex = await accept(
+      [
+        ['CLAUDE.md', 'Always use npm.', 'a'],
+        ['AGENTS.md', 'Never use npm.', 'b'],
+      ],
+      { title: 'codex wording' },
+      'codex',
+    );
+    const merged = mergeFindings([legacy], [codex], packet.index);
+    expect(merged.findings[0]).toMatchObject({
+      title: legacy.title,
+      hosts: ['claude', 'codex'],
+      runIds: [...legacy.runIds, ...codex.runIds],
+      rubricHashes: codex.rubricHashes,
+    });
   });
 });

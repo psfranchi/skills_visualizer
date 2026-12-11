@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { contextMatrix } from '../analysis/context-matrix';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
 import { nodeBadges, servedFindings, withAnnotations } from '../analysis/merge';
-import type { RubricRuleText } from '../analysis/rubric';
+import { citedRubricHashes, type RubricRuleText } from '../analysis/rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
@@ -87,10 +87,18 @@ export interface Services {
   invalidateGraph(): void;
   /** Accepted host-AI findings (H3); absent or empty when there is no analysis. */
   findings?(): Promise<AcceptedFinding[]>;
-  /** Rubrics shipped now, so `stale-rubric` and rubric changes (H5) are computed when serving. */
+  /**
+   * Rubrics shipped now (with the repo's overrides, H6), so `stale-rubric` and rubric changes
+   * (H5) are computed when serving.
+   */
   rubricVersions?(): Promise<ShippedRubric[]>;
-  /** Shipped rubric rules (statement + source) for the finding inspector. */
+  /** Rubric rules (statement, source, `overridden` mark) for the finding inspector. */
   rubricRules?(): Promise<RubricRuleText[]>;
+  /**
+   * H6: versions and rule texts from **one** rubric load, so a response never mixes two
+   * snapshots (an override edited between two reads). Preferred over the two calls above.
+   */
+  rubricSnapshot?(): Promise<{ versions: ShippedRubric[]; rules: RubricRuleText[] }>;
   /** The last analysis' manifest, or null (H4 `/api/status`). */
   manifest?(): Promise<Manifest | null>;
   /**
@@ -253,7 +261,18 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
  * Stored findings with their state re-derived against `graph`, the shipped rubrics and the last
  * analysis' manifest (a rubric whose bytes changed at the same version is `stale-rubric`, H5).
  */
-async function loadServed(services: Services, graph: AgentGraph) {
+/** One rubric snapshot for a request (`rubricSnapshot`, else the two older calls). */
+async function loadRubrics(
+  services: Services,
+): Promise<{ versions: ShippedRubric[] | undefined; rules: RubricRuleText[] }> {
+  if (services.rubricSnapshot) return services.rubricSnapshot();
+  return {
+    versions: await services.rubricVersions?.(),
+    rules: (await services.rubricRules?.()) ?? [],
+  };
+}
+
+async function loadServed(services: Services, graph: AgentGraph, rubricVersions?: ShippedRubric[]) {
   let stored: { manifest: Manifest | null; findings: AcceptedFinding[]; unreadable: boolean };
   if (services.results) {
     const read = await services.results();
@@ -269,7 +288,7 @@ async function loadServed(services: Services, graph: AgentGraph) {
     };
   }
   const { manifest, unreadable } = stored;
-  const rubrics = await services.rubricVersions?.();
+  const rubrics = rubricVersions ?? (await loadRubrics(services)).versions;
   const findings = servedFindings(stored.findings, graph, rubrics, manifest?.rubrics);
   return { findings, manifest, rubrics, unreadable };
 }
@@ -306,9 +325,27 @@ function createApiApp(services: Services, authToken: string | undefined) {
     })
     .get('/findings', async (c) => {
       const graph = await services.graph();
-      const findings = (await loadServed(services, graph)).findings;
-      const cited = new Set(findings.flatMap((f) => f.rubricRefs));
-      const rules = ((await services.rubricRules?.()) ?? []).filter((r) => cited.has(r.ref));
+      const snapshot = await loadRubrics(services);
+      const served = await loadServed(services, graph, snapshot.versions);
+      // Findings stored before H5 carry no `rubricHashes`: stamp the hashes they were analysed
+      // under (the manifest's rubrics), so their rule text matches like a newer finding's.
+      const findings = served.findings.map((f) => {
+        if (f.rubricHashes) return f;
+        const hashes = citedRubricHashes(f.rubricRefs, served.manifest?.rubrics ?? []);
+        return hashes.length > 0 ? { ...f, rubricHashes: hashes } : f;
+      });
+      // A rule's text is served only for the rubric hash a finding was validated under (H6):
+      // after a rubric or override edit the inspector says "changed since", never shows the
+      // new text as the rule that finding cited.
+      const cited = new Set(
+        findings.flatMap((f) =>
+          f.rubricRefs.map((ref) => {
+            const id = ref.slice(0, ref.indexOf('/'));
+            return `${ref}#${f.rubricHashes?.find((h) => h.id === id)?.hash ?? ''}`;
+          }),
+        ),
+      );
+      const rules = snapshot.rules.filter((r) => r.hash && cited.has(`${r.ref}#${r.hash}`));
       const body: FindingsResponse = {
         schemaVersion: ANALYSIS_SCHEMA_VERSION,
         findings: redactSelfReported(findings),
@@ -331,6 +368,7 @@ function createApiApp(services: Services, authToken: string | undefined) {
         unpacked: await unpackedNewFiles(graph, manifest, (p) =>
           services.source().read(p as RepoPath),
         ),
+        paths: await services.source().list(),
       });
       return c.json(body);
     })

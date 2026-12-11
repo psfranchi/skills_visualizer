@@ -52,8 +52,6 @@ function hintLineStarts(text: string): number[] {
   return starts;
 }
 
-/** `## <rule-id>` headings in a rubric. */
-const RULE_HEADING = /^## ([a-z0-9][a-z0-9._-]*)[ \t]*$/gm;
 /** Path prefix the packet uses for credential-looking paths (see `buildAliases`). */
 const ALIASED_PATH = 'redacted-path/';
 
@@ -160,17 +158,13 @@ function parseRubricRef(ref: string): { rubric: string; rule: string; version: n
   };
 }
 
-function ruleIds(text: string): Set<string> {
-  return new Set([...text.matchAll(RULE_HEADING)].map((m) => m[1] ?? ''));
-}
-
 /** Rule refs (`id/rule@version`) valid for this packet: rubric used by it, unchanged, rule exists. */
 function knownRubricRefs(index: PacketIndex, rubrics: readonly LoadedRubric[]): Set<string> {
   const known = new Set<string>();
   for (const used of index.rubrics) {
     const loaded = rubrics.find((r) => r.ref.id === used.id && r.ref.hash === used.hash);
     if (!loaded) continue;
-    for (const rule of ruleIds(loaded.text)) known.add(`${used.id}/${rule}@${used.version}`);
+    for (const rule of loaded.rules) known.add(`${used.id}/${rule.id}@${used.version}`);
   }
   return known;
 }

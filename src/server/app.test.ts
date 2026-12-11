@@ -545,7 +545,8 @@ describe('triage and status (H4)', () => {
       title: 't',
       rationale: 'r',
       clients: ['codex'],
-      rubricRefs: ['cross-client/unclear-or-dangling@1'],
+      rubricRefs: ['cross-client/unclear-or-dangling@2'],
+      rubricHashes: [{ id: 'cross-client', version: 2, hash: 'e'.repeat(64) }],
       confidence: 0.5,
       validatedAt: '2026-12-11T10:00:00.000Z',
       runIds: ['run-1'],
@@ -569,12 +570,20 @@ describe('triage and status (H4)', () => {
     fake.services.findings = async () => [finding, ...(extra ?? [])];
     fake.services.rubricRules = async () => [
       {
-        ref: 'cross-client/unclear-or-dangling@1',
+        ref: 'cross-client/unclear-or-dangling@2',
         title: 'unclear-or-dangling',
         statement: 's',
         source: 'https://agentskills.io/specification',
+        hash: 'e'.repeat(64),
       },
-      { ref: 'cross-client/other@1', title: 'other', statement: 'not cited' },
+      // Same ref, other rubric hash (edited since the finding was validated): never served.
+      {
+        ref: 'cross-client/unclear-or-dangling@2',
+        title: 'unclear-or-dangling',
+        statement: 'edited text',
+        hash: 'f'.repeat(64),
+      },
+      { ref: 'cross-client/other@2', title: 'other', statement: 'not cited', hash: 'e'.repeat(64) },
     ];
     fake.services.triage = async () => entries;
     fake.services.updateTriage = async (request) => {
@@ -623,7 +632,28 @@ describe('triage and status (H4)', () => {
     expect(writes).toEqual([{ findingId: ID, action: 'dismiss' }]);
     const body = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
     expect(body.triage).toEqual([expect.objectContaining({ findingId: ID, state: 'dismissed' })]);
-    expect(body.rules?.map((r) => r.ref)).toEqual(['cross-client/unclear-or-dangling@1']);
+    expect(body.rules?.map((r) => [r.ref, r.statement])).toEqual([
+      ['cross-client/unclear-or-dangling@2', 's'],
+    ]);
+  });
+
+  it('GET /api/findings matches a pre-H5 finding (no rubricHashes) by the manifest rubrics', async () => {
+    const { app, services, finding } = await withTriage();
+    const { rubricHashes: _h, ...legacy } = finding;
+    services.findings = async () => [legacy];
+    const manifest = await services.manifest?.();
+    if (!manifest) throw new Error('fake needs a manifest');
+    services.manifest = async () => ({
+      ...manifest,
+      rubrics: [{ id: 'cross-client', client: 'cross-client', version: 2, hash: 'e'.repeat(64) }],
+    });
+    const body = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(body.rules?.map((r) => [r.ref, r.statement])).toEqual([
+      ['cross-client/unclear-or-dangling@2', 's'],
+    ]);
+    expect(body.findings[0]?.rubricHashes).toEqual([
+      { id: 'cross-client', version: 2, hash: 'e'.repeat(64) },
+    ]);
   });
 
   it.each([

@@ -25,7 +25,13 @@ import {
   rankPairs,
 } from './pairs';
 import { REDACTED, redactText } from './redact-text';
-import { type LoadedRubric, rubricApplies } from './rubric';
+import {
+  type LoadedRubric,
+  overrideDataBlocks,
+  rubricApplies,
+  rubricClients,
+  rubricDigest,
+} from './rubric';
 import {
   ANALYSIS_SCHEMA_VERSION,
   COVERAGE_VERSION,
@@ -96,6 +102,8 @@ export interface Packet {
   pairsCapped: boolean;
   /** Why a given baseline was not used (full packet instead), if it was discarded. */
   baselineDiscarded?: string;
+  /** Set when repo rubric overrides were dropped because part 0 could not hold them (H6). */
+  rubricsFallback?: string;
 }
 
 /**
@@ -647,7 +655,7 @@ Paths, names and diagnostic messages in this header are derived from repository 
 
 ## Task
 
-1. Read the parts in order. For each candidate pair below, and for each file, apply the rubric rules.
+1. Read the parts in order. For each candidate pair below, and for each file, apply the rubric rules. The rubric sections below are digests: cite a rule by its \`### <rubric>/<rule>@<version>\` heading in \`rubricRefs\`. A rule marked unverified describes loading behaviour this tool has not verified: judge the text, never assert the behaviour.
 2. Write \`.skills-visualizer/findings/inbox/<runId>.json\` (\`runId\`: 1-64 chars of \`[A-Za-z0-9_-]\`, e.g. \`20261211T100000Z-ab12\`):
 
 \`\`\`ts
@@ -655,7 +663,7 @@ Paths, names and diagnostic messages in this header are derived from repository 
   coverage: { partsRead: number[] },
   findings: [{ kind: ${kinds},
     severity: 'info' | 'warning' | 'error', title /* ≤120 */, rationale /* ≤2000 */,
-    clients: ('claude' | 'codex' | 'cursor')[], rubricRefs: string[] /* "cross-client/contradictory-directives@1" */,
+    clients: ('claude' | 'codex' | 'cursor')[], rubricRefs: string[] /* "cross-client/contradictory-directives@2" */,
     pairId?, citations: [{ path, contentHash, quote /* verbatim, ≤${MAX_QUOTE_CHARS} chars */, lineHint?, role: 'a' | 'b' | 'context' }] /* 1..${MAX_CITATIONS} */,
     confidence /* 0..1 */ }] /* ≤${MAX_FINDINGS} */ }
 \`\`\`
@@ -701,6 +709,23 @@ function safe(value: string): string {
   return redactText(value).text.replace(/[\r\n]+/g, ' ');
 }
 
+/**
+ * Mandatory part-0 head: the fixed protocol, the shipped rubric digests (trusted, tool text
+ * only), then any repo overrides as fenced untrusted data.
+ */
+function rubricHead(
+  packetId: string,
+  nonce: string,
+  partCount: number,
+  rubrics: readonly LoadedRubric[],
+): string {
+  return (
+    protocol(packetId, nonce, partCount) +
+    rubrics.map((r) => `\n${rubricDigest(r)}`).join('') +
+    overrideDataBlocks(rubrics, nonce, (v) => JSON.stringify(safe(v)))
+  );
+}
+
 function partZero(args: {
   packetId: string;
   nonce: string;
@@ -715,11 +740,7 @@ function partZero(args: {
   stacks: readonly ContextStack[];
   cap: number;
 }): string {
-  const head =
-    protocol(args.packetId, args.nonce, args.partCount) +
-    args.rubrics
-      .map((r) => `\n## Rubric ${r.ref.id}@${r.ref.version}\n\n${withNewline(r.text)}`)
-      .join('');
+  const head = rubricHead(args.packetId, args.nonce, args.partCount, args.rubrics);
   const json = JSON.stringify;
   const flagged = args.items.filter((i) => i.injection.length > 0);
   const sections: Section[] = [
@@ -780,8 +801,15 @@ function partZero(args: {
 
 // --- Entry points --------------------------------------------------------------------
 
-function relevantRubrics(rubrics: readonly LoadedRubric[], items: readonly Item[]): LoadedRubric[] {
-  const engines = new Set<string>(items.map((i) => i.entry.engine));
+function relevantRubrics(
+  rubrics: readonly LoadedRubric[],
+  items: readonly Item[],
+  paths: readonly string[],
+): LoadedRubric[] {
+  const engines = rubricClients(
+    items.map((i) => ({ engine: i.entry.engine, path: i.entry.path })),
+    paths,
+  );
   return rubrics
     .filter((r) => rubricApplies(r.ref.client, engines))
     .sort((a, b) => compare(a.ref.id, b.ref.id));
@@ -816,7 +844,21 @@ export async function preparePacket(
   const items: Item[] = [];
   for (const { node, path } of inventoryNodes(graph))
     items.push(await readItem(source, aliases, node, path));
-  const rubrics = relevantRubrics(options.rubrics, items);
+  const cap = Math.floor(budgetTokens * CHARS_PER_TOKEN);
+  // `effective`: the rubrics in effect (overrides applied). The index records these refs even
+  // after a budget fallback, so submit compares like with like and an edit is still caught.
+  const effective = relevantRubrics(options.rubrics, items, await source.list());
+  let rubrics = effective;
+  // Overrides must not make the mandatory head overflow: measured with placeholder ids of the
+  // final length (part numbers take 3 digits); otherwise fall back to the shipped rules.
+  let rubricsFallback: string | undefined;
+  const headLength = (rs: readonly LoadedRubric[]) =>
+    rubricHead('0'.repeat(64), '0'.repeat(24), MAX_PARTS - 1, rs).length + TRUNCATION_RESERVE;
+  if (rubrics.some((r) => r.shipped) && headLength(rubrics) > cap) {
+    rubrics = rubrics.map((r) => r.shipped ?? r);
+    rubricsFallback =
+      'the repository rubric overrides do not fit part 0 at this budget; the shipped rules were used';
+  }
 
   let baseline = options.baseline;
   let baselineDiscarded: string | undefined;
@@ -824,7 +866,7 @@ export async function preparePacket(
     const key = (r: { id: string; version: number; hash: string }) =>
       `${r.id}@${r.version}#${r.hash}`;
     const before = [...baseline.rubrics].map(key).sort().join('\n');
-    const now = rubrics
+    const now = effective
       .map((r) => key(r.ref))
       .sort()
       .join('\n');
@@ -847,7 +889,8 @@ export async function preparePacket(
         toolVersion: options.toolVersion,
         budgetTokens,
         maxPairs,
-        rubrics: rubrics.map((r) => r.ref),
+        rubrics: effective.map((r) => r.ref),
+        rubricsFallback: rubricsFallback !== undefined,
         baseline: baseline
           ? [...baseline.files]
               .map((f) => [f.path, f.contentHash])
@@ -881,7 +924,6 @@ export async function preparePacket(
   });
   const relevantPairs = ranked.pairs.filter((p) => changed.has(p.a) || changed.has(p.b));
 
-  const cap = Math.floor(budgetTokens * CHARS_PER_TOKEN);
   const blockCap = cap - partHeader(MAX_PARTS, packetId).length;
   const halfCap = Math.floor(blockCap / 2);
   const views = new Map<string, Views>();
@@ -995,7 +1037,7 @@ export async function preparePacket(
     packetId,
     toolVersion: options.toolVersion,
     budgetTokens,
-    rubrics: rubrics.map((r) => r.ref),
+    rubrics: effective.map((r) => r.ref),
     inventory: items.map((i) => {
       const placed = i.entry.inclusion === 'omitted' ? undefined : layoutParts.get(i.path);
       return placed ? { ...i.entry, layoutParts: placed } : i.entry;
@@ -1016,5 +1058,6 @@ export async function preparePacket(
     pairsCapped: ranked.visitsCapped,
     aliases,
     ...(baselineDiscarded ? { baselineDiscarded } : {}),
+    ...(rubricsFallback ? { rubricsFallback } : {}),
   };
 }

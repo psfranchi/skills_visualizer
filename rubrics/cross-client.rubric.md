@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: cross-client
 client: cross-client
-version: 1
+version: 2
 verifiedAt: 2026-10-15
 sources:
   - title: Claude Code CLAUDE.md docs
@@ -15,16 +15,16 @@ sources:
     url: https://agentskills.io/specification
 ---
 
-# Cross-client rubric (minimal, H2)
+# Cross-client rubric
 
-Shipped with Skills Visualizer so the analysis loop works end to end. H6 completes per-client coverage. Loading facts below are the ones recorded in `docs/supported-formats.md` (verified 2026-10-15); do not assume other loading behaviour.
+Questions that involve more than one client. Per-client loading facts live in the `claude`, `cursor`, `codex` and `agentskills` rubrics. Loading facts below are the ones recorded in `docs/supported-formats.md` (verified 2026-10-15); do not assume other loading behaviour.
 
 ## contradictory-directives
 
 - **Applies to:** instruction files (`AGENTS.md`, `CLAUDE.md`) and always-apply rules that one client loads together.
-- **Statement:** Cursor combines nested `AGENTS.md` files with their parents (the more specific file wins); Codex reads `AGENTS.md` as project guidance; Claude Code reads `CLAUDE.md`. Files one client loads together reach the model as one context, so opposite directives on the same topic leave the model to pick one.
+- **Statement:** Cursor combines nested `AGENTS.md` files with their parents, and the more specific file wins (documented precedence). Codex combines its `AGENTS.md` chain from the root down. Claude Code reads `CLAUDE.md`. Where no documented precedence settles two opposite directives that one client loads together, the model is left to pick one.
 - **Source:** https://learn.chatgpt.com/docs/agent-configuration/agents-md
-- **Check:** Two loaded-together files give opposite instructions on the same topic (e.g. "always use npm" vs "never use npm"). Quote both directives verbatim. Kind `contradiction` (or `conflict` when both can be followed only partly). List only clients that load both files.
+- **Check:** Two files in one client's stack in part 0 give opposite instructions (e.g. "always use npm" vs "never use npm"). Quote both. Kind `contradiction` (`conflict` if partly compatible); `clients` = clients whose stack holds both. If documented precedence decides it (nested Cursor `AGENTS.md`), say so and lower the severity.
 - **Severity hint:** `error` when the directives cannot both be followed; otherwise `warning`.
 
 ## client-divergence
@@ -40,15 +40,16 @@ Shipped with Skills Visualizer so the analysis loop works end to end. H6 complet
 - **Applies to:** any two packed files.
 - **Statement:** Guidance kept in two files drifts when only one copy is edited.
 - **Source:** https://code.claude.com/docs/en/claude-md
-- **Check:** Substantially the same instruction text appears in both files. Quote one representative line from each. Kind `duplicate`. Skip pairs already reported by deterministic diagnostics (`duplicate-instruction`, `near-duplicate-instruction`, `rule-duplicates-agents-md`) unless you add something they miss.
+- **Check:** Substantially the same instructions in both files. Quote one line from each. Kind `duplicate`. Skip pairs the deterministic duplicate diagnostics already report unless you add something.
 - **Severity hint:** `info`; `warning` when the copies already differ.
 
 ## overlapping-skill-descriptions
 
-- **Applies to:** skills one client discovers together.
-- **Statement:** Agent Skills are selected by their `description`; overlapping descriptions make the choice ambiguous.
+- **Applies to:** skills that one client is documented to discover together (the same skill root, or Cursor's `.cursor/skills/` with `.agents/skills/`, or Codex's `.codex/skills/` with `.agents/skills/`).
+- **Statement:** Clients choose a skill from its `description`; that selection is model behaviour and not verified here. Overlapping descriptions within one client's skill roots can make the choice ambiguous.
 - **Source:** https://agentskills.io/specification
-- **Check:** Two skills loaded by the same client describe the same trigger. Quote both descriptions. Kind `activation-ambiguity`.
+- **Verified at:** unverified
+- **Check:** Two skills in roots one client discovers together claim the same trigger. Quote both descriptions. Kind `activation-ambiguity`; `clients` = that client only. Skills in different clients' folders are at most `duplicate`.
 - **Severity hint:** `warning`.
 
 ## unclear-or-dangling
@@ -58,3 +59,19 @@ Shipped with Skills Visualizer so the analysis loop works end to end. H6 complet
 - **Source:** https://agentskills.io/specification
 - **Check:** A directive whose trigger is unclear (kind `unclear-activation`) or that relies on a file, tool or command that the packet shows does not exist (kind `dangling-intent`). Quote the directive.
 - **Severity hint:** `info`.
+
+## same-file-different-scoping
+
+- **Applies to:** files that more than one client reads: `AGENTS.md` (Cursor, Codex) and skills under `.agents/skills/` (Cursor, Codex).
+- **Statement:** Cursor combines nested `AGENTS.md` files and lets the more specific one win; Codex reads one file per directory from the root down and stops at a size cap. The same file can therefore reach the two clients with different scope.
+- **Source:** https://learn.chatgpt.com/docs/agent-configuration/agents-md
+- **Check:** Guidance in a shared file only works under one client's scoping (e.g. relies on a nested file winning, or sits past the Codex cap). Quote it. Kind `client-divergence`.
+- **Severity hint:** `warning`; `info` when the effect is minor.
+
+## claude-md-agents-md-duplication
+
+- **Applies to:** `CLAUDE.md` and `AGENTS.md` at the same or overlapping scopes.
+- **Statement:** Claude Code reads `CLAUDE.md`; Cursor and Codex read `AGENTS.md`. Projects that keep both often copy text between them, and copies drift when only one is edited.
+- **Source:** https://code.claude.com/docs/en/claude-md
+- **Check:** `CLAUDE.md` copies part of `AGENTS.md` (or the reverse). Quote one line from each. Kind `duplicate`; skip pairs the deterministic duplicate diagnostics report unless the copies now differ.
+- **Severity hint:** `info`; `warning` when the copies already differ.

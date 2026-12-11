@@ -114,16 +114,28 @@ export const RubricRefSchema = z.object({
   hash: Sha256,
 });
 
-export const RubricFrontmatterSchema = z.object({
-  schemaVersion: SchemaVersion,
-  id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
-  client: z.enum(RUBRIC_CLIENTS),
-  version: z.number().int().positive(),
-  verifiedAt: z.iso.date(),
-  sources: z.array(z.object({ title: ShortText, url: z.url({ protocol: /^https$/ }) })).min(1),
-  /** Model-behaviour notes; advisory only, never a loading rule. */
-  models: z.array(z.object({ match: ShortText, note: z.string().min(1).max(1000) })).optional(),
-});
+/** A rubric's or rule's verification date, or `unverified` (H6: never assert unverified facts). */
+export const VerifiedAtSchema = z.union([z.iso.date(), z.literal('unverified')]);
+
+/** H6: strict (unknown keys rejected), since overrides from the repo use the same format. */
+export const RubricFrontmatterSchema = z
+  .object({
+    schemaVersion: SchemaVersion,
+    id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/),
+    client: z.enum(RUBRIC_CLIENTS),
+    version: z.number().int().positive(),
+    verifiedAt: VerifiedAtSchema,
+    sources: z
+      .array(z.object({ title: ShortText, url: z.url({ protocol: /^https$/ }).max(2000) }).strict())
+      .min(1)
+      .max(32),
+    /** Model-behaviour notes; advisory only, never a loading rule. */
+    models: z
+      .array(z.object({ match: ShortText, note: z.string().min(1).max(1000) }).strict())
+      .max(32)
+      .optional(),
+  })
+  .strict();
 
 // --- Packet index --------------------------------------------------------------
 
@@ -444,6 +456,7 @@ export const RUN_REJECTION_REASONS = [
   'unknown-part',
   'resubmit-limit',
   'results-unreadable',
+  'rubrics-changed',
 ] as const;
 export const FINDING_REJECTION_REASONS = [
   'invalid-finding',
@@ -580,6 +593,10 @@ export const RubricRuleSchema = z.object({
   statement: z.string().max(4000),
   /** Vendor doc URL from the rule's `Source` line; the viewer links it only via `safeHref`. */
   source: z.string().max(2000).optional(),
+  /** H6: replaced by a repo override (`config.rubricOverrides`); repo-authored, not shipped. */
+  overridden: z.boolean().optional(),
+  /** H6: hash of the rubric this text belongs to; matched with a finding's `rubricHashes`. */
+  hash: Sha256.optional(),
 });
 
 /** How a rubric differs from the one the last analysis used (H5 `status`). */
@@ -653,12 +670,22 @@ export const StatusResponseSchema = z.object({
   rerun: z.array(z.string().max(500)).max(8),
 });
 
+/** Most override files `config.rubricOverrides` may list (H6). */
+export const MAX_RUBRIC_OVERRIDES = 16;
+
 /** `.skills-visualizer/config.json` (optional, committed). */
 export const AnalysisConfigSchema = z.object({
   schemaVersion: SchemaVersion,
   clients: z.array(z.enum(CLIENTS)).min(1).optional(),
   /** Repo-relative `.rubric.md` files that replace shipped rules with the same `id/rule-id`. */
-  rubricOverrides: z.array(RepoPathStringSchema).optional(),
+  rubricOverrides: z
+    .array(
+      RepoPathStringSchema.refine((p) => p.endsWith('.rubric.md') && p.length <= 500, {
+        message: 'Expected a repo-relative .rubric.md path',
+      }),
+    )
+    .max(MAX_RUBRIC_OVERRIDES)
+    .optional(),
   /** Glob patterns excluded from the packet. */
   exclude: z.array(z.string().min(1).max(1000)).optional(),
   budgetTokens: z.number().int().positive().optional(),
