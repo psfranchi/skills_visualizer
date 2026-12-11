@@ -7,15 +7,19 @@ import {
   readFile,
   readlink,
   rm,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MAX_RESULTS_BYTES } from '../../analysis/merge';
 import { type Packet, preparePacket } from '../../analysis/packet';
 import { MemoryFileSource } from '../../core';
 import {
+  acquireSubmitLock,
   loadShippedRubrics,
+  MAX_STATE_FILE_BYTES,
   readAcceptedFindings,
   readBaseline,
   readManifest,
@@ -43,6 +47,12 @@ async function packetFor(text: string): Promise<Packet> {
 }
 
 const state = () => path.join(root, '.skills-visualizer');
+
+async function stored() {
+  const read = await readAcceptedFindings(root);
+  if (read.state !== 'ok') throw new Error(`accepted.json is ${read.state}`);
+  return read.findings;
+}
 
 describe('writePacket', () => {
   it('switches the live generation atomically and removes the old one', async () => {
@@ -179,13 +189,12 @@ describe('submitFindings', () => {
     // A third submission of the same run is refused and changes nothing.
     const third = await submit(await inbox(packet, 'run-1', ['Always use npm.']));
     expect(third).toMatchObject({ ok: false, reason: 'resubmit-limit' });
-    expect(await readAcceptedFindings(root)).toHaveLength(2);
+    expect(await stored()).toHaveLength(2);
 
     // Another host reporting the same finding: hosts merge; unreported findings carry forward.
     const codex = await submit(await inbox(packet, 'run-2', ['Always use npm.'], 'Codex'));
     expect(codex).toMatchObject({ ok: true, updated: 1, carriedForward: 1, total: 2 });
-    const stored = await readAcceptedFindings(root);
-    expect(stored.map((f) => f.hosts)).toContainEqual(['claude', 'codex']);
+    expect((await stored()).map((f) => f.hosts)).toContainEqual(['claude', 'codex']);
     expect((await readManifest(root))?.runIds).toEqual(['run-1', 'run-2']);
   });
 
@@ -199,6 +208,92 @@ describe('submitFindings', () => {
     expect(await submit(json)).toMatchObject({ ok: false, reason: 'packet-mismatch' });
     expect(await readdir(state())).not.toContain('results');
     expect(await readdir(state())).not.toContain('.submit.lock');
+  });
+
+  it.each([
+    ['corrupt', '{not json'],
+    ['schema-invalid', '{"schemaVersion":1,"findings":[{"id":"x"}]}'],
+    ['oversized', ' '.repeat(16 * 1024 * 1024 + 1)],
+  ])('refuses to overwrite %s stored findings; old results stay intact', async (_name, text) => {
+    const packet = await packetFor(AGENTS);
+    await writePacket(root, packet);
+    await submit(await inbox(packet, 'run-1', ['Always use npm.']));
+    const live = await readlink(path.join(state(), 'results'));
+    const file = path.join(state(), live, 'accepted.json');
+    await rm(file);
+    await writeFile(file, text, { mode: 0o600 });
+    expect(await readAcceptedFindings(root)).toEqual({ state: 'unreadable' });
+    const result = await submit(await inbox(packet, 'run-2', ['Never use npm.']));
+    expect(result).toMatchObject({ ok: false, reason: 'results-unreadable' });
+    expect(await readlink(path.join(state(), 'results'))).toBe(live);
+    expect((await readFile(file, 'utf8')).length).toBe(text.length);
+    expect(await readdir(path.join(state(), 'findings'))).not.toContain('rejected-run-2.json');
+  });
+
+  it('reports absent results as absent, not unreadable', async () => {
+    expect(await readAcceptedFindings(root)).toEqual({ state: 'absent' });
+    await writePacket(root, await packetFor(AGENTS));
+    expect(await readAcceptedFindings(root)).toEqual({ state: 'absent' });
+  });
+
+  it('caps the stored file below the read cap', async () => {
+    const packet = await packetFor(AGENTS);
+    await writePacket(root, packet);
+    const result = await submit(await inbox(packet, 'run-1', ['Always use npm.']));
+    const live = await readlink(path.join(state(), 'results'));
+    const size = (await lstat(path.join(state(), live, 'accepted.json'))).size;
+    expect(result).toMatchObject({ ok: true, evicted: 0 });
+    expect(size).toBeLessThan(MAX_RESULTS_BYTES);
+    expect(MAX_RESULTS_BYTES).toBeLessThan(MAX_STATE_FILE_BYTES);
+  });
+
+  it('counts the attempt before publishing, and refuses an over-limit run before reading files', async () => {
+    const packet = await packetFor(AGENTS);
+    await writePacket(root, packet);
+    // An invalid manifest (empty toolVersion) makes the publish step throw after validation.
+    await expect(
+      submit(await inbox(packet, 'run-1', ['Always use npm.']), { toolVersion: '' }),
+    ).rejects.toThrow();
+    expect(await readdir(state())).not.toContain('results');
+    const record = path.join(state(), 'findings', 'rejected-run-1.json');
+    expect(JSON.parse(await readFile(record, 'utf8')).attempt).toBe(1);
+    expect(await submit(await inbox(packet, 'run-1', ['Always use npm.']))).toMatchObject({
+      ok: true,
+      attempt: 2,
+    });
+    let reads = 0;
+    const files = source();
+    const refused = await submit(await inbox(packet, 'run-1', ['Always use npm.']), {
+      read: (p) => {
+        reads++;
+        return files.read(p);
+      },
+    });
+    expect(refused).toMatchObject({ ok: false, reason: 'resubmit-limit' });
+    expect(reads).toBe(0);
+  });
+
+  it('takes over a stale lock, never a fresh one, and releases only its own lock', async () => {
+    const packet = await packetFor(AGENTS);
+    await writePacket(root, packet);
+    const lock = path.join(state(), '.submit.lock');
+    await writeFile(lock, 'other-token\n', { mode: 0o600 });
+    const old = new Date(Date.now() - 11 * 60 * 1000);
+    await utimes(lock, old, old);
+    const result = await submit(await inbox(packet, 'run-1', ['Always use npm.']));
+    expect(result).toMatchObject({ ok: true });
+    expect(await readdir(state())).not.toContain('.submit.lock');
+    expect((await readdir(state())).filter((n) => n.includes('.stale-'))).toEqual([]);
+
+    // Release does not remove a lock someone else now holds.
+    const release = await acquireSubmitLock(root);
+    await rm(lock);
+    await writeFile(lock, 'successor\n', { mode: 0o600 });
+    await release();
+    expect(await readFile(lock, 'utf8')).toBe('successor\n');
+    // A fresh foreign lock blocks.
+    await expect(acquireSubmitLock(root)).rejects.toThrow('another `analyze submit` is running');
+    await rm(lock);
   });
 
   it('refuses to run while another submit holds the lock', async () => {
@@ -220,6 +315,6 @@ describe('submitFindings', () => {
     execFileSync('ln', ['-s', root, path.join(state(), 'findings')]);
     await expect(submit(await inbox(packet, 'run-2', ['Never use npm.']))).rejects.toThrow();
     expect(await readlink(path.join(state(), 'results'))).toBe(before);
-    expect(await readAcceptedFindings(root)).toHaveLength(1);
+    expect(await stored()).toHaveLength(1);
   });
 });

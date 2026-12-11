@@ -77,6 +77,8 @@ export interface Services {
   invalidateGraph(): void;
   /** Accepted host-AI findings (H3); absent or empty when there is no analysis. */
   findings?(): Promise<AcceptedFinding[]>;
+  /** Rubric versions shipped now, so `stale-rubric` is computed when serving. */
+  rubricVersions?(): Promise<{ id: string; version: number }[]>;
 }
 
 const ALLOWED_HOSTNAMES = new Set(['127.0.0.1', 'localhost']);
@@ -221,12 +223,20 @@ function createApiApp(services: Services, authToken: string | undefined) {
       const graph = await services.graph();
       // `?annotations=1|on`: the AI annotation layer, computed per request, never stored.
       if (!ANNOTATIONS_ON.has(c.req.query('annotations') ?? '')) return c.json(publicGraph(graph));
-      const findings = servedFindings((await services.findings?.()) ?? [], graph);
+      const findings = servedFindings(
+        (await services.findings?.()) ?? [],
+        graph,
+        await services.rubricVersions?.(),
+      );
       return c.json(publicGraph(withAnnotations(graph, findings)));
     })
     .get('/findings', async (c) => {
       const graph = await services.graph();
-      const findings = servedFindings((await services.findings?.()) ?? [], graph);
+      const findings = servedFindings(
+        (await services.findings?.()) ?? [],
+        graph,
+        await services.rubricVersions?.(),
+      );
       const body: FindingsResponse = {
         schemaVersion: ANALYSIS_SCHEMA_VERSION,
         findings,

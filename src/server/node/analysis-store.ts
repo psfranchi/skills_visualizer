@@ -16,6 +16,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import {
+  link,
   lstat,
   mkdir,
   open,
@@ -27,12 +28,13 @@ import {
   rm,
   symlink,
   unlink,
+  utimes,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { z } from 'zod';
 import { analysisGraph } from '../../analysis/analysis-graph';
-import { buildManifest, mergeFindings } from '../../analysis/merge';
+import { buildManifest, mergeFindings, serializeAccepted } from '../../analysis/merge';
 import { type Baseline, coveredBaseline, type Packet } from '../../analysis/packet';
 import { type LoadedRubric, loadRubric } from '../../analysis/rubric';
 import {
@@ -47,6 +49,7 @@ import {
   type RunRecord,
   RunRecordSchema,
   type RunRejectionReason,
+  SafeIdSchema,
 } from '../../analysis/schema';
 import { validateFindings } from '../../analysis/validate';
 import { type RepoPath, sha256Hex } from '../../core';
@@ -254,8 +257,13 @@ async function publishGeneration(
     throw error;
   }
   if (previous && previous !== generation) {
-    await state.verifyDir(previous);
-    await rm(previous, { recursive: true, force: true });
+    // Best effort: the new generation is already live; a leftover old one is harmless.
+    try {
+      await state.verifyDir(previous);
+      await rm(previous, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -316,23 +324,67 @@ export async function readBaseline(root: string): Promise<Baseline | null> {
   return coveredBaseline(manifest, await readPacketIndex(root));
 }
 
-async function readResult<T>(root: string, file: string, schema: z.ZodType<T>): Promise<T | null> {
-  const state = await StateDir.open(root, false);
-  if (!state) return null;
-  const dir = await state.liveDir(RESULTS_DIR);
-  if (!dir) return null;
-  const parsed = schema.safeParse(await readJson(state, path.join(dir, file)));
-  return parsed.success ? parsed.data : null;
+/** A results file: `absent` (no analysis yet), `ok`, or `unreadable` (corrupt, oversized, …). */
+export type ResultRead<T> =
+  | { state: 'absent' }
+  | { state: 'ok'; value: T }
+  | { state: 'unreadable' };
+
+async function missing(file: string): Promise<boolean> {
+  try {
+    await lstat(file);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+  }
 }
 
-/** `results/manifest.json` (regular file, no symlink, size-capped), or null. */
-export function readManifest(root: string): Promise<Manifest | null> {
-  return readResult(root, 'manifest.json', ManifestSchema);
+/**
+ * Reads one file of the live `results` generation. Tells "no results yet" apart from a file that
+ * exists but cannot be used, and retries once when a concurrent publish switched (and removed)
+ * the generation between the link read and the file read.
+ */
+async function readResult<T>(
+  root: string,
+  file: string,
+  schema: z.ZodType<T>,
+): Promise<ResultRead<T>> {
+  const realRoot = await realpath(root);
+  if (await missing(path.join(realRoot, STATE_DIR, RESULTS_DIR))) return { state: 'absent' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const state = await StateDir.open(root, false);
+    if (!state) return { state: 'unreadable' };
+    const dir = await state.liveDir(RESULTS_DIR);
+    const text = dir ? await state.readSmallFile(path.join(dir, file)) : null;
+    if (text === null) {
+      if (await missing(path.join(state.dir, RESULTS_DIR))) return { state: 'absent' };
+      continue;
+    }
+    try {
+      const parsed = schema.safeParse(JSON.parse(text));
+      return parsed.success ? { state: 'ok', value: parsed.data } : { state: 'unreadable' };
+    } catch {
+      return { state: 'unreadable' };
+    }
+  }
+  return { state: 'unreadable' };
 }
 
-/** `results/accepted.json`; empty when there is none (or it is unreadable / invalid). */
-export async function readAcceptedFindings(root: string): Promise<AcceptedFinding[]> {
-  return (await readResult(root, 'accepted.json', AcceptedFindingsSchema))?.findings ?? [];
+/** `results/manifest.json` (regular file, no symlink, size-capped), or null when absent / unusable. */
+export async function readManifest(root: string): Promise<Manifest | null> {
+  const read = await readResult(root, 'manifest.json', ManifestSchema);
+  return read.state === 'ok' ? read.value : null;
+}
+
+export type AcceptedRead =
+  | { state: 'absent' }
+  | { state: 'ok'; findings: AcceptedFinding[] }
+  | { state: 'unreadable' };
+
+/** `results/accepted.json`: absent (no analysis yet), the findings, or unreadable. */
+export async function readAcceptedFindings(root: string): Promise<AcceptedRead> {
+  const read = await readResult(root, 'accepted.json', AcceptedFindingsSchema);
+  return read.state === 'ok' ? { state: 'ok', findings: read.value.findings } : read;
 }
 
 // --- Submit (H3) -------------------------------------------------------------------
@@ -361,29 +413,85 @@ export type SubmitResult =
       rejected: FindingRejection[];
       carriedForward: number;
       stale: number;
+      /** Stored findings dropped to stay within the caps (stale and oldest first). */
+      evicted: number;
       total: number;
       warnings: { index: number; keys: string[] }[];
     };
 
-/** Creates the submit lock (O_EXCL); takes over a lock left by a crashed run. */
+const LOCK_NAME = '.submit.lock';
+/** How often a running submit refreshes its lock's mtime (well under `STALE_LOCK_MS`). */
+const LOCK_REFRESH_MS = 60 * 1000;
+
+function busy(): Error {
+  return new Error('another `analyze submit` is running (.skills-visualizer/.submit.lock)');
+}
+
+/**
+ * Takes the submit lock: a file created with O_EXCL holding a random token. A lock older than
+ * `STALE_LOCK_MS` (crashed run) is taken over by renaming it to a unique name — only one taker's
+ * rename can succeed — and rechecking that the moved file is still stale (if a fresh lock was
+ * moved by mistake it is put back). While held, the lock's mtime is refreshed every minute.
+ * Release removes the lock only when it still holds this token.
+ */
 async function acquireLock(state: StateDir): Promise<() => Promise<void>> {
-  const lock = path.join(state.dir, '.submit.lock');
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const lock = path.join(state.dir, LOCK_NAME);
+  const token = randomUUID();
+  const owned = async () => (await state.readSmallFile(lock))?.trim() === token;
+  for (let attempt = 0; ; attempt++) {
     try {
-      await state.createFile(lock, `${process.pid}\n`);
-      return async () => {
-        await rm(lock, { force: true });
-      };
+      await state.createFile(lock, `${token}\n`);
+      break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw error;
-      const stat = await lstat(lock);
-      if (!stat.isFile() || Date.now() - stat.mtimeMs < STALE_LOCK_MS) {
-        throw new Error('another `analyze submit` is running (.skills-visualizer/.submit.lock)');
-      }
-      await unlink(lock);
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw busy();
     }
+    let stat: Awaited<ReturnType<typeof lstat>>;
+    try {
+      stat = await lstat(lock);
+    } catch {
+      continue; // released meanwhile
+    }
+    if (!stat.isFile() || Date.now() - stat.mtimeMs < STALE_LOCK_MS) throw busy();
+    const aside = path.join(state.dir, `${LOCK_NAME}.stale-${randomUUID()}`);
+    try {
+      await rename(lock, aside);
+    } catch {
+      throw busy(); // another taker moved it first
+    }
+    const moved = await lstat(aside);
+    if (Date.now() - moved.mtimeMs < STALE_LOCK_MS) {
+      // A fresh lock replaced the stale one before our rename: put it back and give up.
+      try {
+        await link(aside, lock);
+      } catch {
+        // a newer lock exists; leave it
+      }
+      await rm(aside, { force: true });
+      throw busy();
+    }
+    await rm(aside, { force: true });
   }
-  throw new Error('could not take the submit lock');
+  const timer = setInterval(() => {
+    void (async () => {
+      if (await owned()) {
+        const now = new Date();
+        await utimes(lock, now, now);
+      }
+    })().catch(() => {});
+  }, LOCK_REFRESH_MS);
+  timer.unref();
+  return async () => {
+    clearInterval(timer);
+    if (await owned()) await rm(lock, { force: true });
+  };
+}
+
+/** Takes and returns a release for the submit lock (exported for tests). */
+export async function acquireSubmitLock(root: string): Promise<() => Promise<void>> {
+  await ensureStateDir(root);
+  const state = await StateDir.open(root, true);
+  if (!state) throw new Error('could not open the state directory');
+  return acquireLock(state);
 }
 
 /** Replaces `file` atomically: a new O_EXCL temp file in the same verified directory, renamed over it. */
@@ -406,10 +514,13 @@ async function configHash(state: StateDir): Promise<string> {
 
 /**
  * `analyze submit`: validates the inbox against the live packet and current files, merges the
- * accepted findings into `results/accepted.json` (carry-forward by id, `hosts[]` merge), writes
- * the manifest, and publishes both as one generation. Then records the attempt in
- * `findings/rejected-<runId>.json`. A run may be submitted twice (one resubmit after fixes).
- * Serialized by a lock file; run-level rejections write nothing.
+ * accepted findings into `results/accepted.json` (carry-forward by id, `hosts[]` merge, capped
+ * to `MAX_RESULTS_BYTES`), writes the manifest, and publishes both as one generation. Serialized
+ * by a lock file. Refuses (nothing published) when the stored results exist but are unreadable.
+ *
+ * The attempt is counted in `findings/rejected-<runId>.json` before anything is published. The
+ * limit (`MAX_SUBMIT_ATTEMPTS` per `runId`) is advisory: `runId` is chosen by the host, so it
+ * bounds retries of one run, not what a host can submit.
  */
 export async function submitFindings(root: string, options: SubmitOptions): Promise<SubmitResult> {
   await ensureStateDir(root);
@@ -418,6 +529,47 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
   const release = await acquireLock(state);
   try {
     const now = options.now ?? new Date().toISOString();
+    const findingsDir = path.join(state.dir, FINDINGS_DIR);
+    await state.ensureDir(findingsDir);
+    /** This submission's attempt number for `runId`, or the refusal. */
+    const attemptFor = async (runId: string): Promise<number | SubmitResult> => {
+      const recordFile = path.join(findingsDir, `rejected-${runId}.json`);
+      if (await missing(recordFile)) return 1;
+      const record = RunRecordSchema.safeParse(await readJson(state, recordFile));
+      if (!record.success) {
+        return {
+          ok: false,
+          reason: 'resubmit-limit',
+          detail: `the record of run ${runId} is unreadable; start a new run`,
+        };
+      }
+      if (record.data.attempt >= MAX_SUBMIT_ATTEMPTS) {
+        return {
+          ok: false,
+          reason: 'resubmit-limit',
+          detail: `run ${runId} was already submitted ${MAX_SUBMIT_ATTEMPTS} times; start a new run`,
+        };
+      }
+      return record.data.attempt + 1;
+    };
+    // Cheap early check (before reading any repo file) when the runId is well-formed.
+    const earlyRunId = SafeIdSchema.safeParse((options.json as { runId?: unknown } | null)?.runId);
+    if (earlyRunId.success) {
+      const early = await attemptFor(earlyRunId.data);
+      if (typeof early !== 'number') return early;
+    }
+
+    const previous = await readAcceptedFindings(root);
+    const previousManifest = await readResult(root, 'manifest.json', ManifestSchema);
+    if (previous.state === 'unreadable' || previousManifest.state === 'unreadable') {
+      return {
+        ok: false,
+        reason: 'results-unreadable',
+        detail:
+          'stored results (results/accepted.json or manifest.json) are unreadable, oversized or invalid; refusing to overwrite them (move .skills-visualizer/results aside to start over)',
+      };
+    }
+
     const index = await readPacketIndex(root);
     const result = await validateFindings(options.json, {
       index,
@@ -428,24 +580,34 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
     if (!result.ok) return result;
     if (!index) return { ok: false, reason: 'no-packet', detail: 'no packet' };
     const { envelope } = result;
-    const findingsDir = path.join(state.dir, FINDINGS_DIR);
-    await state.ensureDir(findingsDir);
-    const recordFile = path.join(findingsDir, `rejected-${envelope.runId}.json`);
-    const record = RunRecordSchema.safeParse(await readJson(state, recordFile));
-    const attempt = record.success ? record.data.attempt + 1 : 1;
-    if (attempt > MAX_SUBMIT_ATTEMPTS) {
-      return {
-        ok: false,
-        reason: 'resubmit-limit',
-        detail: `run ${envelope.runId} was already submitted ${MAX_SUBMIT_ATTEMPTS} times; start a new run`,
-      };
-    }
+    const attempt = await attemptFor(envelope.runId);
+    if (typeof attempt !== 'number') return attempt;
 
-    const previous = await readAcceptedFindings(root);
-    const merged = mergeFindings(previous, result.accepted, index);
+    // Count the attempt first: a failed publish still uses it.
+    const runRecord: RunRecord = RunRecordSchema.parse({
+      schemaVersion: ANALYSIS_SCHEMA_VERSION,
+      runId: envelope.runId,
+      packetId: envelope.packetId,
+      attempt,
+      submittedAt: now,
+      producedBy: envelope.producedBy,
+      accepted: result.accepted.length,
+      rejected: result.rejected,
+    });
+    await replaceFile(
+      state,
+      path.join(findingsDir, `rejected-${envelope.runId}.json`),
+      `${JSON.stringify(runRecord, null, 2)}\n`,
+    );
+
+    const merged = mergeFindings(
+      previous.state === 'ok' ? previous.findings : [],
+      result.accepted,
+      index,
+    );
     const manifest = buildManifest({
       index,
-      previous: await readManifest(root),
+      previous: previousManifest.state === 'ok' ? previousManifest.value : null,
       runId: envelope.runId,
       partsRead: envelope.coverage.partsRead,
       toolVersion: options.toolVersion,
@@ -457,23 +619,12 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
       findings: merged.findings,
     });
     await publishGeneration(state, RESULTS_DIR, [
-      { name: 'accepted.json', text: `${JSON.stringify(accepted, null, 2)}\n` },
+      { name: 'accepted.json', text: serializeAccepted(accepted.findings) },
       {
         name: 'manifest.json',
         text: `${JSON.stringify(ManifestSchema.parse(manifest), null, 2)}\n`,
       },
     ]);
-    const runRecord: RunRecord = RunRecordSchema.parse({
-      schemaVersion: ANALYSIS_SCHEMA_VERSION,
-      runId: envelope.runId,
-      packetId: envelope.packetId,
-      attempt,
-      submittedAt: now,
-      producedBy: envelope.producedBy,
-      accepted: result.accepted.length,
-      rejected: result.rejected,
-    });
-    await replaceFile(state, recordFile, `${JSON.stringify(runRecord, null, 2)}\n`);
     return {
       ok: true,
       runId: envelope.runId,
@@ -485,6 +636,7 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
       rejected: result.rejected,
       carriedForward: merged.carriedForward,
       stale: merged.stale,
+      evicted: merged.evicted,
       total: merged.findings.length,
       warnings: result.warnings,
     };

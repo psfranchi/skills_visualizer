@@ -310,7 +310,7 @@ async function runAnalyzeSubmit(args: readonly string[], io: CliIo): Promise<num
   io.stderr(
     `analyze submit: run ${result.runId} (attempt ${result.attempt}): ${result.accepted} accepted, ` +
       `${result.rejected.length} rejected, ${result.carriedForward} carried forward, ` +
-      `${result.stale} stale, ${result.total} stored → ${STATE_DIR}/results/`,
+      `${result.stale} stale, ${result.evicted} evicted, ${result.total} stored → ${STATE_DIR}/results/`,
   );
   if (result.rejected.length > 0 && result.attempt === 1) {
     io.stderr(
