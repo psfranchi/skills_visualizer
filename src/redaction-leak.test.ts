@@ -28,6 +28,16 @@ function leakyMarkdown(): string {
     '```',
     '',
     `Use password: ${S}4 and "apiKey": "${S}5" in the config.`,
+    `password: "correct horse ${S}6 staple"`,
+    `See https://api.example.com/v1?user=me&access_token=${S}7&x=1`,
+    '```yaml',
+    'service:',
+    '  api_key: |',
+    `    ${S}8-block-one`,
+    `    ${S}9 block two`,
+    '  password: >-',
+    `    folded ${S}10`,
+    '```',
     '',
   ].join('\n');
 }

@@ -56,6 +56,59 @@ describe('redactText', () => {
   });
 });
 
+describe('redactText: syntax-aware values', () => {
+  it('masks complete quoted, query, and short assigned values', () => {
+    const text = [
+      `password: "correct horse ${S}Q1 staple"`,
+      `"client_secret": '${S}Q2 with spaces'`,
+      `See https://api.example.com/v1?user=me&access_token=${S}Q3&x=1#frag`,
+      'db_password=abc',
+      `token = \`${S}Q4 tail\``,
+    ].join('\n');
+    const out = redactText(text).text;
+    expect(out).not.toMatch(/SENTINEL|horse|staple|with spaces|tail|=abc/);
+    expect(out).toContain('user=me');
+  });
+
+  it('masks YAML block scalars and nested values under secret keys', () => {
+    const text = [
+      'config:',
+      '  api_key: |',
+      `    ${S}Y1-line-one`,
+      `    ${S}Y2 line two`,
+      '  password: >-',
+      `    folded ${S}Y3`,
+      '  credentials:',
+      `    user: app`,
+      `    pass: ${S}Y4`,
+      '  name: visible',
+    ].join('\n');
+    const out = redactText(text).text;
+    expect(out).not.toContain('SENTINEL');
+    expect(out).not.toContain('user: app');
+    expect(out).toContain('  name: visible');
+    expect(out.split('\n')).toHaveLength(10);
+  });
+});
+
+describe('redactText: performance', () => {
+  it('stays linear on very long lines', () => {
+    const shapes = [
+      'a'.repeat(400_000),
+      'ab+'.repeat(130_000),
+      '-p-'.repeat(130_000),
+      'x://'.repeat(100_000),
+      'a:b'.repeat(130_000),
+      'token='.repeat(60_000),
+    ];
+    for (const line of shapes) {
+      const started = performance.now();
+      redactText(line);
+      expect(performance.now() - started, line.slice(0, 12)).toBeLessThan(1500);
+    }
+  });
+});
+
 describe('looksLikeOpaqueToken', () => {
   it('flags long mixed tokens, hex, and UUIDs but not paths', () => {
     expect(looksLikeOpaqueToken('aB3dE5fG7hJ9kL1mN3pQ5rS7tU9')).toBe(true);

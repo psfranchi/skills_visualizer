@@ -55,36 +55,99 @@ export interface RedactedText {
 const PLACEHOLDER =
   /^(?:\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|%[A-Za-z_][A-Za-z0-9_]*%|<[^>]*>|process\.env\.[\w.]+|\[redacted\])$/;
 
-/** `scheme://userinfo@` → the userinfo. */
-const URL_USERINFO = /[A-Za-z][A-Za-z\d+.-]*:\/\/([^\s/?#@]+)@/dg;
+/** `scheme://userinfo@` → the userinfo. Starts only at the start of a scheme-like run (linear). */
+const URL_USERINFO = /(?<![A-Za-z\d+.-])[A-Za-z][A-Za-z\d+.-]*:\/\/([^\s/?#@]+)@/dg;
 /** `user:pass@host` without a scheme (`app:pw@tcp(db:3306)/app`) → the password. */
 const SCHEMELESS_USERINFO = /(?<![\w/:.-])[A-Za-z0-9_.-]+:([^\s:@/]+)@(?=[\w([])/dg;
 /** `Bearer X` / `Basic X` → X. */
 const AUTH_SCHEME = /\b(?:Bearer|Basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})/dgi;
-/** `NAME=value`, `name: value`, `"name": "value"` → value (kept only when NAME looks secret). */
+/**
+ * `NAME=value`, `name: value`, `"name": "value"`, `name: 'a b c'` → the complete value (kept
+ * only when NAME looks secret). Quoted values run to the closing quote on the same line.
+ */
 const KEY_VALUE =
-  /(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*[:=][ \t]*["'`]?([^\s"'`,;&)]+)/dg;
+  /(?<![A-Za-z0-9_.-])([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*([:=])[ \t]*(?:"([^"\n]*)"?|'([^'\n]*)'?|`([^`\n]*)`?|([^\s"'`,;&)]+))/dg;
+/** `secret_key: |` / `password: >-` / `token:` at end of line → a YAML block or nested value follows. */
+const BLOCK_START =
+  /^([ \t]*)(?:-[ \t]+)?["']?([A-Za-z_][A-Za-z0-9_.-]*)["']?[ \t]*:[ \t]*(?:[|>][-+0-9]*)?[ \t]*(?:#.*)?$/;
 /** `--token value` / `--token=value` → value (kept only when the flag looks secret). */
 const SECRET_FLAG = /(?<![\w-])--?([A-Za-z][\w-]*)(?:[ \t]+|=)["']?([^\s"'`]+)/dg;
-/** `-pSECRET` (attached short-flag value, `mysql -pX`) when the value has an uppercase letter or digit. */
-const SHORT_P_FLAG = /(?<![\w-])-p([^\s"'`]*[A-Z0-9][^\s"'`]*)/dg;
+/** `-pSECRET` (attached short-flag value, `mysql -pX`); masked when it has an uppercase letter or digit. */
+const SHORT_P_FLAG = /(?<![\w-])-p([^\s"'`]+)/dg;
 /** Known token prefixes anywhere in a word. */
 const PREFIXED_TOKEN =
   /(?<![A-Za-z0-9])(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|xox[abpr]-|sk-|AKIA|eyJ)[A-Za-z0-9_\-.+/=]{8,}/g;
 /** Candidate opaque tokens (checked with `looksLikeOpaqueToken`). */
 const TOKEN_CANDIDATE = /[A-Za-z0-9_\-+/=]{24,}/g;
-/** URLs, for credential-looking path segments. */
-const URL = /[A-Za-z][A-Za-z\d+.-]*:\/\/[^\s<>"'`)]+/g;
+/** URLs, for query values and credential-looking path segments. Linear: starts at run starts only. */
+const URL = /(?<![A-Za-z\d+.-])[A-Za-z][A-Za-z\d+.-]*:\/\/[^\s<>"'`)]+/g;
 
 /** A value that should be masked: not a placeholder and not trivially short. */
-function secretValue(value: string): boolean {
-  return value.length >= 4 && !PLACEHOLDER.test(value) && !/^(?:Bearer|Basic)$/i.test(value);
+function secretValue(value: string, minLength = 4): boolean {
+  return (
+    value.length >= minLength && !PLACEHOLDER.test(value) && !/^(?:Bearer|Basic)$/i.test(value)
+  );
 }
 
 /** Range of a capture group (regexes use the `d` flag, so `indices` is set). */
-function groupSpan(match: RegExpExecArray, group: number): TextSpan | null {
+function groupSpan(match: RegExpExecArray, group: number, base: number): TextSpan | null {
   const range = match.indices?.[group];
-  return range ? { start: range[0], end: range[1] } : null;
+  return range ? { start: base + range[0], end: base + range[1] } : null;
+}
+
+/** Spans in one line (no line break inside); `base` is the line's offset in the text. */
+function collectLine(line: string, base: number, push: (span: TextSpan | null) => void): void {
+  for (const m of line.matchAll(URL_USERINFO)) push(groupSpan(m, 1, base));
+  for (const m of line.matchAll(SCHEMELESS_USERINFO)) push(groupSpan(m, 1, base));
+  for (const m of line.matchAll(AUTH_SCHEME)) push(groupSpan(m, 1, base));
+  for (const m of line.matchAll(KEY_VALUE)) {
+    const [, key = '', separator] = m;
+    if (!SECRET_NAME.test(key)) continue;
+    const group = [3, 4, 5, 6].find((g) => m[g] !== undefined) ?? 6;
+    const value = m[group] ?? '';
+    // Quoted and `=` values are syntax, not prose: mask any non-placeholder value.
+    const minLength = group !== 6 || separator === '=' ? 1 : 4;
+    if (secretValue(value, minLength)) push(groupSpan(m, group, base));
+  }
+  for (const m of line.matchAll(SECRET_FLAG)) {
+    const [, name = '', value = ''] = m;
+    if (SECRET_NAME.test(name) && !value.startsWith('-') && secretValue(value)) {
+      push(groupSpan(m, 2, base));
+    }
+  }
+  for (const m of line.matchAll(SHORT_P_FLAG)) {
+    const value = m[1] ?? '';
+    if (value.length >= 4 && /[A-Z0-9]/.test(value)) push(groupSpan(m, 1, base));
+  }
+  for (const m of line.matchAll(PREFIXED_TOKEN)) {
+    push({ start: base + m.index, end: base + m.index + m[0].length });
+  }
+  for (const m of line.matchAll(TOKEN_CANDIDATE)) {
+    if (looksLikeOpaqueToken(m[0])) {
+      push({ start: base + m.index, end: base + m.index + m[0].length });
+    }
+  }
+  for (const m of line.matchAll(URL)) {
+    const pathStart = m[0].indexOf('/', m[0].indexOf('://') + 3);
+    if (pathStart === -1) continue;
+    let offset = base + m.index + pathStart;
+    let previous = '';
+    for (const segment of m[0].slice(pathStart).split(/([/?#&=])/)) {
+      if (segment.length > 1 || !/^[/?#&=]$/.test(segment)) {
+        // Query values after a secret-looking key, or credential-looking segments.
+        const queryValue = previous === '=';
+        if (isCredentialSegment(segment) || (queryValue && looksLikeOpaqueToken(segment))) {
+          push({ start: offset, end: offset + segment.length });
+        }
+      }
+      previous = segment;
+      offset += segment.length;
+    }
+  }
+}
+
+function indentOf(line: string): number {
+  return line.length - line.trimStart().length;
 }
 
 function collect(text: string): TextSpan[] {
@@ -92,36 +155,25 @@ function collect(text: string): TextSpan[] {
   const push = (span: TextSpan | null) => {
     if (span && span.end > span.start) spans.push(span);
   };
-  for (const m of text.matchAll(URL_USERINFO)) push(groupSpan(m, 1));
-  for (const m of text.matchAll(SCHEMELESS_USERINFO)) push(groupSpan(m, 1));
-  for (const m of text.matchAll(AUTH_SCHEME)) push(groupSpan(m, 1));
-  for (const m of text.matchAll(KEY_VALUE)) {
-    const [, key = '', value = ''] = m;
-    if (SECRET_NAME.test(key) && secretValue(value)) push(groupSpan(m, 2));
-  }
-  for (const m of text.matchAll(SECRET_FLAG)) {
-    const [, name = '', value = ''] = m;
-    if (SECRET_NAME.test(name) && !value.startsWith('-') && secretValue(value)) {
-      push(groupSpan(m, 2));
+  /** Indent of a secret key whose block / nested value is being masked, if any. */
+  let blockIndent: number | null = null;
+  let base = 0;
+  for (const raw of text.split('\n')) {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    const content = line.trim();
+    if (blockIndent !== null) {
+      if (content === '' || indentOf(line) > blockIndent) {
+        if (content !== '')
+          push({ start: base + indentOf(line), end: base + line.trimEnd().length });
+        base += raw.length + 1;
+        continue;
+      }
+      blockIndent = null;
     }
-  }
-  for (const m of text.matchAll(SHORT_P_FLAG)) {
-    if ((m[1] ?? '').length >= 4) push(groupSpan(m, 1));
-  }
-  for (const m of text.matchAll(PREFIXED_TOKEN)) {
-    push({ start: m.index, end: m.index + m[0].length });
-  }
-  for (const m of text.matchAll(TOKEN_CANDIDATE)) {
-    if (looksLikeOpaqueToken(m[0])) push({ start: m.index, end: m.index + m[0].length });
-  }
-  for (const m of text.matchAll(URL)) {
-    const pathStart = m[0].indexOf('/', m[0].indexOf('://') + 3);
-    if (pathStart === -1) continue;
-    let offset = m.index + pathStart;
-    for (const segment of m[0].slice(pathStart).split(/[/?#&=]/)) {
-      if (isCredentialSegment(segment)) push({ start: offset, end: offset + segment.length });
-      offset += segment.length + 1;
-    }
+    const block = BLOCK_START.exec(line);
+    if (block && SECRET_NAME.test(block[2] ?? '')) blockIndent = (block[1] ?? '').length;
+    collectLine(line, base, push);
+    base += raw.length + 1;
   }
   return spans;
 }
