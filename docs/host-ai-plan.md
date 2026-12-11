@@ -190,6 +190,13 @@ New zero-token diagnostics: duplicate/near-duplicate instruction files, Codex pr
 - **`--at`** is repo-relative; a file means its directory. `dir` must be a normalized repo path (400 / exit 2 otherwise). No `--json` needed: output is always JSON (flag accepted).
 - **Packet:** `stacks` are computed for the root and every instruction / rule / skill scope and Codex override directory (≤ 1000), per client, keeping only `always` layers that are graph nodes (credential-looking ids/dirs dropped). So `same-stack` joins only what a client loads together, and skills never get it. Stacks are part of the `packetId` input (an override is not a graph node but can change a stack). Part 0 lists them.
 - **API:** `GET /api/context?client=&dir=` (same auth/guard as the other routes) returns `ContextResponseSchema` for UI3.
+- **R1 hardening (PR #18):**
+  - Denylist adds repo-local client credential stores (`.claude/.credentials.json`, `.codex/auth.json`, `.gemini/oauth_creds.json`). `scan` itself now denies secret-bearing paths before any read (no hash, no `source`), so a cold `/api/context` or `/api/graph` never touches them; `/api/file` checks the denylist first (403).
+  - `verified` only for what `docs/supported-formats.md` states: both `CLAUDE.md` locations at one scope, undocumented `CLAUDE.md` locations, Cursor rules with several activation fields, and skill activation are unverified; skills carry `discoveryVerified` separately; Codex order is verified for project docs only.
+  - Imports: generic counted notes (no raw reference text), Markdown-only expansion (never MCP configs), per-stack file/byte/reference budgets, layer identity separate from shallowest expansion depth.
+  - Codex cap: "reaches the limit" ⇒ once the known total is ≥ 32 768 the rest is `excluded` (so a chain at exactly 32 KiB excludes the next file; H1's diagnostic still warns on that file), an unreadable file never re-opens a reached cap, and candidates also come from scanner diagnostics (oversized overrides).
+  - Cursor glob rules are matched against the full listing under the directory (bounded; `incomplete` → unverified), not the graph's 50-match edges.
+  - Packet stacks keep verified layers only, part 0 shows `order=`; `same-stack` runs once per distinct member set within its own 50 000-visit bound (sets `pairsCapped`). Node ids over 512 chars are dropped from layers instead of failing.
 
 ### H3 — Submit, validate, merge
 `validate.ts`, `merge.ts` (one annotation edge per finding per distinct cited-node pair, id `annotation:<a>-><b>#finding-<id>`, `relation`/`evidence` `annotation`, `linkKind: 'ai-finding'`; node badge data; computed at serve time, never written into `graph.json`), `analysis-store.ts`, carry-forward by stable id, `hosts[]` merge.
