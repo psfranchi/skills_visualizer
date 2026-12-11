@@ -1,18 +1,22 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AcceptedCitationSchema,
   type AcceptedFindings,
   AcceptedFindingsSchema,
   type AnalysisConfig,
   AnalysisConfigSchema,
   type FindingIn,
+  FindingInSchema,
   type FindingsIn,
   FindingsInSchema,
   type Manifest,
   ManifestSchema,
   type PacketIndex,
   PacketIndexSchema,
+  parseFindingsIn,
   type RubricFrontmatter,
   RubricFrontmatterSchema,
+  SafeIdSchema,
   type Triage,
   TriageSchema,
 } from './schema';
@@ -171,7 +175,7 @@ describe('analysis schemas round-trip', () => {
 });
 
 function withFinding(patch: Partial<FindingIn>): unknown {
-  return { ...findingsIn, findings: [{ ...finding, ...patch }] };
+  return { ...finding, ...patch };
 }
 
 describe('analysis schemas reject invalid input', () => {
@@ -188,6 +192,11 @@ describe('analysis schemas reject invalid input', () => {
     ['confidence above 1', withFinding({ confidence: 1.5 })],
     ['malformed rubric ref', withFinding({ rubricRefs: ['memory hierarchy'] })],
     [
+      'more than 16 rubric refs',
+      withFinding({ rubricRefs: Array(17).fill('cross-client/contradictory-directives@1') }),
+    ],
+    ['rubric namespace as client', withFinding({ clients: ['agentskills'] as never })],
+    [
       'path traversal in citation',
       withFinding({ citations: [{ ...finding.citations[0], path: '../etc/passwd' }] as never }),
     ],
@@ -195,12 +204,23 @@ describe('analysis schemas reject invalid input', () => {
       'absolute citation path',
       withFinding({ citations: [{ ...finding.citations[0], path: '/etc/passwd' }] as never }),
     ],
+  ])('finding item: %s', (_name, sample) => {
+    expect(FindingInSchema.safeParse(sample).success).toBe(false);
+  });
+
+  it.each([
     ['runId with path separator', { ...findingsIn, runId: '../x' }],
+    ['findings not an array', { ...findingsIn, findings: {} }],
     ['more than 300 findings', { ...findingsIn, findings: Array(301).fill(finding) }],
     ['missing schemaVersion', (({ schemaVersion: _, ...rest }) => rest)(findingsIn)],
     ['wrong schemaVersion', { ...findingsIn, schemaVersion: 2 }],
-  ])('findings in: %s', (_name, sample) => {
+  ])('findings in envelope: %s', (_name, sample) => {
     expect(FindingsInSchema.safeParse(sample).success).toBe(false);
+  });
+
+  it('rejects an over-long nodeId in the packet index', () => {
+    const longId = { ...packet, inventory: [{ ...packet.inventory[0], nodeId: 'n'.repeat(513) }] };
+    expect(PacketIndexSchema.safeParse(longId).success).toBe(false);
   });
 
   it('rejects an unknown pair reason and a missing schemaVersion in the packet index', () => {
@@ -242,5 +262,92 @@ describe('analysis schemas reject invalid input', () => {
   it('rejects an accepted finding with an unknown state', () => {
     const bad = { ...accepted, findings: [{ ...accepted.findings[0], state: 'fresh' }] };
     expect(AcceptedFindingsSchema.safeParse(bad).success).toBe(false);
+  });
+});
+
+describe('parseFindingsIn', () => {
+  it('validates each finding on its own and reports bad items by index', () => {
+    const tooManyCitations = { ...finding, citations: Array(7).fill(finding.citations[0]) };
+    const result = parseFindingsIn({
+      ...findingsIn,
+      findings: [finding, tooManyCitations, finding],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.envelope).toEqual((({ findings: _, ...rest }) => rest)(findingsIn));
+    expect(result.items.map((item) => [item.index, item.ok])).toEqual([
+      [0, true],
+      [1, false],
+      [2, true],
+    ]);
+    const bad = result.items[1];
+    expect(bad?.ok === false && bad.issues.length).toBeGreaterThan(0);
+  });
+
+  it('rejects a rubric namespace as a client per item without failing the run', () => {
+    const result = parseFindingsIn({
+      ...findingsIn,
+      findings: [{ ...finding, clients: ['agentskills'] }, finding],
+    });
+    expect(result.ok && result.items.map((item) => item.ok)).toEqual([false, true]);
+  });
+
+  it('strips unknown keys and reports them as warnings', () => {
+    const result = parseFindingsIn({
+      ...findingsIn,
+      findings: [
+        {
+          ...finding,
+          extra: 1,
+          citations: [{ ...finding.citations[0], note: 'x' }, finding.citations[1]],
+        },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.items).toEqual([
+      { index: 0, ok: true, finding, warnings: ['extra', 'citations.0.note'] },
+    ]);
+  });
+
+  it('fails on an invalid envelope', () => {
+    const result = parseFindingsIn({ ...findingsIn, schemaVersion: 2 });
+    expect(result.ok).toBe(false);
+  });
+});
+
+describe('analysis field formats', () => {
+  it('runId: 1-64 chars of [A-Za-z0-9_-]; compact UTC stamp ok, ISO with colons rejected', () => {
+    for (const ok of ['20261211T100000Z-ab12', 'run-2026-12-11_01', 'a'.repeat(64)]) {
+      expect(SafeIdSchema.safeParse(ok).success).toBe(true);
+    }
+    for (const bad of ['2026-12-11T10:00:00Z', 'run.1', 'a/b', '', 'a'.repeat(65)]) {
+      expect(SafeIdSchema.safeParse(bad).success).toBe(false);
+    }
+  });
+
+  it('context stack dir: repo-relative, `.` allowed; `..`, absolute, backslash rejected', () => {
+    const stack = (dir: string) => ({ ...packet, stacks: [{ ...packet.stacks[0], dir }] });
+    for (const ok of ['.', 'src', 'src/web']) {
+      expect(PacketIndexSchema.safeParse(stack(ok)).success).toBe(true);
+    }
+    for (const bad of ['..', 'src/../..', '/etc', 'C:/x', 'src\\web', './src', 'src/']) {
+      expect(PacketIndexSchema.safeParse(stack(bad)).success).toBe(false);
+    }
+  });
+
+  it('accepted citation: end must not precede start', () => {
+    const base = accepted.findings[0]?.citations[0];
+    expect(AcceptedCitationSchema.safeParse(base).success).toBe(true);
+    expect(
+      AcceptedCitationSchema.safeParse({ ...base, start: span(5), end: span(4) }).success,
+    ).toBe(false);
+    expect(
+      AcceptedCitationSchema.safeParse({
+        ...base,
+        start: { offset: 0, line: 2, column: 1 },
+        end: { offset: 3, line: 1, column: 4 },
+      }).success,
+    ).toBe(false);
   });
 });
