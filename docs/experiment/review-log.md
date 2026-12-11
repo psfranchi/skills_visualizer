@@ -11,6 +11,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #5 | H1 deterministic conflict checks | claude/opus | R1 reviewer+security codex/gpt-6 high · cross · 1H/4M/2L · 89k tok · CHANGES; R2 codex medium · 53k · 1 NOT FIXED + 2M/1L new · CHANGES; R3 codex high · 57k · all fixed, 1M new → issue #9 · MERGE-OK | — | 2026-12-11 by agent | #9 |
 | #7 | GitHub Actions CI | claude/opus | R1 reviewer+security · codex/gpt-6 high · cross · 0/0/1/1 · 45k tok · MERGE-OK; CI green 30s | — | 2026-12-11 by agent | — |
 | #8 | UI plan, CI-aware protocol, dependabot | claude/opus | R1 codex/gpt-6 medium (docs-only) · cross · 1H/3M · 55k tok · CHANGES; R2 claude/sonnet fix check · $0.13 · all fixed, 2L · MERGE-OK | — | 2026-12-11 by agent | — |
+| #10 | H2 analysis packet | claude/opus | R1 codex high · cross · 5H/10M · 122k; R2 codex medium · 63k · 7 not fixed + 2H new; R3 codex high · 81k · 3H new; arbiter claude/sonnet $0.13 → (b) one commit | — | 2026-12-11 by agent | #11 #12 #13 + new |
 
 ## Notes and lessons
 
@@ -26,6 +27,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: CI.** First run green in ~30 s. Reviewers now rely on CI for full test runs (only when both jobs passed on the reviewed head SHA; see `review-protocol.md`).
 - **2026-12-11: PR #5 used all 3 rounds.** R2 caught an incomplete High fix (budget charged after skip checks) that the author reported as fixed — evidence the fix check is worth it; the cap held with no arbiter needed.
 - **2026-12-11: cheap R2 for docs-only (#8).** R2 for a docs-only PR can use the cheaper same-vendor different model (Sonnet for an Opus build) at ~$0.13.
+- **2026-12-11: PR #10 arbiter (b)** — first arbiter-capped build; redaction is best-effort defense-in-depth; remaining items #11–#15 as issues.
 
 ## Decisions (arbiter)
 
