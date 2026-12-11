@@ -798,6 +798,7 @@ export function App() {
               client={contextClient}
               dir={contextDir}
               dirChoices={dirChoices}
+              dirUnknown={matrix !== null && !dirChoices.includes(contextDir)}
               response={
                 context?.client === contextClient && context.dir === contextDir ? context : null
               }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ContextLayer, ContextResponse } from '../analysis/schema';
-import type { GraphDiagnostic } from '../core';
+import { type GraphDiagnostic, MemoryFileSource } from '../core';
+import { scan } from '../scanner';
 import { CODEX_PROJECT_DOC_MAX_BYTES } from '../scanner/conflicts';
 import {
   arcPath,
@@ -13,6 +14,10 @@ import {
   groupLayers,
   layoutStack,
   otherPath,
+  PAIR_CONFLICT_CODES,
+  SCALE,
+  SCALE_BYTES,
+  SCALE_PX,
   SKILL_GROUP_MIN,
   stackSummary,
 } from './context-model';
@@ -90,10 +95,16 @@ describe('bandHeight', () => {
     expect(bandHeight(null, 0.1)).toEqual({ h: BAND.min, cut: false });
     expect(bandHeight(1e6, 0.1)).toEqual({ h: BAND.max, cut: true });
   });
+
+  it('uses one fixed scale: the Codex cap is SCALE_PX tall', () => {
+    expect(SCALE_BYTES).toBe(CODEX_PROJECT_DOC_MAX_BYTES);
+    expect(bandHeight(SCALE_BYTES / 4)).toEqual({ h: SCALE_PX / 4, cut: false });
+    expect(BAND.max).toBeLessThan(SCALE_PX);
+  });
 });
 
 describe('layoutStack', () => {
-  it('orders sections always → on trigger → excluded and scales always bytes to the target', () => {
+  it('orders sections always → on trigger → excluded on the fixed scale', () => {
     const r = response('claude', [
       layer('CLAUDE.md'),
       skill('.claude/skills/a/SKILL.md'),
@@ -102,38 +113,68 @@ describe('layoutStack', () => {
     ]);
     const out = layoutStack(
       r,
-      sizes({ 'CLAUDE.md': 6000, 'AGENTS.md': 2000, '.claude/skills/a/SKILL.md': 4000 }),
+      sizes({ 'CLAUDE.md': 8192, 'AGENTS.md': 4096, '.claude/skills/a/SKILL.md': 16384 }),
     );
+    expect(out.scale).toBe(SCALE);
     expect(out.sections.map((s) => s.load)).toEqual(['always', 'conditional', 'excluded']);
     const always = out.sections[0];
-    expect(always?.bands.map((b) => b.h)).toEqual([270, 90]);
-    expect(always?.bytes).toBe(8000);
+    expect(always?.bands.map((b) => b.h)).toEqual([60, 30]);
+    expect(always?.bytes).toBe(12_288);
     // Bands never overlap and keep the gap.
     const [a, b] = always?.bands ?? [];
     expect((b?.y ?? 0) - ((a?.y ?? 0) + (a?.h ?? 0))).toBe(BAND.gap);
-    // Same scale below: 4000 bytes → 180 px.
-    expect(out.sections[1]?.bands[0]?.h).toBe(180);
+    expect(out.sections[1]?.bands[0]?.h).toBe(120);
     expect(out.sections[2]?.bands[0]?.bytes).toBeNull();
     expect(out.cap).toBeNull();
   });
 
-  it('a small stack stays short (minimum byte domain)', () => {
-    const out = layoutStack(response('claude', [layer('CLAUDE.md')]), () => BAND.minDomain / 4);
-    expect(out.sections[0]?.bands[0]?.h).toBe(BAND.target / 4);
+  it('the same file is the same height in every stack (no per-stack domain)', () => {
+    const small = layoutStack(response('claude', [layer('CLAUDE.md')]), () => 4096);
+    const big = layoutStack(
+      response('claude', [layer('CLAUDE.md'), layer('AGENTS.md')]),
+      sizes({ 'CLAUDE.md': 4096, 'AGENTS.md': 20_000 }),
+    );
+    expect(small.sections[0]?.bands[0]?.h).toBe(big.sections[0]?.bands[0]?.h);
+    expect(small.sections[0]?.bands[0]?.h).toBe(Math.round(4096 * SCALE));
   });
 
-  it('Codex near the cap: the domain reaches the cap and the room left is a headroom slot', () => {
+  it('a group bigger than the maximum is cut and keeps its real size', () => {
+    const skills = ['a', 'b', 'c', 'd', 'e'].map((n) => skill(`.claude/skills/${n}/SKILL.md`));
+    const out = layoutStack(response('claude', skills), () => 10_000);
+    const band = out.sections[0]?.bands[0];
+    expect(band?.item.type).toBe('group');
+    expect(band).toMatchObject({ bytes: 50_000, h: BAND.max, cut: true });
+  });
+
+  it('Codex at ≥ half the cap: the room left is a headroom slot and the cap line ends it', () => {
     const doc = 24_000;
     const r = response('codex', [layer('AGENTS.md', { bytes: doc })]);
     const out = layoutStack(r, () => null);
     const always = out.sections[0];
     const band = always?.bands[0];
-    expect(band?.cut).toBe(false);
+    expect(band?.h).toBe(Math.round(doc * SCALE));
     expect(always?.headroom?.bytes).toBe(CODEX_PROJECT_DOC_MAX_BYTES - doc);
+    expect(out.cap).toMatchObject({ known: true, approximate: false });
     expect(out.cap?.used).toBeCloseTo(doc / CODEX_PROJECT_DOC_MAX_BYTES);
-    expect(out.cap?.y).toBe((always?.headroom?.y ?? 0) + (always?.headroom?.h ?? 0));
-    // The cap lies at the cap's share of the target height (no min-height distortion here).
-    expect(out.cap?.y ?? 0).toBeGreaterThan((band?.y ?? 0) + (band?.h ?? 0));
+    // In byte space: the cap sits SCALE_PX below the top of the first band.
+    expect(out.cap?.y).toBe((band?.y ?? 0) + SCALE_PX + BAND.gap);
+  });
+
+  it('Codex counts sizes from the same source as the bands (listing when bytes is unset)', () => {
+    const r = response('codex', [layer('AGENTS.md')]);
+    const out = layoutStack(r, () => 20_000);
+    expect(out.cap).toMatchObject({ counted: 20_000, known: true });
+    expect(out.sections[0]?.headroom?.bytes).toBe(CODEX_PROJECT_DOC_MAX_BYTES - 20_000);
+  });
+
+  it('Codex with an unknown doc size: a lower bound, no headroom, no line', () => {
+    const r = response('codex', [
+      layer('AGENTS.md', { bytes: 20_000 }),
+      layer('a/AGENTS.md', { verified: false }),
+    ]);
+    const out = layoutStack(r, () => null);
+    expect(out.cap).toMatchObject({ counted: 20_000, known: false, y: null });
+    expect(out.sections[0]?.headroom).toBeUndefined();
   });
 
   it('Codex over the cap: the line crosses the band that reaches it', () => {
@@ -150,9 +191,97 @@ describe('layoutStack', () => {
     expect(y).toBeLessThan((second?.y ?? 0) + (second?.h ?? 0));
   });
 
+  it('Codex: a band stretched to the minimum height makes the line approximate', () => {
+    const r = response('codex', [
+      layer('AGENTS.md', { bytes: 100 }),
+      layer('a/AGENTS.md', { bytes: 20_000 }),
+    ]);
+    expect(layoutStack(r, () => null).cap).toMatchObject({ approximate: true });
+  });
+
   it('Codex far below the cap: no line on screen, the share is still reported', () => {
     const out = layoutStack(response('codex', [layer('AGENTS.md', { bytes: 400 })]), () => null);
-    expect(out.cap).toMatchObject({ y: null, counted: 400 });
+    expect(out.cap).toMatchObject({ y: null, counted: 400, known: true });
+  });
+});
+
+describe('pair diagnostics from a real scan (scanner ↔ arcs contract)', () => {
+  const PACKAGE = [
+    '# API package',
+    '',
+    'The API package exposes the HTTP handlers for the service. Every handler validates its input',
+    'with a schema before touching the database, returns typed errors, and logs the request id.',
+    'Keep handlers thin: business logic belongs in the domain module next to them, and database',
+    'access goes through the repository layer so tests can swap it for an in-memory fake.',
+    '',
+  ].join('\n');
+  const RULES = [
+    '- Run the full check suite before every commit and keep it green.',
+    '- Keep functions small and name them after what they return.',
+    '- Write a unit test for every bug fix before changing the code.',
+  ].join('\n');
+  const skillMd = (name: string, description: string) =>
+    `---\nname: ${name}\ndescription: ${description}\n---\n\nBody of ${name}.\n`;
+  const files = new Map<string, string>([
+    [
+      'AGENTS.md',
+      `# Project\n\n## Tooling\n\n- Never use npm, use pnpm for every install and script.\n${RULES}\n\n## Layout\n\nApplication code lives in \`src/\`. Packages live under \`packages/\`, each with its own guidance file that says how its tests run.\n`,
+    ],
+    ['packages/api/AGENTS.md', PACKAGE],
+    ['packages/api/CLAUDE.md', PACKAGE],
+    ['packages/web/AGENTS.md', PACKAGE.replace('The API package', 'The web package')],
+    [
+      '.cursor/rules/house.mdc',
+      `---\ndescription: House style\nalwaysApply: true\n---\n\n${RULES}\n- Prefer named exports.\n`,
+    ],
+    [
+      '.claude/skills/changelog-writer/SKILL.md',
+      skillMd(
+        'changelog-writer',
+        'Draft changelog entries from merged pull requests and commit history for the next release.',
+      ),
+    ],
+    [
+      '.claude/skills/release-drafter/SKILL.md',
+      skillMd(
+        'release-drafter',
+        'Draft changelog entries from merged pull requests and commit history for the next version.',
+      ),
+    ],
+    [
+      '.cursor/skills/release-notes/SKILL.md',
+      skillMd(
+        'release-notes',
+        'Draft release notes from merged pull requests and commit history for the next version.',
+      ),
+    ],
+  ]);
+
+  it('every pair code names its other file in relatedPath, and the arc uses it', async () => {
+    const encoded = new Map([...files].map(([k, v]) => [k, new TextEncoder().encode(v)]));
+    const graph = await scan(new MemoryFileSource(encoded, { id: 'memory:contract' }));
+    const pairs = graph.diagnostics.filter((d) => PAIR_CONFLICT_CODES.has(d.code));
+    expect([...new Set(pairs.map((d) => d.code))].sort()).toEqual([...PAIR_CONFLICT_CODES].sort());
+    for (const d of pairs) {
+      expect(d.relatedPath, d.code).toBeDefined();
+      expect(files.has(d.relatedPath as string), d.code).toBe(true);
+      expect(d.relatedPath).not.toBe(d.path);
+      const stack = response('claude', [
+        layer(d.path as string),
+        layer(d.relatedPath as string),
+        layer('decoy.md'),
+      ]);
+      // A message naming a third stack file must not move the arc.
+      const decoyed = { ...d, message: `${d.message} (see also decoy.md)` };
+      const arcs = conflictArcs(
+        [decoyed],
+        layoutStack(stack, () => 500),
+      );
+      expect(
+        arcs.map((a) => [a.a, a.b].sort()),
+        d.code,
+      ).toEqual([[d.path, d.relatedPath].sort()]);
+    }
   });
 });
 

@@ -94,22 +94,23 @@ export const BAND = {
   /** Smallest band, so a one-line label always fits. */
   min: 30,
   /**
-   * Tallest band; taller ones are cut and drawn with a break mark (the label keeps the size).
-   * Equal to `target`, so always-loaded bands (the scale's domain) are never cut.
+   * Tallest band; taller ones (in practice only folded skill groups) are cut and drawn with a
+   * break mark, and their label keeps the real size.
    */
-  max: 360,
-  /** Height the always-loaded section's byte domain is scaled to. */
-  target: 360,
+  max: 200,
   /** Gap between bands (surface colour). */
   gap: 2,
-  /**
-   * Smallest byte domain: a stack this small fills the target height; smaller stacks stay short,
-   * so a few hundred bytes never look like a heavy context.
-   */
-  minDomain: 4096,
   /** Space between sections (title row). */
   sectionGap: 40,
 };
+
+/**
+ * One fixed scale for every client and directory: the Codex `project_doc_max_bytes` default
+ * (32 KiB) is {@link SCALE_PX} tall, so stacks compare at a glance across lenses.
+ */
+export const SCALE_BYTES = CODEX_PROJECT_DOC_MAX_BYTES;
+export const SCALE_PX = 240;
+export const SCALE = SCALE_PX / SCALE_BYTES;
 
 export interface Band {
   item: StackItem;
@@ -138,24 +139,29 @@ export interface Section {
 
 export interface CapLine {
   bytes: number;
-  /** y in the stack, or null when the cap lies beyond the drawn range. */
+  /** y in the stack, or null when it is not drawn (far below the cap, or sizes unknown). */
   y: number | null;
-  /** Share of the cap the always-loaded project docs use (0–1+). */
+  /** Share of the cap the counted project docs use (0–1+); a lower bound when not `known`. */
   used: number;
-  /** Known bytes counted toward the cap. */
+  /** Bytes counted toward the cap (known sizes only). */
   counted: number;
+  /** Every counted doc has a known size; otherwise `used` is only a lower bound. */
+  known: boolean;
+  /** The drawn position is not exact (a band on the way is stretched to the minimum height). */
+  approximate: boolean;
 }
 
 export interface StackLayout {
   sections: Section[];
   height: number;
-  /** px per byte (shared by every section, so sizes compare across sections). */
+  /** px per byte (shared by every section and every stack). */
   scale: number;
   cap: CapLine | null;
 }
 
 export type SizeLookup = (layer: ContextLayer) => number | null;
 
+/** The one size source for bands, totals and the cap: the response's bytes, else the listing. */
 function layerBytes(layer: ContextLayer, sizeOf: SizeLookup): number | null {
   return layer.bytes ?? sizeOf(layer);
 }
@@ -178,44 +184,58 @@ function itemBytes(
 }
 
 /** Height of a band: linear in bytes, clamped to [min, max]; unknown sizes take the minimum. */
-export function bandHeight(bytes: number | null, scale: number): { h: number; cut: boolean } {
+export function bandHeight(
+  bytes: number | null,
+  scale: number = SCALE,
+): { h: number; cut: boolean } {
   if (bytes === null || !Number.isFinite(bytes)) return { h: BAND.min, cut: false };
   const raw = bytes * scale;
   if (raw > BAND.max) return { h: BAND.max, cut: true };
   return { h: Math.max(BAND.min, Math.round(raw)), cut: false };
 }
 
-/** Codex project docs counted toward `project_doc_max_bytes` (always-loaded instructions / overrides). */
-function capCounted(response: ContextResponse): number {
-  let total = 0;
+/** A Codex project doc counted toward `project_doc_max_bytes`. */
+function countsTowardCap(layer: ContextLayer): boolean {
+  return layer.load === 'always' && (layer.kind === 'instruction' || layer.kind === 'override');
+}
+
+/** Known bytes of the counted docs, and whether every one of them has a known size. */
+function capCounted(
+  response: ContextResponse,
+  sizeOf: SizeLookup,
+): { counted: number; known: boolean } {
+  let counted = 0;
+  let known = true;
   for (const layer of response.layers) {
-    if (layer.load !== 'always') continue;
-    if (layer.kind !== 'instruction' && layer.kind !== 'override') continue;
-    total += layer.bytes ?? 0;
+    if (!countsTowardCap(layer)) continue;
+    const bytes = layerBytes(layer, sizeOf);
+    if (bytes === null) known = false;
+    else counted += bytes;
   }
-  return total;
+  return { counted, known };
+}
+
+/** True when a band is drawn at its byte height (not stretched to the minimum, not cut). */
+function exact(band: Band, scale: number): boolean {
+  return band.bytes !== null && !band.cut && band.h === Math.round(band.bytes * scale);
 }
 
 /**
- * Lays out the stack: sections in {@link SECTIONS} order, bands top-down in stack order. The
- * scale maps the always-loaded bytes (at least {@link BAND.minDomain}; for Codex near its cap,
- * the cap) to {@link BAND.target} px; the same scale sizes every section.
+ * Lays out the stack: sections in {@link SECTIONS} order, bands top-down in stack order, all on
+ * the fixed {@link SCALE}. For Codex at ≥ half its cap with every doc size known, the room left
+ * is a headroom slot and the cap a reference line; otherwise only the share is reported.
  */
 export function layoutStack(
   response: ContextResponse,
   sizeOf: SizeLookup,
   expanded: ReadonlySet<string> = new Set(),
 ): StackLayout {
+  const scale = SCALE;
   const indexed = response.layers.map((layer, index) => ({ layer, index }));
-  const alwaysBytes = indexed
-    .filter((l) => l.layer.load === 'always')
-    .reduce((sum, l) => sum + (layerBytes(l.layer, sizeOf) ?? 0), 0);
-  const counted = response.client === 'codex' ? capCounted(response) : 0;
+  const codex = response.client === 'codex';
+  const { counted, known } = codex ? capCounted(response, sizeOf) : { counted: 0, known: true };
   const capBytes = CODEX_PROJECT_DOC_MAX_BYTES;
-  // Near the cap (≥ half of it) the domain reaches the cap so the line is on screen.
-  const nearCap = response.client === 'codex' && counted >= capBytes / 2;
-  const domain = Math.max(alwaysBytes, nearCap ? capBytes * 1.04 : 0, BAND.minDomain);
-  const scale = BAND.target / domain;
+  const drawCap = codex && known && counted >= capBytes / 2;
   const sections: Section[] = [];
   let y = 0;
   for (const spec of SECTIONS) {
@@ -233,7 +253,7 @@ export function layoutStack(
       y += h + BAND.gap;
     }
     const section: Section = { ...spec, top, bands, bytes, count: members.length };
-    if (spec.load === 'always' && nearCap && counted < capBytes) {
+    if (spec.load === 'always' && drawCap && counted < capBytes) {
       const room = capBytes - counted;
       const h = Math.max(BAND.min, Math.round(room * scale));
       section.headroom = { y, h, bytes: room };
@@ -244,36 +264,49 @@ export function layoutStack(
   }
   const height = Math.max(0, y);
   let cap: CapLine | null = null;
-  if (response.client === 'codex') {
+  if (codex) {
     const always = sections.find((s) => s.load === 'always');
+    const at = always && drawCap ? capY(always, capBytes, scale) : null;
     cap = {
       bytes: capBytes,
-      y: always && nearCap ? capY(always, capBytes) : null,
+      y: at?.y ?? null,
       used: counted / capBytes,
       counted,
+      known,
+      approximate: at?.approximate ?? false,
     };
   }
   return { sections, height, scale, cap };
 }
 
 /**
- * y of the cap inside the always section, walking the counted project docs in order (min heights
- * make the stack non-linear): interpolated inside the band that crosses it, else the end of the
- * headroom drawn below the bands.
+ * The cap's position in byte space: walking the counted docs in order, interpolated inside the
+ * band that reaches it, else the end of the headroom slot. `approximate` when a band or the slot
+ * on the way is not drawn at its byte height (minimum height, cut).
  */
-function capY(section: Section, cap: number): number | null {
+function capY(
+  section: Section,
+  cap: number,
+  scale: number,
+): { y: number; approximate: boolean } | null {
   let before = 0;
+  let approximate = false;
   for (const band of section.bands) {
-    if (band.item.type !== 'layer') continue;
-    const layer = band.item.layer;
-    if (layer.kind !== 'instruction' && layer.kind !== 'override') continue;
-    const bytes = layer.bytes ?? 0;
+    if (band.item.type !== 'layer' || !countsTowardCap(band.item.layer)) continue;
+    const bytes = band.bytes ?? 0;
+    if (!exact(band, scale)) approximate = true;
     if (bytes > 0 && before + bytes >= cap) {
-      return band.y + Math.min(1, Math.max(0, (cap - before) / bytes)) * band.h;
+      return {
+        y: band.y + Math.min(1, Math.max(0, (cap - before) / bytes)) * band.h,
+        approximate,
+      };
     }
     before += bytes;
   }
-  return section.headroom ? section.headroom.y + section.headroom.h : null;
+  const room = section.headroom;
+  if (!room) return null;
+  if (room.h !== Math.round(room.bytes * scale)) approximate = true;
+  return { y: room.y + room.h, approximate };
 }
 
 /** H1 codes whose message names the other file of a pair (see docs/supported-formats.md). */
@@ -299,7 +332,7 @@ export interface ConflictArc {
 }
 
 /**
- * The other file a pair diagnostic names: the longest stack path (other than its own) that occurs
+ * Fallback for diagnostics without `relatedPath`: the longest stack path (other than its own) that occurs
  * in the message as a whole path (not as part of a longer one).
  */
 export function otherPath(
@@ -355,9 +388,12 @@ export function conflictArcs(
     if (!PAIR_CONFLICT_CODES.has(d.code) || d.path === undefined) continue;
     const ya = centres.get(d.path);
     if (ya === undefined) continue;
-    const other = otherPath(d, paths);
-    if (other === null) continue;
-    const yb = centres.get(other) as number;
+    // The scanner names the other file (`relatedPath`); the message text is only a fallback
+    // for graphs scanned before that field existed.
+    const other = d.relatedPath ?? otherPath(d, paths);
+    if (other === null || other === d.path) continue;
+    const yb = centres.get(other);
+    if (yb === undefined) continue;
     const key = `${d.code}:${[d.path, other].sort().join('\u0000')}`;
     if (seen.has(key)) continue;
     seen.add(key);

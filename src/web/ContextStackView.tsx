@@ -1,9 +1,10 @@
-import { type KeyboardEvent, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { CLIENTS, type Client, type ContextLayer, type ContextResponse } from '../analysis/schema';
 import type { GraphDiagnostic } from '../core';
 import { activationLabel } from './activation';
 import {
   arcPath,
+  BAND,
   type Band,
   CLIENT_LABELS,
   conflictArcs,
@@ -11,6 +12,8 @@ import {
   formatTokens,
   LOAD_LABELS,
   layoutStack,
+  SCALE_BYTES,
+  SCALE_PX,
   type SizeLookup,
   stackSummary,
 } from './context-model';
@@ -20,6 +23,8 @@ interface ContextStackViewProps {
   client: Client;
   dir: string;
   dirChoices: readonly string[];
+  /** The directory (e.g. from a typed URL) is not one the scanned repo has files under. */
+  dirUnknown: boolean;
   response: ContextResponse | null;
   error: string | null;
   sizeOf: SizeLookup;
@@ -75,7 +80,8 @@ function bandTitle(band: Band, client: Client): string {
 function bandClass(band: Band, selectedId: string | null): string {
   const layers = band.item.type === 'layer' ? [band.item.layer] : band.item.layers;
   const load = layers[0]?.load ?? 'always';
-  const unverified = layers.every((l) => !l.verified);
+  // Same rule as the "unverified" tag: any undocumented layer in the band.
+  const unverified = layers.some((l) => !l.verified);
   const parts = ['band', `load-${load}`, unverified ? 'unverified' : 'verified'];
   if (band.item.type === 'group') parts.push('group');
   if (band.cut) parts.push('cut');
@@ -121,28 +127,43 @@ export function ContextStackView(props: ContextStackViewProps) {
     if (band.item.layer.nodeId) props.onSelect(band.item.layer.nodeId);
   };
 
+  const bands = layout?.sections.flatMap((s) => s.bands) ?? [];
+  const selectedKey =
+    bands.find((b) => b.item.type === 'layer' && b.item.layer.nodeId === selectedId)?.item.key ??
+    null;
+  // Roving tab stop (React state): the band last moved to, else the selected one, else the first.
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  const focusOnUpdate = useRef(false);
+  useEffect(() => {
+    if (selectedKey !== null) setFocusKey(selectedKey);
+  }, [selectedKey]);
+  const keyAt = (i: number) => bands[i]?.item.key ?? null;
+  const stopIndex = Math.max(
+    0,
+    bands.findIndex((b) => b.item.key === focusKey),
+  );
+  useEffect(() => {
+    if (!focusOnUpdate.current) return;
+    focusOnUpdate.current = false;
+    listRef.current?.querySelector<HTMLElement>('.band[tabindex="0"]')?.focus();
+  });
+
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End'];
-    if (!keys.includes(event.key)) return;
-    const buttons = [...(listRef.current?.querySelectorAll<HTMLElement>('.band') ?? [])];
-    if (buttons.length === 0) return;
+    if (!keys.includes(event.key) || bands.length === 0) return;
     event.preventDefault();
-    const at = buttons.indexOf(document.activeElement as HTMLElement);
     const next =
       event.key === 'Home'
         ? 0
         : event.key === 'End'
-          ? buttons.length - 1
-          : Math.min(buttons.length - 1, Math.max(0, at + (event.key === 'ArrowDown' ? 1 : -1)));
-    for (const [i, b] of buttons.entries()) b.tabIndex = i === next ? 0 : -1;
-    buttons[next]?.focus();
+          ? bands.length - 1
+          : Math.min(
+              bands.length - 1,
+              Math.max(0, stopIndex + (event.key === 'ArrowDown' ? 1 : -1)),
+            );
+    focusOnUpdate.current = true;
+    setFocusKey(keyAt(next));
   };
-
-  const bands = layout?.sections.flatMap((s) => s.bands) ?? [];
-  const selectedIndex = bands.findIndex(
-    (b) => b.item.type === 'layer' && b.item.layer.nodeId === selectedId,
-  );
-  const tabStop = selectedIndex >= 0 ? selectedIndex : 0;
   const cap = layout?.cap ?? null;
 
   return (
@@ -229,10 +250,20 @@ export function ContextStackView(props: ContextStackViewProps) {
               </dd>
             </div>
             {cap && (
-              <div className={`stat${cap.used >= 1 ? ' over' : ''}`}>
+              <div
+                className={`stat${cap.used >= 1 ? ' over' : ''}`}
+                title={
+                  cap.known
+                    ? undefined
+                    : 'Some project docs have no known size: the share is a lower bound'
+                }
+              >
                 <dt>Codex doc cap</dt>
                 <dd>
-                  <strong className="stat-value">{Math.round(cap.used * 100)}%</strong>
+                  <strong className="stat-value">
+                    {cap.known ? '' : '≥ '}
+                    {Math.round(cap.used * 100)}%
+                  </strong>
                   <span className="muted">
                     {formatBytes(cap.counted)} of {formatBytes(cap.bytes)}
                   </span>
@@ -241,6 +272,12 @@ export function ContextStackView(props: ContextStackViewProps) {
             )}
           </dl>
 
+          {props.dirUnknown && (
+            <p className="dir-note" role="status">
+              Directory not in the scanned repo: <strong>{dir}/</strong>. The stack shows what{' '}
+              {CLIENT_LABELS[client]} would inherit there.
+            </p>
+          )}
           <p className={`order-note${response.order.verified ? ' verified' : ''}`}>
             {response.order.verified ? (
               <>
@@ -259,6 +296,11 @@ export function ContextStackView(props: ContextStackViewProps) {
             )}
           </p>
 
+          <p className="scale-note muted">
+            Bar height = file size, one scale for every client and directory:{' '}
+            {formatBytes(SCALE_BYTES)} = {SCALE_PX} px (at least {BAND.min} px; taller than{' '}
+            {BAND.max} px is cut, with a break mark).
+          </p>
           {response.layers.length === 0 ? (
             <p className="muted view-empty">
               {CLIENT_LABELS[client]} loads no agent files from this repository in{' '}
@@ -329,7 +371,8 @@ export function ContextStackView(props: ContextStackViewProps) {
                     type="button"
                     className={bandClass(band, selectedId)}
                     style={{ top: band.y, height: band.h }}
-                    tabIndex={i === tabStop ? 0 : -1}
+                    tabIndex={i === stopIndex ? 0 : -1}
+                    onFocus={() => setFocusKey(band.item.key)}
                     aria-pressed={
                       layer ? layer.nodeId === selectedId && selectedId !== null : undefined
                     }
@@ -359,6 +402,7 @@ export function ContextStackView(props: ContextStackViewProps) {
                           {band.bytes === null
                             ? 'size unknown'
                             : `${formatBytes(band.bytes)} · ${formatTokens(band.bytes)}`}
+                          {band.cut && <span className="cut-word"> · bar cut</span>}
                         </span>
                       </span>
                       {showNote && (
@@ -391,7 +435,10 @@ export function ContextStackView(props: ContextStackViewProps) {
               )}
               {cap && cap.y !== null && (
                 <div className="cap-line" style={{ top: cap.y }}>
-                  <span>Codex project_doc_max_bytes · {formatBytes(cap.bytes)}</span>
+                  <span>
+                    {cap.approximate ? '≈ ' : ''}Codex project_doc_max_bytes ·{' '}
+                    {formatBytes(cap.bytes)}
+                  </span>
                 </div>
               )}
             </div>
@@ -403,7 +450,7 @@ export function ContextStackView(props: ContextStackViewProps) {
               <ul>
                 {arcs.map((arc) => (
                   <li key={arc.key}>
-                    <span className={`severity-chip severity-${arc.severity}`} aria-hidden="true">
+                    <span className={`severity-chip ink-${arc.severity}`} aria-hidden="true">
                       {SEVERITY_GLYPH[arc.severity]}
                     </span>
                     <code>{arc.code}</code> {arc.message}
