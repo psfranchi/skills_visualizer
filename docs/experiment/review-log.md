@@ -8,6 +8,7 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 | #2 | AGENTS.md: autonomous PR flow | claude/opus (orchestrator) | R1 inline · opus · self · 0/0/0/0 | — | 2026-12-11 by agent | — |
 | #3 | H0 analysis contracts and boundaries | claude/opus | R1 reviewer · claude/sonnet · **weaker** · 0/0/2/5; security · sonnet · weaker · 0/0/0/4. R2 (fix check) · sonnet · weaker · 7/7 FIXED, 0 new C/H/M | claude/opus (51baa3e) | 2026-12-11 by agent | — |
 | #4 | codex-vetted launcher + review protocol v1 | claude/opus (orchestrator) | R1 reviewer+security · codex/gpt-6 high · **cross** · 0/5/2/1 · 72k tok. R2 fix check · codex medium · cross · 2/5 H fixed + 1 new H · 62k tok. R3 escalation · codex high · cross · 4 fixed, 1 accepted, 3 open + 1 M/1 L · 46k tok → **round cap hit** | claude/opus (533ab05, ecdee2a; post-cap cleanups unreviewed) | 2026-12-11 by agent, after **arbiter** claude/sonnet chose (a) | — |
+| #7 | GitHub Actions CI | claude/opus | R1 reviewer+security · codex/gpt-6 high · cross · 0/0/1/1 · 45k tok · MERGE-OK; CI green 30s | — | 2026-12-11 by agent | — |
 
 ## Notes and lessons
 
@@ -18,6 +19,9 @@ One row per PR. Protocol: [`review-protocol.md`](review-protocol.md). Severities
 - **2026-12-11: first cross-family deep review (#4).** Codex (high) on an Opus-written security wrapper found **5 High** that two Opus-authored passes had not considered (worktree vs main-checkout hook loading, extra hook sources, index-based checks fooled by assume-unchanged, persistent `--trust`). 72k Codex tokens. Strong early signal for protocol v1. Its PR comment first included the whole Codex transcript; fixed with `codex exec -o <file>` and a comment format rule.
 - **2026-12-11: round cap hit on a security wrapper (#4).** Cross-family Codex kept finding real but increasingly narrow issues (each fix widened the surface: preserving cwd exposed nested layers). Total 180k Codex tokens over 3 rounds. Lesson: for security tooling, agree a **threat model before R1** and put it in the brief, so reviewer and author argue about the same scope; otherwise scope creeps every round.
 - **2026-12-11: owner rule — agents decide.** Escalating the #4 deadlock to the owner was wrong for this experiment. Added the arbiter step: a third model weighs both positions and decides. First arbiter run (Sonnet, ~25 lines) took about a minute and produced concrete merge conditions.
+- **2026-12-11: Codex guard live.** After the owner pulled the main checkout, `scripts/codex-vetted` ran Codex in an untrusted worktree without prompts, and the repo PreToolUse guard denied `git reset --hard HEAD` before git ran.
+- **2026-12-11: GitHub scope breach.** The CI builder looked up action SHAs via `gh api` on `actions/*` repos, and a review brief invited the same. Both are outside the owner's psfranchi-only rule. Fix: a GitHub scope line in every brief (`review-protocol.md`, "Brief must include") and Dependabot (`.github/dependabot.yml`) for action pins.
+- **2026-12-11: CI.** First run green in ~30 s. Reviewers now rely on CI for full test runs (only when both jobs passed on the reviewed head SHA; see `review-protocol.md`).
 
 ## Decisions (arbiter)
 
