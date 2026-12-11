@@ -62,9 +62,16 @@ jobs:
         run: pnpm shots --no-build --require-browser --only ui5 --out shots fixture:conflicts-basic synthetic:2000
       - name: List screenshots
         run: ls -la shots
-      # Artifact upload is pending: actions/upload-artifact is not yet pinned anywhere this repo
-      # can vet (no third-party action without a full-SHA pin). Once a vetted SHA is available,
-      # add `actions/upload-artifact@<sha> # vX` with `path: shots/` and `retention-days: 14`.
+      # Needs no extra permissions: the upload uses the runner's own artifact token, not
+      # GITHUB_TOKEN. The narrow glob keeps everything but the generated PNGs out of the artifact.
+      - name: Upload screenshots (kept 7 days)
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-screenshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: shots/*.png
+          retention-days: 7
+          if-no-files-found: warn
 
   scripts:
     name: script lint + agentic sync
