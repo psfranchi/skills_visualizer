@@ -1,0 +1,11 @@
+---
+description: House style that applies to every request
+alwaysApply: true
+---
+
+# House style
+
+- Run the full check suite before every commit and keep it green.
+- Keep functions small and name them after what they return.
+- Write a unit test for every bug fix before changing the code.
+- Prefer named exports.

@@ -52,3 +52,18 @@ Claude Code surfaces: root `CLAUDE.md`; `.claude/skills/code-review` and `.claud
 ## `codex-basic/`
 
 Codex surfaces only: `.codex/skills/ship` and `.codex/agents/reviewer` (no separate Codex instruction file in-repo; `AGENTS.md` stays Cursor-owned when present).
+
+## `conflicts-basic/`
+
+H1 deterministic conflict checks (see "Conflict checks" in `docs/supported-formats.md`).
+
+| Case | Where | Diagnostic |
+| --- | --- | --- |
+| Always-apply rule repeating 3 `AGENTS.md` lines | `.cursor/rules/house-style.mdc` | `rule-duplicates-agents-md` |
+| Rule glob matching nothing | `.cursor/rules/python-only.mdc` (`**/*.py`) | `glob-no-match` |
+| Two skills with overlapping descriptions (Jaccard 0.67) | `.cursor/skills/release-notes`, `.claude/skills/changelog-writer` | `similar-skill-descriptions` |
+| Byte-identical copy | `packages/api/CLAUDE.md` = `packages/api/AGENTS.md` | `duplicate-instruction` |
+| One-word edit of a sibling | `packages/web/AGENTS.md` vs `packages/api/AGENTS.md` (0.87) | `near-duplicate-instruction` |
+| `CLAUDE.md` "Always use npm" vs `AGENTS.md` "Never use npm, use pnpm" | root | **none** — a semantic contradiction; deliberately left for the host-AI phase (H2+) |
+
+Codex project-doc cap (32 KiB) is covered by unit tests only, to keep the fixture small.
