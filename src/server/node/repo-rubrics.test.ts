@@ -397,6 +397,41 @@ describe('H6 review round 1', () => {
     expect((await readResults(repo)).state).toBe('absent');
   });
 
+  it('a budget-fallback packet submits under the same overrides and still rejects an edit', async () => {
+    const long = `${'Our team keeps one copy of every guideline on purpose. '.repeat(70)}`.trim();
+    const big = OVERRIDE.replace(/- \*\*Statement:\*\* .*/, `- **Statement:** ${long}`);
+    await writeConfig(
+      { schemaVersion: 1, rubricOverrides: ['team/cross.rubric.md'] },
+      { 'team/cross.rubric.md': big },
+    );
+    const prepareAndInbox = async (runId: string) => {
+      const prep = captureIo();
+      expect(await run(['analyze', 'prepare', '--budget', '4000'], prep.io)).toBe(0);
+      expect(prep.err.join('')).toMatch(/do not fit part 0/);
+      const index = PacketIndexSchema.parse(
+        JSON.parse(await readFile(path.join(repo, STATE_DIR, 'packet', 'index.json'), 'utf8')),
+      );
+      const inbox = path.join(repo, STATE_DIR, 'findings', 'inbox', `${runId}.json`);
+      await writeFile(inbox, JSON.stringify(npmInbox(index, runId)));
+      return inbox;
+    };
+
+    const ok = captureIo();
+    expect(await run(['analyze', 'submit', await prepareAndInbox('run-1')], ok.io)).toBe(0);
+    expect((await readResults(repo)).state).toBe('ok');
+
+    const inbox = await prepareAndInbox('run-2');
+    await writeFile(
+      path.join(repo, 'team/cross.rubric.md'),
+      big.replace('on purpose', 'by design'),
+    );
+    const edited = captureIo();
+    expect(await run(['analyze', 'submit', inbox], edited.io)).toBe(1);
+    expect(JSON.parse(edited.out.join(''))).toMatchObject({
+      rejectedRun: { reason: 'rubrics-changed' },
+    });
+  });
+
   it('/api/findings serves a rule text only for the rubric hash the finding was validated under', async () => {
     await analyse();
     const before = await findingsBody();

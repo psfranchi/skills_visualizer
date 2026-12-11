@@ -492,9 +492,16 @@ describe('overrides never reach the trusted header (H6 R1)', () => {
       budgetTokens: 4000,
     });
     expect(packet.rubricsFallback).toMatch(/do not fit part 0/);
+    // The index records the rubrics in effect (override hashes), so submit compares like with like.
+    const shippedIndex = (
+      await preparePacket(files(), { toolVersion: '0.0.0', rubrics, budgetTokens: 4000 })
+    ).index;
+    expect(packet.index.rubrics).not.toEqual(shippedIndex.rubrics);
+    expect(packet.index.rubrics.map((r) => r.id)).toEqual(shippedIndex.rubrics.map((r) => r.id));
     expect(packet.index.rubrics).toEqual(
-      (await preparePacket(files(), { toolVersion: '0.0.0', rubrics, budgetTokens: 4000 })).index
-        .rubrics,
+      overridden
+        .filter((r) => shippedIndex.rubrics.some((s) => s.id === r.ref.id))
+        .map((r) => r.ref),
     );
     expect(packet.parts[0]?.text).not.toContain('Repository rubric overrides');
     // At the default budget the same override fits.

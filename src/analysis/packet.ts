@@ -845,7 +845,10 @@ export async function preparePacket(
   for (const { node, path } of inventoryNodes(graph))
     items.push(await readItem(source, aliases, node, path));
   const cap = Math.floor(budgetTokens * CHARS_PER_TOKEN);
-  let rubrics = relevantRubrics(options.rubrics, items, await source.list());
+  // `effective`: the rubrics in effect (overrides applied). The index records these refs even
+  // after a budget fallback, so submit compares like with like and an edit is still caught.
+  const effective = relevantRubrics(options.rubrics, items, await source.list());
+  let rubrics = effective;
   // Overrides must not make the mandatory head overflow: measured with placeholder ids of the
   // final length (part numbers take 3 digits); otherwise fall back to the shipped rules.
   let rubricsFallback: string | undefined;
@@ -863,7 +866,7 @@ export async function preparePacket(
     const key = (r: { id: string; version: number; hash: string }) =>
       `${r.id}@${r.version}#${r.hash}`;
     const before = [...baseline.rubrics].map(key).sort().join('\n');
-    const now = rubrics
+    const now = effective
       .map((r) => key(r.ref))
       .sort()
       .join('\n');
@@ -886,7 +889,8 @@ export async function preparePacket(
         toolVersion: options.toolVersion,
         budgetTokens,
         maxPairs,
-        rubrics: rubrics.map((r) => r.ref),
+        rubrics: effective.map((r) => r.ref),
+        rubricsFallback: rubricsFallback !== undefined,
         baseline: baseline
           ? [...baseline.files]
               .map((f) => [f.path, f.contentHash])
@@ -1033,7 +1037,7 @@ export async function preparePacket(
     packetId,
     toolVersion: options.toolVersion,
     budgetTokens,
-    rubrics: rubrics.map((r) => r.ref),
+    rubrics: effective.map((r) => r.ref),
     inventory: items.map((i) => {
       const placed = i.entry.inclusion === 'omitted' ? undefined : layoutParts.get(i.path);
       return placed ? { ...i.entry, layoutParts: placed } : i.entry;
