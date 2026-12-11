@@ -19,9 +19,8 @@ import { scan } from '../scanner';
 import {
   loadShippedRubrics,
   PACKET_DIR,
-  readAcceptedFindings,
   readBaseline,
-  readManifest,
+  readResults,
   readTriage,
   STATE_DIR,
   submitFindings,
@@ -435,6 +434,11 @@ export function formatStatus(status: StatusResponse): string {
             : `v${r.analysed} text changed`;
     lines.push(`  rubric:     ${r.id} ${what}`);
   }
+  const rubricsListed = status.rubricChanged?.length ?? 0;
+  const rubricsTotal = status.counts.rubricChanged ?? rubricsListed;
+  if (rubricsTotal > rubricsListed) {
+    lines.push(`  rubric:     … and ${rubricsTotal - rubricsListed} more`);
+  }
   if (status.findings.total > 0) {
     lines.push(
       `  findings:   ${status.findings.total} stored, ${status.findings.stale} stale` +
@@ -452,6 +456,27 @@ export function formatStatus(status: StatusResponse): string {
  * `status`: compares the current files and shipped rubrics with the last analysis. No network,
  * no model, no writes. Exit 0 up to date, 3 stale / never analysed / files left unanalysed.
  */
+/**
+ * JSON for a terminal or CI log: C1 controls, bidi controls and line/paragraph separators are
+ * `\\u` escaped (JSON.stringify leaves them literal; they can only occur inside strings).
+ */
+export function terminalJson(value: unknown): string {
+  return JSON.stringify(value, null, 2).replace(
+    /[\u0080-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g,
+    (c) => `\\u${(c.codePointAt(0) ?? 0).toString(16).padStart(4, '0')}`,
+  );
+}
+
+/**
+ * A status failure without the raw exception text: file-system errors carry absolute paths
+ * and repo-controlled names, so only an errno-style code is shown.
+ */
+export function statusErrorMessage(error: unknown): string {
+  const code = (error as { code?: unknown } | null)?.code;
+  const safe = typeof code === 'string' && /^E[A-Z0-9]{1,20}$/.test(code) ? ` (${code})` : '';
+  return `status: could not read the repository or its analysis state${safe}`;
+}
+
 async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
   const parsed = parseStatusArgs(args);
   if (!parsed) {
@@ -459,31 +484,41 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
     return 2;
   }
   const root = path.resolve(io.cwd, parsed.dir);
-  const graph = await scan(await LocalFileSource.open(root));
-  const manifest = await readManifest(root);
-  const accepted = await readAcceptedFindings(root);
-  if (accepted.state === 'unreadable') {
-    throw new Error(`${STATE_DIR}/results/accepted.json is unreadable`);
-  }
-  const triage = await readTriage(root);
-  if (triage.state === 'unreadable') {
-    io.stderr(`status: ${STATE_DIR}/triage.json is unreadable; dismissed findings not counted.`);
-  }
-  const rubrics = (await loadShippedRubrics()).map((r) => r.ref);
-  const status = analysisStatus({
-    manifest,
-    graph,
-    findings: servedFindings(
-      accepted.state === 'ok' ? accepted.findings : [],
+  try {
+    const graph = await scan(await LocalFileSource.open(root));
+    // Manifest and findings from one results generation; corrupt results are an error (exit 1),
+    // not "never analysed", so a hook or CI step that only warns on exit 3 still fails.
+    const results = await readResults(root);
+    if (results.state === 'unreadable') {
+      io.stderr(
+        `status: ${STATE_DIR}/results is unreadable (corrupt, oversized or not a regular file); move it aside and re-run the analysis.`,
+      );
+      return 1;
+    }
+    const manifest = results.state === 'ok' ? results.manifest : null;
+    const triage = await readTriage(root);
+    if (triage.state === 'unreadable') {
+      io.stderr(`status: ${STATE_DIR}/triage.json is unreadable; dismissed findings not counted.`);
+    }
+    const rubrics = (await loadShippedRubrics()).map((r) => r.ref);
+    const status = analysisStatus({
+      manifest,
       graph,
+      findings: servedFindings(
+        results.state === 'ok' ? results.findings : [],
+        graph,
+        rubrics,
+        manifest?.rubrics,
+      ),
+      triage: triage.state === 'unreadable' ? [] : triage.triage.entries,
       rubrics,
-      manifest?.rubrics,
-    ),
-    triage: triage.state === 'unreadable' ? [] : triage.triage.entries,
-    rubrics,
-  });
-  io.stdout(parsed.json ? `${JSON.stringify(status, null, 2)}\n` : formatStatus(status));
-  return status.upToDate ? 0 : STATUS_EXIT_STALE;
+    });
+    io.stdout(parsed.json ? `${terminalJson(status)}\n` : formatStatus(status));
+    return status.upToDate ? 0 : STATUS_EXIT_STALE;
+  } catch (error) {
+    io.stderr(statusErrorMessage(error));
+    return 1;
+  }
 }
 
 async function runServer(

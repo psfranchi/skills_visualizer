@@ -27,6 +27,8 @@ import {
   parseServerArgs,
   parseStatusArgs,
   run,
+  statusErrorMessage,
+  terminalJson,
 } from './main';
 
 describe('parseCommand', () => {
@@ -615,5 +617,82 @@ describe('status command (H5)', () => {
     expect(human.code).toBe(3);
     expect(human.out).toContain('1 file changed since analysis, 1 finding stale.');
     expect(human.out).toContain(`changed:    ${STALE_PATH}`);
+  });
+
+  it('a complete re-analysis after the edit exits 0; the old finding is still counted stale', async () => {
+    await seedFindings(repo, { runPrefix: 'rerun' });
+    const result = await status();
+    expect(result.code).toBe(0);
+    expect(StatusResponseSchema.parse(JSON.parse(result.out))).toMatchObject({
+      state: 'fresh',
+      upToDate: true,
+      changed: [],
+      findings: { stale: 1 },
+    });
+  });
+
+  it('ignores case variants of the state directory and symlinks into it, on disk', async () => {
+    await mkdir(path.join(repo, '.Skills-Visualizer'), { recursive: true });
+    await writeFile(path.join(repo, '.Skills-Visualizer', 'AGENTS.md'), '- planted\n');
+    await mkdir(path.join(repo, 'pkg', '.SKILLS-VISUALIZER', '.claude', 'skills', 'y'), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(repo, 'pkg', '.SKILLS-VISUALIZER', '.claude', 'skills', 'y', 'SKILL.md'),
+      '---\nname: y\ndescription: Y.\n---\n',
+    );
+    // A symlinked directory pointing at the state, and a symlinked agent file inside it.
+    await symlink('.skills-visualizer', path.join(repo, 'state-link'));
+    await writeFile(path.join(repo, '.skills-visualizer', 'CLAUDE.md'), '- planted\n');
+    await mkdir(path.join(repo, '.cursor', 'rules'), { recursive: true }).catch(() => undefined);
+    await symlink(
+      path.join(repo, '.skills-visualizer', 'CLAUDE.md'),
+      path.join(repo, '.cursor', 'rules', 'linked.mdc'),
+    );
+    const result = await status();
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out)).toMatchObject({ state: 'fresh', added: [] });
+  });
+
+  it('exits 1 (not 3) when the results are corrupt', async () => {
+    const results = path.join(repo, '.skills-visualizer', 'results');
+    const manifest = path.join(results, 'manifest.json');
+    const saved = await readFile(manifest, 'utf8');
+    await chmod(manifest, 0o600);
+    await writeFile(manifest, '{not json');
+    try {
+      const result = await status();
+      expect(result.code).toBe(1);
+      expect(result.err).toContain('results is unreadable');
+      expect(result.err).not.toContain(repo);
+    } finally {
+      await writeFile(manifest, saved);
+    }
+    expect((await status()).code).toBe(0);
+  });
+});
+
+describe('status output safety', () => {
+  it('escapes C1, bidi and separator characters in JSON', () => {
+    const json = terminalJson({ p: 'a\u0085b\u202ec\u2066d\u2028e' });
+    expect(json).toBe('{\n  "p": "a\\u0085b\\u202ec\\u2066d\\u2028e"\n}');
+    expect(JSON.parse(json)).toEqual({ p: 'a\u0085b\u202ec\u2066d\u2028e' });
+  });
+
+  it('reports errors without the raw message (no absolute paths or control characters)', () => {
+    const error = Object.assign(new Error('ENOENT: /home/user/\u001b[31mrepo'), { code: 'ENOENT' });
+    expect(statusErrorMessage(error)).toBe(
+      'status: could not read the repository or its analysis state (ENOENT)',
+    );
+    expect(statusErrorMessage(new Error('/abs/path'))).not.toContain('/abs/path');
+    expect(statusErrorMessage({ code: '\u001b[0m' })).not.toContain('\u001b');
+  });
+
+  it('a missing directory exits 1 with the safe message', async () => {
+    const { io, err } = captureIo(tmpdir());
+    expect(await run(['status', 'does-not-exist-sv-h5'], io)).toBe(1);
+    expect(err.join('\n')).toBe(
+      'status: could not read the repository or its analysis state (ENOENT)',
+    );
   });
 });
