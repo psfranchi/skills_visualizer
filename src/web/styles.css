@@ -34,7 +34,7 @@
   --node-fill: #ffffff;
   --node-fill-container: #f1f1f1;
   --node-stroke: #8f8f8f;
-  --node-detail: #b5b5b5;
+  --node-detail: #8a8a8a;
   --node-halo: var(--canvas);
   --edge: #7d7d7d;
   --edge-active: var(--accent);
@@ -48,7 +48,7 @@
   --severity-warning: #dc4a43;
   --severity-error: #a3191f;
   --severity-ink-info: #191919;
-  --severity-ink-warning: #ffffff;
+  --severity-ink-warning: #0b0b0b;
   --severity-ink-error: #ffffff;
   --motion: 300ms;
   --font-sans: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -87,7 +87,7 @@
   --node-fill: #1e1e1e;
   --node-fill-container: #151515;
   --node-stroke: #6e6e6e;
-  --node-detail: #555555;
+  --node-detail: #8f8f8f;
   --edge: #8a8a8a;
   --engine-cursor: #338ced;
   --engine-claude: #e76624;
@@ -709,12 +709,6 @@ button.link.small {
   stroke-linejoin: round;
 }
 
-.graph-canvas .kind-file .label,
-.graph-canvas .kind-script .label {
-  font-weight: 500;
-  font-size: 11px;
-}
-
 .graph-canvas .node:hover .shape {
   stroke: var(--text);
 }
@@ -812,24 +806,36 @@ button.link.small {
   opacity: 1;
 }
 
+/*
+ * Path to the nearest instruction: an accent overlay on top of the edge, so the edge keeps its
+ * evidence dash and confidence width / opacity. Dashes travel from the selected node toward the
+ * instruction (against the arrow), the inspector's reading order.
+ */
 @keyframes edge-flow {
   to {
-    stroke-dashoffset: -24;
+    stroke-dashoffset: 24;
   }
 }
 
-.edge.flow .edge-line,
-.legend-edge.flow .edge-line {
+.edge-flow {
+  display: none;
+  fill: none;
   stroke: var(--edge-active);
-  stroke-dasharray: 8 4;
-  stroke-width: 2.25;
-  opacity: 1;
+  stroke-width: 2.5;
+  stroke-dasharray: 4 8;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+
+.edge.flow .edge-flow,
+.legend-edge.flow .edge-flow {
+  display: inline;
   animation: edge-flow 0.9s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .edge.flow .edge-line,
-  .legend-edge.flow .edge-line {
+  .edge.flow .edge-flow,
+  .legend-edge.flow .edge-flow {
     animation: none;
   }
 }

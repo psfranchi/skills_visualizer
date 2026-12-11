@@ -80,6 +80,7 @@ function EdgeIcon({
         strokeDasharray={dash ?? undefined}
         style={{ opacity }}
       />
+      {className === 'flow' && <line className="edge-flow" x1="2" y1="5" x2="28" y2="5" />}
     </svg>
   );
 }
@@ -170,9 +171,9 @@ export function Legend() {
               <EdgeIcon {...weak} />
               <span>low confidence</span>
             </li>
-            <li title="Animated along the selected node's path to its nearest instruction file">
-              <EdgeIcon dash={null} width={2} opacity={1} className="flow" />
-              <span>load path</span>
+            <li title="Animated from the selected node toward the nearest instruction that loads it (explicit / derived load links only, never inferred)">
+              <EdgeIcon dash={null} width={1.75} opacity={0.9} className="flow" />
+              <span>path to nearest instruction</span>
             </li>
             <li
               className="muted"

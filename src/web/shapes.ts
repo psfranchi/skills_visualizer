@@ -312,3 +312,153 @@ export function canTweenPath(from: string | null, to: string): boolean {
   const count = (d: string) => d.match(/-?\d*\.?\d+(?:e[-+]?\d+)?/gi)?.length ?? 0;
   return count(from) === count(to);
 }
+
+export interface ShapeAnchor {
+  /** Where edges aim: the mark centre for compact kinds, the box centre otherwise. */
+  origin: Point;
+  /** Closed outline (box-centred coordinates) that edges stop at. */
+  polygon: Point[];
+}
+
+function arcPoints(cx: number, cy: number, r: number, from: number, to: number, steps = 8) {
+  const points: Point[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const a = from + ((to - from) * i) / steps;
+    points.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+  }
+  return points;
+}
+
+/** Polygonal approximation of the rendered outline (engine ring included for compact marks). */
+export function shapeAnchor(kind: NodeKind, w: number, h: number): ShapeAnchor {
+  const shape = KIND_SHAPE[kind];
+  const x0 = -w / 2;
+  const x1 = w / 2;
+  const y0 = -h / 2;
+  const y1 = h / 2;
+  if (COMPACT.has(shape)) {
+    const geo = nodeGeometry(kind, w, h);
+    const origin = { x: geo.ring.x, y: geo.ring.y };
+    return { origin, polygon: arcPoints(origin.x, origin.y, geo.ring.r + 1, 0, Math.PI * 2, 16) };
+  }
+  const origin = { x: 0, y: 0 };
+  switch (shape) {
+    case 'shield': {
+      const shoulder = y1 - Math.min(14, h * 0.3);
+      return {
+        origin,
+        polygon: [
+          { x: x0, y: y0 },
+          { x: x1, y: y0 },
+          { x: x1, y: shoulder },
+          { x: 0, y: y1 + 3 },
+          { x: x0, y: shoulder },
+        ],
+      };
+    }
+    case 'hexagon': {
+      const i = Math.min(14, h * 0.3);
+      return {
+        origin,
+        polygon: [
+          { x: x0, y: 0 },
+          { x: x0 + i, y: y0 },
+          { x: x1 - i, y: y0 },
+          { x: x1, y: 0 },
+          { x: x1 - i, y: y1 },
+          { x: x0 + i, y: y1 },
+        ],
+      };
+    }
+    case 'socket':
+    case 'plug': {
+      const left = x0 + (shape === 'plug' ? 8 : 0);
+      const r = (h - 6) / 2;
+      return {
+        origin,
+        polygon: [
+          ...arcPoints(x1 - r, 0, r, -Math.PI / 2, Math.PI / 2),
+          ...arcPoints(left + r, 0, r, Math.PI / 2, (Math.PI * 3) / 2),
+        ],
+      };
+    }
+    default:
+      return {
+        origin,
+        polygon: [
+          { x: x0, y: y0 },
+          { x: x1, y: y0 },
+          { x: x1, y: y1 },
+          { x: x0, y: y1 },
+        ],
+      };
+  }
+}
+
+/** First crossing of the ray origin → toward with the polygon; origin when none. */
+export function boundaryPoint(anchor: ShapeAnchor, toward: Point): Point {
+  const { origin, polygon } = anchor;
+  const dx = toward.x - origin.x;
+  const dy = toward.y - origin.y;
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < polygon.length; i++) {
+    const a = polygon[i] as Point;
+    const b = polygon[(i + 1) % polygon.length] as Point;
+    const ex = b.x - a.x;
+    const ey = b.y - a.y;
+    const denom = dx * ey - dy * ex;
+    if (Math.abs(denom) < 1e-9) continue;
+    const t = ((a.x - origin.x) * ey - (a.y - origin.y) * ex) / denom;
+    const u = ((a.x - origin.x) * dy - (a.y - origin.y) * dx) / denom;
+    if (t > 0 && u >= 0 && u <= 1 && t < best) best = t;
+  }
+  if (!Number.isFinite(best)) return origin;
+  return { x: origin.x + dx * best, y: origin.y + dy * best };
+}
+
+export interface PlacedNode {
+  kind: NodeKind;
+  box: { x: number; y: number; w: number; h: number };
+}
+
+function inBox(p: Point, box: PlacedNode['box']): boolean {
+  return Math.abs(p.x - box.x) <= box.w / 2 + 0.5 && Math.abs(p.y - box.y) <= box.h / 2 + 0.5;
+}
+
+function placedAnchor(node: PlacedNode): ShapeAnchor {
+  const local = shapeAnchor(node.kind, node.box.w, node.box.h);
+  const shift = (p: Point) => ({ x: p.x + node.box.x, y: p.y + node.box.y });
+  return { origin: shift(local.origin), polygon: local.polygon.map(shift) };
+}
+
+/**
+ * Re-anchors an edge route on the rendered shapes: drops route points inside either node box
+ * and starts / ends the route where it meets each outline (so edges touch a file dot or a
+ * subagent circle, not the empty part of its layout box). With no points, draws a straight
+ * line between the two shapes (drag preview).
+ */
+export function clipRoute(
+  points: readonly Point[],
+  source: PlacedNode,
+  target: PlacedNode,
+): Point[] {
+  const a = placedAnchor(source);
+  const b = placedAnchor(target);
+  let start = 0;
+  while (start < points.length && inBox(points[start] as Point, source.box)) start++;
+  let end = points.length;
+  while (end > start && inBox(points[end - 1] as Point, target.box)) end--;
+  const middle = points.slice(start, end);
+  const first = middle[0] ?? b.origin;
+  const last = middle[middle.length - 1] ?? a.origin;
+  return [boundaryPoint(a, first), ...middle, boundaryPoint(b, last)];
+}
+
+/** `translate(x,y)` of an SVG transform attribute, or null. */
+export function parseTranslate(transform: string | null): Point | null {
+  const match = transform?.match(/translate\(\s*(-?[\d.e+-]+)[ ,]+(-?[\d.e+-]+)\s*\)/i);
+  if (!match) return null;
+  const x = Number(match[1]);
+  const y = Number(match[2]);
+  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+}

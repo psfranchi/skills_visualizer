@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { NODE_KINDS } from '../core';
 import {
+  boundaryPoint,
   canTweenPath,
+  clipRoute,
   KIND_SHAPE,
   nodeCaption,
   nodeGeometry,
+  parseTranslate,
   polylineMidpoint,
   ruleBorder,
+  shapeAnchor,
   shapePaths,
   truncateLabel,
 } from './shapes';
@@ -132,5 +136,60 @@ describe('canTweenPath', () => {
     expect(canTweenPath(null, 'M0,0L1,1')).toBe(false);
     expect(canTweenPath('M0,0L1,1', 'M5,5L-2.5,3')).toBe(true);
     expect(canTweenPath('M0,0L1,1', 'M0,0L1,1L2,2')).toBe(false);
+  });
+});
+
+describe('shape anchoring', () => {
+  it('finds the outline along a ray (box shapes hit the box edge)', () => {
+    const anchor = shapeAnchor('instruction', 100, 50);
+    expect(boundaryPoint(anchor, { x: 200, y: 0 })).toEqual({ x: 50, y: 0 });
+    expect(boundaryPoint(anchor, { x: 0, y: -300 })).toEqual({ x: 0, y: -25 });
+  });
+
+  it('anchors compact marks on the ring around the mark, not on the layout box', () => {
+    const anchor = shapeAnchor('file', 160, 50);
+    const geo = nodeGeometry('file', 160, 50);
+    expect(anchor.origin).toEqual({ x: geo.ring.x, y: geo.ring.y });
+    const hit = boundaryPoint(anchor, { x: geo.ring.x, y: -500 });
+    expect(hit.x).toBeCloseTo(geo.ring.x, 5);
+    expect(Math.abs(hit.y)).toBeGreaterThan(geo.ring.r);
+    expect(Math.abs(hit.y)).toBeLessThan(geo.ring.r + 2);
+  });
+
+  it('clips a layout route to the rendered shapes and drops points inside the boxes', () => {
+    const source = { kind: 'file' as const, box: { x: 0, y: 0, w: 160, h: 50 } };
+    const target = { kind: 'instruction' as const, box: { x: 0, y: 200, w: 120, h: 50 } };
+    const route = clipRoute(
+      [
+        { x: 0, y: 25 },
+        { x: 0, y: 20 },
+        { x: -40, y: 100 },
+        { x: 0, y: 175 },
+      ],
+      source,
+      target,
+    );
+    expect(route).toHaveLength(3);
+    const ring = nodeGeometry('file', 160, 50).ring;
+    const start = route[0] as { x: number; y: number };
+    expect(Math.hypot(start.x - ring.x, start.y - ring.y)).toBeCloseTo(ring.r + 1, 0);
+    expect(route[1]).toEqual({ x: -40, y: 100 });
+    expect((route[2] as { y: number }).y).toBeCloseTo(175, 5);
+  });
+
+  it('draws a straight clipped line when no route is given (drag)', () => {
+    const a = { kind: 'skill' as const, box: { x: 0, y: 0, w: 120, h: 50 } };
+    const b = { kind: 'skill' as const, box: { x: 300, y: 0, w: 120, h: 50 } };
+    expect(clipRoute([], a, b)).toEqual([
+      { x: 60, y: 0 },
+      { x: 240, y: 0 },
+    ]);
+  });
+
+  it('parses translate transforms', () => {
+    expect(parseTranslate('translate(12.5,-3)')).toEqual({ x: 12.5, y: -3 });
+    expect(parseTranslate('translate(4 5)')).toEqual({ x: 4, y: 5 });
+    expect(parseTranslate(null)).toBeNull();
+    expect(parseTranslate('scale(2)')).toBeNull();
   });
 });
