@@ -200,6 +200,43 @@ export const ContextResponseSchema = z.object({
   notes: z.array(Note).max(100),
 });
 
+/** A client's aggregate over every computed stack (`none`: in no stack of that client). */
+export const CONTEXT_MATRIX_LOADS = [...CONTEXT_LOADS, 'none'] as const;
+
+export const ContextMatrixCellSchema = z.object({
+  /** Strongest load over all directories: always > conditional > excluded > none. */
+  load: z.enum(CONTEXT_MATRIX_LOADS),
+  /** Some layer at that load is documented (always false for `none`). */
+  verified: z.boolean(),
+  /** Directories (of the response's `dirs`) whose stack loads the file always or conditionally. */
+  dirs: Count,
+  /** First note of an unverified layer at that load, when none is verified. */
+  note: Note.optional(),
+});
+
+export const ContextMatrixRowSchema = z.object({
+  path: RepoPathStringSchema,
+  nodeId: NodeId.optional(),
+  kind: z.enum(CONTEXT_LAYER_KINDS),
+  /** File size from the listing (or a read); absent when unknown. */
+  bytes: Count.optional(),
+  cells: z.object({
+    claude: ContextMatrixCellSchema,
+    codex: ContextMatrixCellSchema,
+    cursor: ContextMatrixCellSchema,
+  }),
+});
+
+/** `GET /api/context/matrix`: which client loads which agent file, over every stack directory. */
+export const ContextMatrixResponseSchema = z.object({
+  schemaVersion: SchemaVersion,
+  /** Directories whose stacks were computed (`contextDirs`), sorted. */
+  dirs: z.array(RepoDirStringSchema).max(MAX_LIST_ENTRIES),
+  rows: z.array(ContextMatrixRowSchema).max(MAX_LIST_ENTRIES),
+  /** Whether the relative order of each client's layers is documented. */
+  orderVerified: z.object({ claude: z.boolean(), codex: z.boolean(), cursor: z.boolean() }),
+});
+
 export const PairSchema = z.object({
   id: SafeId,
   a: NodeId,
@@ -520,6 +557,10 @@ export type ContextResponse = z.infer<typeof ContextResponseSchema>;
 export type ContextLayerKind = (typeof CONTEXT_LAYER_KINDS)[number];
 export type ContextActivation = (typeof CONTEXT_ACTIVATIONS)[number];
 export type ContextLoad = (typeof CONTEXT_LOADS)[number];
+export type ContextMatrixLoad = (typeof CONTEXT_MATRIX_LOADS)[number];
+export type ContextMatrixCell = z.infer<typeof ContextMatrixCellSchema>;
+export type ContextMatrixRow = z.infer<typeof ContextMatrixRowSchema>;
+export type ContextMatrixResponse = z.infer<typeof ContextMatrixResponseSchema>;
 export type Pair = z.infer<typeof PairSchema>;
 export type PacketPart = z.infer<typeof PacketPartSchema>;
 export type PacketIndex = z.infer<typeof PacketIndexSchema>;

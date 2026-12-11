@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
   type AcceptedFinding,
+  ContextMatrixResponseSchema,
   ContextResponseSchema,
   FindingsResponseSchema,
 } from '../analysis/schema';
@@ -248,6 +249,19 @@ describe('API routes', () => {
       ['CLAUDE.md', 'instruction', true],
       ['AGENTS.md', 'import', false],
     ]);
+  });
+
+  it('GET /api/context/matrix lists which client loads each agent file, never secrets', async () => {
+    const res = await get(app, '/api/context/matrix');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(LEAK_MARKER);
+    const body = ContextMatrixResponseSchema.parse(JSON.parse(text));
+    expect(body.rows.some((r) => isSecretBearingPath(r.path))).toBe(false);
+    const agents = body.rows.find((r) => r.path === 'AGENTS.md');
+    expect(agents?.cells.cursor).toMatchObject({ load: 'always', verified: true });
+    expect(agents?.bytes).toBeGreaterThan(0);
+    expect(body.dirs[0]).toBe('.');
   });
 
   it.each([

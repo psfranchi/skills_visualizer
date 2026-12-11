@@ -3,12 +3,14 @@ import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { validator } from 'hono/validator';
 import { z } from 'zod';
+import { contextMatrix } from '../analysis/context-matrix';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
 import { nodeBadges, servedFindings, withAnnotations } from '../analysis/merge';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
   CLIENTS,
+  type ContextMatrixResponse,
   type ContextResponse,
   type FindingsResponse,
 } from '../analysis/schema';
@@ -283,6 +285,12 @@ function createApiApp(services: Services, authToken: string | undefined) {
       // source; secret-bearing paths are never read or listed (see context-stack.ts).
       const inputs = await contextInputs(await services.graph(), services.source());
       const body: ContextResponse = await effectiveContext(inputs, { client: query.client, dir });
+      return c.json(body);
+    })
+    .get('/context/matrix', async (c) => {
+      // Same reads as /api/context, over every stack directory; plus listed sizes of the layers.
+      const inputs = await contextInputs(await services.graph(), services.source());
+      const body: ContextMatrixResponse = await contextMatrix(inputs);
       return c.json(body);
     })
     .get('/view-state', async (c) => c.json(await services.getView()))
