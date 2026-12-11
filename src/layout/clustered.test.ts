@@ -1,0 +1,108 @@
+import { describe, expect, it } from 'vitest';
+import type { NodeKind } from '../core';
+import { CLUSTER_HEADER, gridColumns, layoutClustered } from './clustered';
+import { buildClusterTree, type ClusterNode } from './clusters';
+import type { Box } from './dagre';
+
+function node(kind: NodeKind, path: string): ClusterNode & { id: string; name: string } {
+  return { id: path, kind, name: path.split('/').pop() ?? path, attributes: { path } };
+}
+
+const nodes = [
+  node('instruction', 'AGENTS.md'),
+  ...Array.from({ length: 12 }, (_, i) => node('agent', `.claude/agents/a${i}.md`)),
+  node('file', 'docs/a.md'),
+  node('file', 'docs/b.md'),
+  node('file', 'docs/c.md'),
+];
+const edges = [
+  { id: 'e1', source: 'docs/a.md', target: 'docs/b.md' },
+  { id: 'e2', source: 'AGENTS.md', target: 'docs/c.md' },
+  { id: 'loop', source: 'docs/a.md', target: 'docs/a.md' },
+];
+const graph = { nodes, edges };
+const tree = buildClusterTree(nodes);
+
+function inside(inner: Box, outer: Box): boolean {
+  return (
+    inner.x - inner.w / 2 >= outer.x - outer.w / 2 - 0.5 &&
+    inner.x + inner.w / 2 <= outer.x + outer.w / 2 + 0.5 &&
+    inner.y - inner.h / 2 >= outer.y - outer.h / 2 - 0.5 &&
+    inner.y + inner.h / 2 <= outer.y + outer.h / 2 + 0.5
+  );
+}
+
+function overlap(a: Box, b: Box): boolean {
+  return Math.abs(a.x - b.x) * 2 < a.w + b.w - 0.5 && Math.abs(a.y - b.y) * 2 < a.h + b.h - 0.5;
+}
+
+describe('gridColumns', () => {
+  it('picks a landscape grid for many equal items', () => {
+    const cols = gridColumns(Array.from({ length: 12 }, () => ({ w: 150, h: 50 })));
+    expect(cols).toBeGreaterThanOrEqual(3);
+    expect(cols).toBeLessThan(12);
+  });
+});
+
+describe('layoutClustered', () => {
+  const result = layoutClustered(graph, tree);
+
+  it('places members inside their cluster, below the header, without overlaps', () => {
+    const agents = result.clusters['cluster:.claude/agents'];
+    expect(agents).toBeDefined();
+    for (const n of nodes.filter((n) => n.id.startsWith('.claude'))) {
+      const box = result.nodes[n.id] as Box;
+      expect(inside(box, agents as Box)).toBe(true);
+      expect(box.y - box.h / 2).toBeGreaterThanOrEqual(
+        (agents as Box).y - (agents as Box).h / 2 + CLUSTER_HEADER - 0.5,
+      );
+    }
+    const all = Object.values(result.nodes);
+    for (let i = 0; i < all.length; i++) {
+      for (let j = i + 1; j < all.length; j++)
+        expect(overlap(all[i] as Box, all[j] as Box)).toBe(false);
+    }
+    expect(overlap(result.clusters['cluster:docs'] as Box, agents as Box)).toBe(false);
+  });
+
+  it('lays unconnected members out as a wide grid, not one tall column', () => {
+    const agents = result.clusters['cluster:.claude/agents'] as Box;
+    expect(agents.w).toBeGreaterThan(agents.h);
+  });
+
+  it('routes every visible edge, including self-loops and cross-cluster edges', () => {
+    expect(Object.keys(result.edges).sort()).toEqual(['e1', 'e2', 'loop']);
+    expect(result.edges.e2?.points).toHaveLength(2);
+  });
+
+  it('collapses a cluster into one box; its edges end there and inner edges hide', () => {
+    const collapsed = layoutClustered(graph, tree, { collapsed: new Set(['cluster:docs']) });
+    const docs = collapsed.clusters['cluster:docs'] as Box & { collapsed: boolean };
+    expect(docs.collapsed).toBe(true);
+    expect(collapsed.nodes['docs/a.md']).toBeUndefined();
+    expect(collapsed.hiddenIn['docs/a.md']).toBe('cluster:docs');
+    expect(collapsed.edges.e1).toBeUndefined();
+    expect(collapsed.edges.loop).toBeUndefined();
+    const route = collapsed.edges.e2?.points ?? [];
+    const end = route[route.length - 1];
+    expect(end && Math.abs(end.x - docs.x) <= docs.w / 2 + 0.5).toBe(true);
+  });
+
+  it('keeps pins and grows the cluster around a dragged member', () => {
+    const pinned = { 'docs/c.md': { x: 5000, y: 4000 } };
+    const moved = layoutClustered(graph, tree, { pinned });
+    expect(moved.nodes['docs/c.md']).toMatchObject({ x: 5000, y: 4000 });
+    expect(inside(moved.nodes['docs/c.md'] as Box, moved.clusters['cluster:docs'] as Box)).toBe(
+      true,
+    );
+    expect(moved.edges.e2?.points).toHaveLength(2);
+  });
+
+  it('honours visible ids and is deterministic', () => {
+    const visibleIds = new Set(['AGENTS.md', 'docs/a.md', 'docs/b.md']);
+    const small = buildClusterTree(nodes.filter((n) => visibleIds.has(n.id)));
+    const a = layoutClustered(graph, small, { visibleIds });
+    expect(Object.keys(a.nodes).sort()).toEqual([...visibleIds].sort());
+    expect(layoutClustered(graph, small, { visibleIds })).toEqual(a);
+  });
+});
