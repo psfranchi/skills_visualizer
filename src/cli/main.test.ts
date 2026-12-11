@@ -9,6 +9,7 @@ import { materializeFixture } from '../test-support/fixtures';
 import {
   type CliIo,
   parseAnalyzePrepareArgs,
+  parseAnalyzeSubmitArgs,
   parseCommand,
   parseContextArgs,
   parseScanArgs,
@@ -179,9 +180,10 @@ describe('analyze prepare command', () => {
     ]);
     // One published generation, no staging or retired directories left behind.
     const entries = (await readdir(state)).sort();
-    expect(entries).toHaveLength(3);
-    expect(entries.slice(0, 2)).toEqual(['.gitignore', 'packet']);
-    expect(entries[2]).toMatch(/^packet-gen-[0-9a-f-]{36}$/);
+    expect(entries).toHaveLength(4);
+    expect(entries.slice(0, 3)).toEqual(['.gitignore', 'findings', 'packet']);
+    expect(entries[3]).toMatch(/^packet-gen-[0-9a-f-]{36}$/);
+    expect(await readdir(path.join(state, 'findings'))).toEqual(['inbox']);
     const written = JSON.parse(await readFile(path.join(state, 'packet', 'graph.json'), 'utf8'));
     expect(written.schemaVersion).toBe(1);
     expect(JSON.stringify(written)).not.toContain('frontmatter');
@@ -208,8 +210,10 @@ describe('analyze prepare command', () => {
     const index = PacketIndexSchema.parse(
       JSON.parse(await readFile(path.join(state, 'packet', 'index.json'), 'utf8')),
     );
+    // A legacy plain `results/` directory counts as the live results generation.
+    await mkdir(path.join(state, 'results'), { mode: 0o700 });
     await writeFile(
-      path.join(state, 'manifest.json'),
+      path.join(state, 'results', 'manifest.json'),
       JSON.stringify({
         schemaVersion: 1,
         toolVersion: TOOL_VERSION,
@@ -237,7 +241,7 @@ describe('analyze prepare command', () => {
       'index.json',
       'part-000.md',
     ]);
-    await rm(path.join(state, 'manifest.json'));
+    await rm(path.join(state, 'results'), { recursive: true });
   });
 
   it('refuses a symlinked state directory and reports usage errors', async () => {
@@ -265,7 +269,8 @@ describe('analyze prepare command', () => {
     }
     const usage = captureIo(repo);
     expect(await run(['analyze'], usage.io)).toBe(2);
-    expect(await run(['analyze', 'submit', 'x.json'], usage.io)).toBe(2);
+    expect(await run(['analyze', 'bogus'], usage.io)).toBe(2);
+    expect(await run(['analyze', 'submit'], usage.io)).toBe(2);
     expect(usage.err.join('')).toContain('Usage:');
   });
 });
@@ -277,13 +282,15 @@ describe('analyze prepare --changed-only manifest reading', () => {
     try {
       expect(await run(['analyze', 'prepare'], captureIo(repo).io)).toBe(0);
       const state = path.join(repo, '.skills-visualizer');
+      const results = path.join(state, 'results');
+      await mkdir(results, { mode: 0o700 });
       await writeFile(path.join(outside, 'manifest.json'), '{}');
-      await symlink(path.join(outside, 'manifest.json'), path.join(state, 'manifest.json'));
+      await symlink(path.join(outside, 'manifest.json'), path.join(results, 'manifest.json'));
       const linked = captureIo(repo);
       expect(await run(['analyze', 'prepare', '--changed-only'], linked.io)).toBe(0);
       expect(linked.err.join('')).toContain('no previous analysis');
-      await rm(path.join(state, 'manifest.json'));
-      await writeFile(path.join(state, 'manifest.json'), ' '.repeat(16 * 1024 * 1024 + 1));
+      await rm(path.join(results, 'manifest.json'));
+      await writeFile(path.join(results, 'manifest.json'), ' '.repeat(16 * 1024 * 1024 + 1));
       const big = captureIo(repo);
       expect(await run(['analyze', 'prepare', '--changed-only'], big.io)).toBe(0);
       expect(big.err.join('')).toContain('no previous analysis');
@@ -358,5 +365,140 @@ describe('TOOL_VERSION', () => {
       await readFile(new URL('../../package.json', import.meta.url), 'utf8'),
     ) as { version: string };
     expect(TOOL_VERSION).toBe(pkg.version);
+  });
+});
+
+describe('parseAnalyzeSubmitArgs', () => {
+  it.each([
+    [['f.json'], { file: 'f.json', dir: '.' }],
+    [['-', 'repo', '--json'], { file: '-', dir: 'repo' }],
+    [[], null],
+    [['a', 'b', 'c'], null],
+    [['f.json', '--bogus'], null],
+    [['f.json', '-'], null],
+  ] as const)('%j', (args, expected) => {
+    expect(parseAnalyzeSubmitArgs(args)).toEqual(expected);
+  });
+});
+
+describe('analyze submit command', () => {
+  let repo = '';
+
+  beforeAll(async () => {
+    repo = await materializeFixture('conflicts-basic');
+  });
+
+  afterAll(async () => {
+    await rm(repo, { recursive: true, force: true });
+  });
+
+  async function inbox(runId: string, extra: Record<string, unknown> = {}) {
+    const state = path.join(repo, '.skills-visualizer');
+    const index = PacketIndexSchema.parse(
+      JSON.parse(await readFile(path.join(state, 'packet', 'index.json'), 'utf8')),
+    );
+    const hash = (p: string) => index.inventory.find((e) => e.path === p)?.contentHash;
+    return {
+      schemaVersion: 1,
+      packetId: index.packetId,
+      runId,
+      producedBy: { client: 'claude', model: 'self-reported' },
+      coverage: { partsRead: index.parts.map((p) => p.n) },
+      findings: [
+        {
+          kind: 'contradiction',
+          severity: 'error',
+          title: 'npm vs pnpm',
+          rationale: 'CLAUDE.md says always npm; AGENTS.md says never npm.',
+          clients: ['claude', 'codex'],
+          rubricRefs: ['cross-client/contradictory-directives@1'],
+          citations: [
+            {
+              path: 'CLAUDE.md',
+              contentHash: hash('CLAUDE.md'),
+              quote: 'Always use npm to install dependencies and to run scripts.',
+              role: 'a',
+            },
+            {
+              path: 'AGENTS.md',
+              contentHash: hash('AGENTS.md'),
+              quote: 'Never use npm, use pnpm for every install and script.',
+              role: 'b',
+            },
+          ],
+          confidence: 0.9,
+        },
+        { kind: 'nonsense' },
+      ],
+      ...extra,
+    };
+  }
+
+  it('validates, merges and prints a summary; scan output never gains annotation edges', async () => {
+    expect(await run(['analyze', 'prepare'], captureIo(repo).io)).toBe(0);
+    // `analyze prepare` created the private inbox.
+    const dir = path.join(repo, '.skills-visualizer', 'findings', 'inbox');
+    await writeFile(path.join(dir, 'run-1.json'), JSON.stringify(await inbox('run-1')));
+    const { io, out, err } = captureIo(repo);
+    expect(
+      await run(['analyze', 'submit', '.skills-visualizer/findings/inbox/run-1.json'], io),
+    ).toBe(0);
+    const summary = JSON.parse(out.join(''));
+    expect(summary).toMatchObject({
+      runId: 'run-1',
+      attempt: 1,
+      accepted: 1,
+      added: 1,
+      rejected: [{ index: 1, reason: 'invalid-finding' }],
+      carriedForward: 0,
+      total: 1,
+    });
+    expect(err.join('')).toContain('resubmit once');
+    expect(out.join('') + err.join('')).not.toContain(path.dirname(repo));
+
+    // Next --changed-only run: every covered, unchanged file is omitted.
+    const changed = captureIo(repo);
+    expect(await run(['analyze', 'prepare', '--changed-only'], changed.io)).toBe(0);
+    expect(JSON.parse(changed.out.join('')).parts).toHaveLength(1);
+
+    const scanned = captureIo(repo);
+    expect(await run(['scan', '.'], scanned.io)).toBe(0);
+    const graph = AgentGraphSchema.parse(JSON.parse(scanned.out.join('')));
+    expect(
+      graph.edges.filter((e) => e.relation === 'annotation' || e.linkKind === 'ai-finding'),
+    ).toEqual([]);
+    expect(graph.nodes.some((n) => n.source?.path.startsWith('.skills-visualizer'))).toBe(false);
+  });
+
+  it('reads stdin with `-` and rejects whole runs with exit 1', async () => {
+    expect(await run(['analyze', 'prepare'], captureIo(repo).io)).toBe(0);
+    const piped = (text: string): CliIo['stdin'] =>
+      async function* () {
+        yield new TextEncoder().encode(text);
+      };
+    const ok = captureIo(repo);
+    ok.io.stdin = piped(JSON.stringify(await inbox('run-stdin')));
+    expect(await run(['analyze', 'submit', '-'], ok.io)).toBe(0);
+    expect(JSON.parse(ok.out.join('')).accepted).toBe(1);
+
+    const cases: [string, string][] = [
+      ['{not json', 'invalid-json'],
+      [JSON.stringify(await inbox('run-x', { packetId: 'f'.repeat(64) })), 'packet-mismatch'],
+      [' '.repeat(4 * 1024 * 1024 + 1), 'too-large'],
+    ];
+    for (const [text, reason] of cases) {
+      const bad = captureIo(repo);
+      bad.io.stdin = piped(text);
+      expect(await run(['analyze', 'submit', '-'], bad.io)).toBe(1);
+      expect(JSON.parse(bad.out.join(''))).toEqual({
+        rejectedRun: { reason, detail: expect.any(String) },
+      });
+    }
+    const big = path.join(repo, 'big.json');
+    await writeFile(big, ' '.repeat(4 * 1024 * 1024 + 1));
+    const file = captureIo(repo);
+    expect(await run(['analyze', 'submit', 'big.json'], file.io)).toBe(1);
+    expect(JSON.parse(file.out.join('')).rejectedRun.reason).toBe('too-large');
+    await rm(big);
   });
 });
