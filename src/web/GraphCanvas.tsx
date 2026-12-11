@@ -27,7 +27,9 @@ export type CameraTarget =
   | { type: 'view'; view: Viewport }
   /** Zoom to scale `k` around the current centre. */
   | { type: 'scale'; k: number }
-  | { type: 'node'; id: string };
+  | { type: 'node'; id: string }
+  /** Fit these nodes (e.g. the nodes a finding cites). */
+  | { type: 'nodes'; ids: readonly string[] };
 
 export interface Camera {
   /** Changing the token moves the camera to `target`. */
@@ -85,6 +87,7 @@ export function GraphCanvas({
   onPin,
   onToggleCluster,
   onNodeAction,
+  onSelectFinding,
   ...input
 }: GraphCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -181,7 +184,7 @@ export function GraphCanvas({
       setHover(anchorFor(id, element, false));
     }, HOVER_OPEN_MS);
   };
-  const callbacks = useRef<RenderCallbacks>({ onSelect, onPin });
+  const callbacks = useRef<RenderCallbacks>({ onSelect, onPin, onSelectFinding });
   callbacks.current = {
     onSelect,
     onPin,
@@ -191,6 +194,7 @@ export function GraphCanvas({
     onToggleCluster,
     onFocusCluster,
     onNodeAction,
+    onSelectFinding,
   };
 
   useEffect(() => {
@@ -255,6 +259,11 @@ export function GraphCanvas({
     pinnedIds,
     diagnosticCounts,
     ringSegments,
+    annotations,
+    selectedFindingId,
+    findingBadges,
+    staleNodeIds,
+    lensOutIds,
   } = input;
   useEffect(() => {
     if (!rootRef.current) return;
@@ -274,10 +283,20 @@ export function GraphCanvas({
         pinnedIds,
         diagnosticCounts,
         ringSegments,
+        annotations,
+        selectedFindingId,
+        findingBadges,
+        staleNodeIds,
+        lensOutIds,
       },
       callbacks,
     );
   }, [
+    annotations,
+    selectedFindingId,
+    findingBadges,
+    staleNodeIds,
+    lensOutIds,
     nodes,
     edges,
     layout,
@@ -353,6 +372,25 @@ export function GraphCanvas({
       });
       return;
     }
+    if (target.type === 'nodes') {
+      const boxes = target.ids.flatMap((id) => {
+        const owner = layout.hiddenIn[id];
+        const box = owner === undefined ? layout.nodes[id] : layout.clusters[owner];
+        return box ? [box] : [];
+      });
+      if (boxes.length === 0) return;
+      const x0 = Math.min(...boxes.map((b) => b.x - b.w / 2));
+      const x1 = Math.max(...boxes.map((b) => b.x + b.w / 2));
+      const y0 = Math.min(...boxes.map((b) => b.y - b.h / 2));
+      const y1 = Math.max(...boxes.map((b) => b.y + b.h / 2));
+      const fit = fitTransform({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, width, height);
+      // Never closer than a node focus, never farther than the overview.
+      const k = Math.min(fit.k, NODE_FOCUS_SCALE);
+      const cx = (x0 + x1) / 2;
+      const cy = (y0 + y1) / 2;
+      moveTo(zoomIdentity.translate(width / 2 - cx * k, height / 2 - cy * k).scale(k));
+      return;
+    }
     if (target.type === 'node') {
       const owner = layout.hiddenIn[target.id];
       const box = owner === undefined ? layout.nodes[target.id] : layout.clusters[owner];
@@ -412,6 +450,19 @@ export function GraphCanvas({
         aria-label="Agent configuration graph. Tab to the graph, arrow keys move between clusters and nodes, Enter selects a node or toggles a cluster."
       >
         <defs>
+          {findingBadges && (
+            // Only with annotations on: without them the canvas is exactly the pre-H4 one.
+            <pattern
+              id="stale-hatch"
+              className="stale-hatch"
+              width="6"
+              height="6"
+              patternUnits="userSpaceOnUse"
+              patternTransform="rotate(45)"
+            >
+              <line x1="0" y1="0" x2="0" y2="6" />
+            </pattern>
+          )}
           {(['arrow', 'arrow-incident', 'arrow-flow'] as const).map((id) => (
             <marker
               key={id}

@@ -162,7 +162,20 @@ type FileState =
   | { status: 'error'; message: string }
   | { status: 'ok'; file: FileResponse };
 
-function SourceView({ focus }: { focus: SourceLocation }) {
+/**
+ * A repo file with `focus`'s range highlighted (scrolled into view). `staleText` replaces the
+ * default note when the file's bytes no longer match the focus hash.
+ */
+export function SourceView({
+  focus,
+  staleText = 'file changed since scan — rescan',
+  preferSource = false,
+}: {
+  focus: SourceLocation;
+  staleText?: string;
+  /** Open in source mode (the highlight only shows there), not the rich preview. */
+  preferSource?: boolean;
+}) {
   const [state, setState] = useState<FileState>({ status: 'loading' });
   const [mode, setMode] = useState<DocViewMode>('source');
   const preRef = useRef<HTMLPreElement>(null);
@@ -185,7 +198,9 @@ function SourceView({ focus }: { focus: SourceLocation }) {
       (file) => {
         if (cancelled) return;
         setState({ status: 'ok', file });
-        setMode(initialDocViewMode(canRichMarkdownPreview(focus.path, file)));
+        setMode(
+          preferSource ? 'source' : initialDocViewMode(canRichMarkdownPreview(focus.path, file)),
+        );
       },
       (error: unknown) =>
         !cancelled &&
@@ -208,9 +223,7 @@ function SourceView({ focus }: { focus: SourceLocation }) {
     <div className="source">
       <div className="source-header">
         <code>{location(focus)}</code>
-        {display.kind === 'stale' && (
-          <span className="error"> — file changed since scan — rescan</span>
-        )}
+        {display.kind === 'stale' && <span className="error"> — {staleText}</span>}
         {display.kind === 'redacted' && (
           <span className="muted"> — secrets redacted; rich preview disabled</span>
         )}

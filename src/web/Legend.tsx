@@ -133,7 +133,47 @@ function ClientRingIcon({ states }: { states: readonly RingState[] }) {
  * theme),
  * docked under the canvas so it never covers nodes. Collapsible; the state is remembered.
  */
-export function Legend() {
+/** AI annotation key (H4), shown only while the annotation layer is on. */
+function AnnotationLegend() {
+  return (
+    <section className="legend-group legend-ai">
+      <h2>AI annotation (host model)</h2>
+      <ul>
+        <li title="A host-model finding between the files it cites: dotted, in the severity colour, with an AI mark. Unverified judgement; only the quotes were checked.">
+          <svg
+            className="legend-annotation severity-warning"
+            width="34"
+            height="16"
+            aria-hidden="true"
+          >
+            <path className="annotation-line" d="M2,12 Q17,0 32,12" />
+            <circle cx="17" cy="6" r="5.5" />
+            <text x="17" y="6" dy="0.35em" textAnchor="middle">
+              AI
+            </text>
+          </svg>
+          <span>finding between files</span>
+        </li>
+        <li title="Findings on a node: AI, the worst severity glyph and the count">
+          <span className="legend-badge severity-error">AI × 2</span>
+          <span>findings on a file</span>
+        </li>
+        <li title="Hatched: the file changed or is new since the last analysis; stale findings are drawn faded with a broken line">
+          <span className="stale-swatch" aria-hidden="true" />
+          <span>changed since analysis</span>
+        </li>
+        <li title="With a client lens, files that client does not read are faded">
+          <svg className="legend-lens" width="26" height="16" aria-hidden="true">
+            <rect x="1" y="1" width="24" height="14" rx="3" />
+          </svg>
+          <span>not read by the lens client</span>
+        </li>
+      </ul>
+    </section>
+  );
+}
+
+export function Legend({ annotations = false }: { annotations?: boolean }) {
   const weak = edgeStyle({ evidence: 'explicit', confidence: 0.3 });
   return (
     <details
@@ -143,6 +183,7 @@ export function Legend() {
     >
       <summary>Legend</summary>
       <div className="legend-body">
+        {annotations && <AnnotationLegend />}
         <section className="legend-group">
           <h2>Shape = kind</h2>
           <ul>

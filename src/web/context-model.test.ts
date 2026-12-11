@@ -10,6 +10,7 @@ import {
   conflictArcs,
   contextDirChoices,
   dirOfPath,
+  findingArcs,
   formatTokens,
   groupLayers,
   layoutStack,
@@ -369,5 +370,55 @@ describe('summary and helpers', () => {
     ).toEqual(['.', 'packages/api', 'src', 'src/web']);
     expect(dirOfPath('AGENTS.md')).toBe('.');
     expect(dirOfPath('a/b/c.md')).toBe('a/b');
+  });
+});
+
+describe('AI finding arcs (H4)', () => {
+  const r = response('cursor', [
+    layer('AGENTS.md'),
+    layer('.cursor/rules/house.mdc', { kind: 'rule', activation: 'always-apply' }),
+  ]);
+  const out = layoutStack(r, () => 500);
+  const cite = (path: string, role: 'a' | 'b' | 'context') => ({
+    path,
+    contentHash: 'a'.repeat(64),
+    quote: 'q',
+    role,
+    nodeId: `n:${path}`,
+    start: { offset: 0, line: 1, column: 1 },
+    end: { offset: 1, line: 1, column: 2 },
+  });
+
+  it('joins the cited layers that are both in the stack; others are skipped', () => {
+    const arcs = findingArcs(
+      [
+        {
+          id: 'f'.repeat(64),
+          severity: 'warning',
+          title: 'dup',
+          state: 'stale',
+          citations: [
+            cite('.cursor/rules/house.mdc', 'b'),
+            cite('AGENTS.md', 'a'),
+            cite('x.md', 'context'),
+          ],
+        },
+        {
+          id: 'e'.repeat(64),
+          severity: 'info',
+          title: 'single',
+          state: 'current',
+          citations: [cite('AGENTS.md', 'a')],
+        },
+      ],
+      out,
+    );
+    expect(arcs).toHaveLength(1);
+    expect(arcs[0]).toMatchObject({ a: 'AGENTS.md', b: '.cursor/rules/house.mdc', stale: true });
+    expect(arcs[0]?.ya).toBeLessThan(arcs[0]?.yb ?? 0);
+  });
+
+  it('bows AI arcs wider than deterministic ones', () => {
+    expect(arcPath(60, 10, 40, 60, 34)).not.toBe(arcPath(60, 10, 40, 60));
   });
 });

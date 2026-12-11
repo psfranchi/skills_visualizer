@@ -1,5 +1,7 @@
+import { CLIENTS } from '../analysis/schema';
 import { NODE_KINDS, type NodeKind, SEVERITIES, type Severity } from '../core';
-import { ENGINE_FILTERS, ENGINE_LABELS, type EngineFilter, type Filters } from './model';
+import { CLIENT_LABELS } from './context-model';
+import { ENGINE_FILTERS, ENGINE_LABELS, type EngineFilter, type Filters, type Lens } from './model';
 import { nextThemePreference, THEME_LABELS, type ThemePreference } from './theme';
 import { MAX_FIELD_CHARS, VIEW_LABELS, VIEWS, type View } from './url-state';
 
@@ -19,6 +21,15 @@ interface ToolbarProps {
   onOpenPalette(): void;
   theme: ThemePreference;
   onCycleTheme(): void;
+  /** AI annotation layer (H4): off by default. */
+  annotations: boolean;
+  onAnnotations(on: boolean): void;
+  /** Stored findings (shown on the toggle), null while unknown. */
+  findingCount: number | null;
+  lens: Lens;
+  onLens(lens: Lens): void;
+  /** Open the lens client's context stack. */
+  onLensStack(): void;
 }
 
 function toggle<T>(set: ReadonlySet<T>, value: T): Set<T> {
@@ -53,6 +64,12 @@ export function Toolbar({
   onOpenPalette,
   theme,
   onCycleTheme,
+  annotations,
+  onAnnotations,
+  findingCount,
+  lens,
+  onLens,
+  onLensStack,
 }: ToolbarProps) {
   const kinds = NODE_KINDS.filter((kind) => (kindCounts.get(kind) ?? 0) > 0);
   const engineOn = (engine: EngineFilter) =>
@@ -75,6 +92,51 @@ export function Toolbar({
           </button>
         ))}
       </div>
+      <label className="chip ai-toggle" title="AI annotation (host model, unverified judgement)">
+        <input
+          type="checkbox"
+          checked={annotations}
+          onChange={(event) => onAnnotations(event.target.checked)}
+        />
+        <span className="ai-glyph" aria-hidden="true">
+          AI
+        </span>
+        AI annotations
+        {findingCount !== null && <span className="count">({findingCount})</span>}
+      </label>
+      <div className="segmented lens-switch" role="radiogroup" aria-label="Client lens">
+        {/* biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons, announced as radios. */}
+        <button
+          type="button"
+          role="radio"
+          aria-checked={lens === null}
+          className={lens === null ? 'on' : undefined}
+          onClick={() => onLens(null)}
+          title="No client lens"
+        >
+          All clients
+        </button>
+        {CLIENTS.map((client) => (
+          // biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons, announced as radios.
+          <button
+            key={client}
+            type="button"
+            role="radio"
+            aria-checked={lens === client}
+            className={lens === client ? `on lens-${client}` : `lens-${client}`}
+            onClick={() => onLens(client)}
+            title={`Lens: dim what ${CLIENT_LABELS[client]} does not read; show its findings`}
+          >
+            <span className={`engine-swatch engine-${client}`} aria-hidden="true" />
+            {CLIENT_LABELS[client]}
+          </button>
+        ))}
+      </div>
+      {lens !== null && view !== 'context' && (
+        <button type="button" className="link small lens-stack-link" onClick={onLensStack}>
+          {CLIENT_LABELS[lens]} context stack →
+        </button>
+      )}
       <input
         type="search"
         className="toolbar-search"

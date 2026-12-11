@@ -1,6 +1,12 @@
 // View model of the context stack view (UI3): layer grouping, band sizing, the Codex cap line and
 // conflict arcs. Pure (no DOM), so every number the view draws is unit-tested.
-import type { Client, ContextLayer, ContextLoad, ContextResponse } from '../analysis/schema';
+import type {
+  AcceptedFinding,
+  Client,
+  ContextLayer,
+  ContextLoad,
+  ContextResponse,
+} from '../analysis/schema';
 import type { GraphDiagnostic, Severity } from '../core';
 import { CODEX_PROJECT_DOC_MAX_BYTES } from '../scanner/conflicts';
 
@@ -411,14 +417,75 @@ export function conflictArcs(
   return arcs;
 }
 
+/** A host-AI finding between two layers of the stack (H4). */
+export interface FindingArc {
+  key: string;
+  findingId: string;
+  severity: Severity;
+  title: string;
+  stale: boolean;
+  a: string;
+  b: string;
+  ya: number;
+  yb: number;
+}
+
+/**
+ * Host-AI finding arcs: one per finding per distinct pair of cited files that are both in this
+ * stack (role `a` first, like the graph's annotation edges).
+ */
+export function findingArcs(
+  findings: readonly Pick<AcceptedFinding, 'id' | 'severity' | 'title' | 'state' | 'citations'>[],
+  layout: StackLayout,
+): FindingArc[] {
+  const centres = bandCentres(layout);
+  const order = { a: 0, b: 1, context: 2 } as const;
+  const arcs: FindingArc[] = [];
+  for (const f of findings) {
+    const paths = [
+      ...new Set(
+        [...f.citations]
+          .sort((x, y) => order[x.role] - order[y.role])
+          .map((c) => c.path)
+          .filter((p) => centres.has(p)),
+      ),
+    ];
+    for (let i = 0; i < paths.length; i++) {
+      for (let j = i + 1; j < paths.length; j++) {
+        const a = paths[i] as string;
+        const b = paths[j] as string;
+        arcs.push({
+          key: `ai:${f.id}:${a}\u0000${b}`,
+          findingId: f.id,
+          severity: f.severity,
+          title: f.title,
+          stale: f.state !== 'current',
+          a,
+          b,
+          ya: centres.get(a) ?? 0,
+          yb: centres.get(b) ?? 0,
+        });
+      }
+    }
+  }
+  return arcs;
+}
+
 /** SVG path of an arc in the left gutter: from (x, ya) bulging left to (x, yb). */
-export function arcPath(x: number, ya: number, yb: number, maxBulge: number): string {
+export function arcPath(
+  x: number,
+  ya: number,
+  yb: number,
+  maxBulge: number,
+  /** Smallest bulge; AI finding arcs use a wider one so they never hide a deterministic arc. */
+  minBulge = 14,
+): string {
   const span = Math.abs(yb - ya);
   if (span < 1) {
     const r = 9;
     return `M${x},${ya - 4} C${x - r * 2},${ya - 14} ${x - r * 2},${ya + 14} ${x},${ya + 4}`;
   }
-  const bulge = Math.min(maxBulge, 14 + span * 0.35);
+  const bulge = Math.min(maxBulge, minBulge + span * 0.35);
   return `M${x},${ya} C${x - bulge},${ya} ${x - bulge},${yb} ${x},${yb}`;
 }
 
