@@ -24,7 +24,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -426,6 +426,39 @@ async function graphMarkup(page) {
   return page.locator('.graph-canvas > g').evaluate((g) => g.innerHTML);
 }
 
+/** Bounding boxes of the drawn graph (nodes and clusters) and of the canvas. */
+async function graphRects(page) {
+  return page.evaluate(() => {
+    const svg = document.querySelector('svg.graph-canvas')?.getBoundingClientRect();
+    const boxes = [
+      ...document.querySelectorAll('.graph-canvas g.node, .graph-canvas g.cluster'),
+    ].map((e) => e.getBoundingClientRect());
+    if (!svg || boxes.length === 0) return null;
+    return {
+      svg: { top: svg.top, left: svg.left, bottom: svg.bottom, right: svg.right },
+      graph: {
+        top: Math.min(...boxes.map((b) => b.top)),
+        left: Math.min(...boxes.map((b) => b.left)),
+        bottom: Math.max(...boxes.map((b) => b.bottom)),
+        right: Math.max(...boxes.map((b) => b.right)),
+      },
+    };
+  });
+}
+
+/** Every node and cluster lies inside the canvas (fit mode keeps the whole graph in view). */
+async function graphInViewport(page) {
+  const r = await graphRects(page);
+  if (!r) return false;
+  const slack = 2;
+  return (
+    r.graph.top >= r.svg.top - slack &&
+    r.graph.left >= r.svg.left - slack &&
+    r.graph.bottom <= r.svg.bottom + slack &&
+    r.graph.right <= r.svg.right + slack
+  );
+}
+
 /** Node id → drawn transform. */
 async function nodeTransforms(page) {
   return page
@@ -492,6 +525,11 @@ async function runFindings(page, server, root, seedFindings) {
   check(
     'on: no node moved',
     JSON.stringify(await nodeTransforms(page)) === JSON.stringify(positions),
+  );
+  check(
+    'on: the fitted graph still fits the (smaller) canvas',
+    await graphInViewport(page),
+    JSON.stringify(await graphRects(page)),
   );
   check(
     'on: finding badges on cited nodes',
@@ -636,6 +674,40 @@ async function runFindings(page, server, root, seedFindings) {
     'off again: the graph DOM is identical',
     afterMarkup === before,
     `${before.length} vs ${afterMarkup.length}`,
+  );
+  check('off again: the fitted graph fits the canvas', await graphInViewport(page));
+
+  // Rescan with the inspector open: the open citation refetches and shows the file as changed.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}#annotations=on&dism=1&fnd=${npm?.id}`);
+  await page.waitForSelector('.finding-inspector .source mark');
+  await settle(300);
+  await writeFile(
+    path.join(root, 'CLAUDE.md'),
+    `${await readFile(path.join(root, 'CLAUDE.md'), 'utf8')}\nEdited while the inspector is open.\n`,
+  );
+  await page.locator('.toolbar button', { hasText: 'Rescan' }).click();
+  await page
+    .waitForSelector('.finding-inspector .source .error', { timeout: 10_000 })
+    .catch(() => {});
+  check(
+    'rescan with the inspector open: the span is no longer shown on the changed file',
+    (await page.locator('.finding-inspector .source mark').count()) === 0 &&
+      (await page.locator('.finding-inspector .source .error').textContent())?.includes(
+        'file changed since the analysis',
+      ) === true,
+  );
+
+  // Hiding the selected finding with a filter closes its inspector.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}#annotations=on&dism=1&fnd=${npm?.id}`);
+  await page.waitForSelector('.finding-inspector');
+  await page.locator('.findings-panel label', { hasText: 'error' }).locator('input').uncheck();
+  await settle(300);
+  check(
+    'a filter that hides the selected finding closes its inspector',
+    (await page.locator('.finding-inspector').count()) === 0 && !(await hash()).includes('fnd='),
+    await hash(),
   );
 }
 
