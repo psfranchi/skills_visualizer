@@ -8,6 +8,11 @@ import { scan } from './scanner';
 import { LEAK_MARKER, leakyMcpConfig, leakyMcpJson } from './test-support/leaky-mcp';
 
 const S = 'SENTINEL-NOT-A-SECRET-BODY';
+/**
+ * Secret-like prose no detector can recognise. File text is packed as written, so this may appear
+ * inside data blocks, but never in graph.json, index.json, part 0, or CLI output.
+ */
+const P = 'PROSEMARK-NOT-A-SECRET';
 
 /** Every MCP bypass shape (commands, args, URLs) as prose and code in Markdown bodies. */
 function leakyMarkdown(): string {
@@ -85,6 +90,7 @@ describe('end to end: analysis packet never carries secrets', () => {
   beforeAll(async () => {
     repo = await mkdtemp(path.join(tmpdir(), 'sv-leak-packet-'));
     await mkdir(path.join(repo, '.cursor', 'skills', 'setup'), { recursive: true });
+    await mkdir(path.join(repo, '.cursor', 'rules'), { recursive: true });
     await writeFile(path.join(repo, '.cursor', 'mcp.json'), leakyMcpJson());
     await writeFile(
       path.join(repo, 'AGENTS.md'),
@@ -93,10 +99,14 @@ describe('end to end: analysis packet never carries secrets', () => {
     await writeFile(path.join(repo, 'CLAUDE.md'), leakyMarkdown());
     await writeFile(
       path.join(repo, '.cursor', 'skills', 'setup', 'SKILL.md'),
-      `---\nname: setup\ndescription: Set up the API token for local runs\n---\n${leakyMarkdown()}`,
+      `---\nname: setup\ndescription: Set up the token ${P}1 for the API\napi_key: ${S}F2\nnotes: "call with password=${S}F3"\n---\n${leakyMarkdown()}`,
     );
     await mkdir(path.join(repo, 'docs'));
     await writeFile(path.join(repo, 'docs', 'notes.md'), `- Always export API_KEY=${S}7\n`);
+    await writeFile(
+      path.join(repo, '.cursor', 'rules', 'r.mdc'),
+      `---\ndescription: rotate secret ${P}2 weekly\nglobs: "**/${P}3/*.ts"\nalwaysApply: false\n---\nSee [missing](https://u:${S}F6@example.com/x.md) and [gone](missing-${P}4.md).\n`,
+    );
     await writeFile(path.join(repo, '.env'), `API_TOKEN=${S}8\n`);
   });
 
@@ -122,8 +132,11 @@ describe('end to end: analysis packet never carries secrets', () => {
       ];
       expect(files.filter((f) => f.endsWith('.md')).length).toBeGreaterThanOrEqual(2);
       for (const file of files) {
-        expect(await readFile(file, 'utf8'), file).not.toContain(LEAK_MARKER);
+        const text = await readFile(file, 'utf8');
+        expect(text, file).not.toContain(LEAK_MARKER);
+        if (!/part-(?!000)\d{3}\.md$/.test(file)) expect(text, file).not.toContain(P);
       }
+      expect(out.join('') + err.join('')).not.toContain(P);
       const parts = (await readdir(path.join(state, 'packet'))).filter((f) => f.endsWith('.md'));
       const packed = (
         await Promise.all(parts.map((f) => readFile(path.join(state, 'packet', f), 'utf8')))

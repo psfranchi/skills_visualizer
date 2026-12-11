@@ -172,7 +172,9 @@ describe('analyze prepare command', () => {
       'index.json',
       ...index.parts.map((p) => p.file),
     ]);
-    AgentGraphSchema.parse(JSON.parse(await readFile(path.join(state, 'graph.json'), 'utf8')));
+    const written = JSON.parse(await readFile(path.join(state, 'graph.json'), 'utf8'));
+    expect(written.schemaVersion).toBe(1);
+    expect(JSON.stringify(written)).not.toContain('frontmatter');
     expect(await readFile(path.join(state, '.gitignore'), 'utf8')).toBe(
       '*\n!config.json\n!.gitignore\n',
     );

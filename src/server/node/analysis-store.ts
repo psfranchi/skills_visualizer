@@ -3,10 +3,10 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { analysisGraph } from '../../analysis/analysis-graph';
 import type { Packet } from '../../analysis/packet';
 import { type LoadedRubric, loadRubric } from '../../analysis/rubric';
 import { ManifestSchema } from '../../analysis/schema';
-import { publicGraph } from '../../core';
 
 export const STATE_DIR = '.skills-visualizer';
 /** Nested ignore file: everything except the committed config stays out of git. */
@@ -57,7 +57,7 @@ export async function ensureStateDir(root: string): Promise<string> {
 }
 
 /**
- * Writes `graph.json` (public form), `packet/index.json` and `packet/part-NNN.md`; part files
+ * Writes `graph.json` (allowlisted, redacted analysis graph), `packet/index.json` and `packet/part-NNN.md`; part files
  * from an earlier, larger packet are removed.
  */
 export async function writePacket(root: string, packet: Packet): Promise<void> {
@@ -66,7 +66,7 @@ export async function writePacket(root: string, packet: Packet): Promise<void> {
   await ensureRealDir(packetDir);
   await writeAtomic(
     path.join(dir, 'graph.json'),
-    `${JSON.stringify(publicGraph(packet.graph), null, 2)}\n`,
+    `${JSON.stringify(analysisGraph(packet.graph), null, 2)}\n`,
   );
   const keep = new Set(packet.parts.map((p) => p.file));
   for (const name of await readdir(packetDir)) {

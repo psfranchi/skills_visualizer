@@ -570,6 +570,11 @@ function boundedHeader(head: string, sections: readonly Section[], cap: number):
   return text;
 }
 
+/** Repo-derived string for part 0: secrets masked, one line. */
+function safe(value: string): string {
+  return redactText(value).text.replace(/[\r\n]+/g, ' ');
+}
+
 function partZero(args: {
   packetId: string;
   nonce: string;
@@ -605,10 +610,10 @@ function partZero(args: {
       more: 'packet/index.json pairs',
     },
     {
-      title: 'Deterministic diagnostics (scanner)',
+      title: 'Deterministic diagnostics (scanner; codes only, read the cited lines in the data)',
       lines: args.graph.diagnostics.map((d) => {
-        const where = d.path ? ` ${json(d.path)}${d.span ? `:${d.span.line}` : ''}` : '';
-        return `- [${d.severity}] ${d.code}${where}: ${json(redactText(d.message).text)}`;
+        const where = d.path ? ` ${json(safe(d.path))}${d.span ? `:${d.span.line}` : ''}` : '';
+        return `- [${d.severity}] ${safe(d.code)}${where}`;
       }),
       more: 'graph.json diagnostics',
     },
