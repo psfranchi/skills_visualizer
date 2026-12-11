@@ -1,10 +1,16 @@
+import { CLIENTS, type Client } from '../analysis/schema';
 import type { AgentNode, NodeKind } from '../core';
 import type { ClusterTree } from '../layout';
+import { CLIENT_LABELS } from './context-model';
 import { ENGINE_FILTERS, ENGINE_LABELS, type Filters } from './model';
 import type { PaletteItem } from './palette';
 import { KIND_LABEL } from './shapes';
+import { VIEW_LABELS, VIEWS, type View } from './url-state';
 
-/** Palette item ids: `node:<id>`, `dir:<cluster id>`, `cmd:<name>`, `kind:<kind>`, `engine:<engine>`. */
+/**
+ * Palette item ids: `node:<id>`, `dir:<cluster id>`, `cmd:<name>`, `kind:<kind>`, `engine:<engine>`,
+ * `view:<view>`, `lens:<client>` (context stack of that client), `ctxdir:<dir>`.
+ */
 export interface PaletteContext {
   /** Every node, including ones the filters hide (selecting one reveals it). */
   nodes: readonly AgentNode[];
@@ -17,11 +23,34 @@ export interface PaletteContext {
   themeLabel: string;
   /** Selected node, when it is pinned (offers "Unpin"). */
   pinnedSelection: string | null;
+  /** Current view and context client (the active ones are marked). */
+  view?: View;
+  contextClient?: Client;
+  /** Directories offered for the context stack. */
+  contextDirs?: readonly string[];
 }
 
 export function paletteItems(ctx: PaletteContext): PaletteItem[] {
   const { filters } = ctx;
   const items: PaletteItem[] = [
+    ...VIEWS.map(
+      (v): PaletteItem => ({
+        id: `view:${v}`,
+        group: 'command',
+        label: `Switch view: ${VIEW_LABELS[v]}`,
+        ...(v === ctx.view ? { detail: 'current' } : {}),
+        keywords: 'view switch tab',
+      }),
+    ),
+    ...CLIENTS.map(
+      (c): PaletteItem => ({
+        id: `lens:${c}`,
+        group: 'command',
+        label: `Lens: ${CLIENT_LABELS[c]} context stack`,
+        ...(c === ctx.contextClient && ctx.view === 'context' ? { detail: 'current' } : {}),
+        keywords: 'lens client effective context loads',
+      }),
+    ),
     {
       id: 'cmd:theme',
       group: 'command',
@@ -104,6 +133,14 @@ export function paletteItems(ctx: PaletteContext): PaletteItem[] {
       id: `engine:${engine}`,
       group: 'filter',
       label: `Only engine: ${ENGINE_LABELS[engine]}`,
+    });
+  }
+  for (const dir of ctx.contextDirs ?? []) {
+    items.push({
+      id: `ctxdir:${dir}`,
+      group: 'directory',
+      label: `Context stack at ${dir === '.' ? './' : `${dir}/`}`,
+      keywords: 'context lens directory',
     });
   }
   for (const [id, c] of Object.entries(ctx.tree.clusters)) {

@@ -254,6 +254,7 @@ export function GraphCanvas({
     flowEdgeIds,
     pinnedIds,
     diagnosticCounts,
+    ringSegments,
   } = input;
   useEffect(() => {
     if (!rootRef.current) return;
@@ -272,6 +273,7 @@ export function GraphCanvas({
         flowEdgeIds,
         pinnedIds,
         diagnosticCounts,
+        ringSegments,
       },
       callbacks,
     );
@@ -288,6 +290,7 @@ export function GraphCanvas({
     flowEdgeIds,
     pinnedIds,
     diagnosticCounts,
+    ringSegments,
   ]);
 
   // A layout change (collapse, rescan, filter) invalidates the hover anchor.

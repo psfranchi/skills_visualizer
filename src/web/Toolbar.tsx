@@ -1,10 +1,12 @@
 import { NODE_KINDS, type NodeKind, SEVERITIES, type Severity } from '../core';
 import { ENGINE_FILTERS, ENGINE_LABELS, type EngineFilter, type Filters } from './model';
 import { nextThemePreference, THEME_LABELS, type ThemePreference } from './theme';
-import { MAX_FIELD_CHARS } from './url-state';
+import { MAX_FIELD_CHARS, VIEW_LABELS, VIEWS, type View } from './url-state';
 
 interface ToolbarProps {
   title: string;
+  view: View;
+  onView(view: View): void;
   filters: Filters;
   kindCounts: ReadonlyMap<NodeKind, number>;
   /** Inferred edges in the full graph (for the toggle label). */
@@ -38,6 +40,8 @@ function setEngine(filters: Filters, engine: EngineFilter | 'all', on: boolean):
 
 export function Toolbar({
   title,
+  view,
+  onView,
   filters,
   kindCounts,
   inferredEdgeCount,
@@ -56,6 +60,21 @@ export function Toolbar({
   return (
     <header className="toolbar">
       <h1 className="toolbar-title">{title}</h1>
+      <div className="segmented view-switch" role="radiogroup" aria-label="View">
+        {VIEWS.map((v) => (
+          // biome-ignore lint/a11y/useSemanticElements: a segmented control of buttons, announced as radios.
+          <button
+            key={v}
+            type="button"
+            role="radio"
+            aria-checked={v === view}
+            className={v === view ? 'on' : undefined}
+            onClick={() => onView(v)}
+          >
+            {VIEW_LABELS[v]}
+          </button>
+        ))}
+      </div>
       <input
         type="search"
         className="toolbar-search"
@@ -65,72 +84,76 @@ export function Toolbar({
         maxLength={MAX_FIELD_CHARS}
         onChange={(event) => onFilters({ ...filters, search: event.target.value })}
       />
-      <fieldset className="toolbar-group">
-        <legend>Engine</legend>
-        <label className="chip engine-all">
-          <input
-            type="checkbox"
-            checked={filters.engines === 'all'}
-            onChange={() => onFilters({ ...filters, engines: 'all' })}
-          />
-          All
-        </label>
-        {ENGINE_FILTERS.map((engine) => (
-          <label key={engine} className={`chip engine-${engine}`}>
-            <span className={`engine-swatch engine-${engine}`} aria-hidden="true" />
+      {view === 'graph' && (
+        <>
+          <fieldset className="toolbar-group">
+            <legend>Engine</legend>
+            <label className="chip engine-all">
+              <input
+                type="checkbox"
+                checked={filters.engines === 'all'}
+                onChange={() => onFilters({ ...filters, engines: 'all' })}
+              />
+              All
+            </label>
+            {ENGINE_FILTERS.map((engine) => (
+              <label key={engine} className={`chip engine-${engine}`}>
+                <span className={`engine-swatch engine-${engine}`} aria-hidden="true" />
+                <input
+                  type="checkbox"
+                  checked={engineOn(engine)}
+                  onChange={(event) => onFilters(setEngine(filters, engine, event.target.checked))}
+                />
+                {ENGINE_LABELS[engine]}
+              </label>
+            ))}
+          </fieldset>
+          <fieldset className="toolbar-group">
+            <legend>Kinds</legend>
+            {kinds.map((kind) => (
+              <label key={kind} className={`chip kind-${kind}`}>
+                <input
+                  type="checkbox"
+                  checked={filters.kinds.has(kind)}
+                  onChange={() => onFilters({ ...filters, kinds: toggle(filters.kinds, kind) })}
+                />
+                {kind} <span className="count">{kindCounts.get(kind)}</span>
+              </label>
+            ))}
+          </fieldset>
+          <fieldset className="toolbar-group">
+            <legend>Diagnostics</legend>
+            {SEVERITIES.map((severity: Severity) => (
+              <label key={severity} className={`chip severity-${severity}`}>
+                <input
+                  type="checkbox"
+                  checked={filters.severities.has(severity)}
+                  onChange={() =>
+                    onFilters({ ...filters, severities: toggle(filters.severities, severity) })
+                  }
+                />
+                {severity}
+              </label>
+            ))}
+          </fieldset>
+          <label className="chip">
             <input
               type="checkbox"
-              checked={engineOn(engine)}
-              onChange={(event) => onFilters(setEngine(filters, engine, event.target.checked))}
+              checked={filters.showInferred}
+              onChange={(event) => onFilters({ ...filters, showInferred: event.target.checked })}
             />
-            {ENGINE_LABELS[engine]}
+            Show inferred edges <span className="count">({inferredEdgeCount})</span>
           </label>
-        ))}
-      </fieldset>
-      <fieldset className="toolbar-group">
-        <legend>Kinds</legend>
-        {kinds.map((kind) => (
-          <label key={kind} className={`chip kind-${kind}`}>
+          <label className="chip">
             <input
               type="checkbox"
-              checked={filters.kinds.has(kind)}
-              onChange={() => onFilters({ ...filters, kinds: toggle(filters.kinds, kind) })}
+              checked={filters.focusSelection}
+              onChange={(event) => onFilters({ ...filters, focusSelection: event.target.checked })}
             />
-            {kind} <span className="count">{kindCounts.get(kind)}</span>
+            Focus selection
           </label>
-        ))}
-      </fieldset>
-      <fieldset className="toolbar-group">
-        <legend>Diagnostics</legend>
-        {SEVERITIES.map((severity: Severity) => (
-          <label key={severity} className={`chip severity-${severity}`}>
-            <input
-              type="checkbox"
-              checked={filters.severities.has(severity)}
-              onChange={() =>
-                onFilters({ ...filters, severities: toggle(filters.severities, severity) })
-              }
-            />
-            {severity}
-          </label>
-        ))}
-      </fieldset>
-      <label className="chip">
-        <input
-          type="checkbox"
-          checked={filters.showInferred}
-          onChange={(event) => onFilters({ ...filters, showInferred: event.target.checked })}
-        />
-        Show inferred edges <span className="count">({inferredEdgeCount})</span>
-      </label>
-      <label className="chip">
-        <input
-          type="checkbox"
-          checked={filters.focusSelection}
-          onChange={(event) => onFilters({ ...filters, focusSelection: event.target.checked })}
-        />
-        Focus selection
-      </label>
+        </>
+      )}
       <div className="toolbar-actions">
         <button
           type="button"
@@ -141,12 +164,16 @@ export function Toolbar({
         >
           Commands <kbd>/</kbd>
         </button>
-        <button type="button" onClick={onFit}>
-          Fit
-        </button>
-        <button type="button" onClick={onResetLayout}>
-          Reset layout
-        </button>
+        {view === 'graph' && (
+          <>
+            <button type="button" onClick={onFit}>
+              Fit
+            </button>
+            <button type="button" onClick={onResetLayout}>
+              Reset layout
+            </button>
+          </>
+        )}
         <button type="button" onClick={onRescan} disabled={busy}>
           {busy ? 'Scanning…' : 'Rescan'}
         </button>

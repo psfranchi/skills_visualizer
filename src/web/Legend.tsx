@@ -1,4 +1,5 @@
 import { EVIDENCE, type Evidence, NODE_KINDS, SEVERITIES } from '../core';
+import { ringArc } from './client-matrix';
 import { EDGE_LABEL_LEGEND } from './edge-labels';
 import { ENGINE_FILTERS, ENGINE_LABELS } from './model';
 import { ACTIVATION_SHORT, type BorderStyle, KIND_LABEL, KIND_SHAPE, shapePaths } from './shapes';
@@ -111,6 +112,22 @@ function RingIcon({ engine }: { engine: string }) {
   );
 }
 
+/** A three-slot client ring (Claude, Codex, Cursor clockwise from 12 o'clock). */
+function ClientRingIcon({ states }: { states: readonly ('verified' | 'unverified' | 'none')[] }) {
+  const clients = ['claude', 'codex', 'cursor'] as const;
+  return (
+    <svg className="legend-client-ring" width="16" height="16" aria-hidden="true">
+      {clients.map((client, i) => (
+        <path
+          key={client}
+          className={`ring-slot engine-${client} ring-${states[i] ?? 'none'}`}
+          d={ringArc(8, 8, 5.25, i, clients.length)}
+        />
+      ))}
+    </svg>
+  );
+}
+
 /**
  * Complete key for the graph (shapes, engine rings, rule borders, edges, severity, directories,
  * theme),
@@ -146,6 +163,27 @@ export function Legend() {
                 <span>{ENGINE_LABELS[engine]}</span>
               </li>
             ))}
+          </ul>
+        </section>
+        <section className="legend-group">
+          <h2>Ring slots = clients that load it</h2>
+          <ul>
+            <li title="Each slot is one client, clockwise from 12 o'clock: Claude, Codex, Cursor. A coloured slot means that client loads the file (always or on a trigger) in at least one directory.">
+              <ClientRingIcon states={['verified', 'verified', 'verified']} />
+              <span>Claude · Codex · Cursor (clockwise)</span>
+            </li>
+            <li title="Hatched slot: the loading fact is not stated in docs/supported-formats.md (e.g. @imports, skill activation).">
+              <ClientRingIcon states={['unverified', 'unverified', 'unverified']} />
+              <span>hatched = unverified</span>
+            </li>
+            <li title="Thin grey slot: that client does not load the file anywhere the tool computes.">
+              <ClientRingIcon states={['none', 'verified', 'none']} />
+              <span>grey = not loaded</span>
+            </li>
+            <li title="Files no client loads as context (agents, MCP servers, linked files) keep the single engine ring.">
+              <RingIcon engine="shared" />
+              <span>single ring = engine only</span>
+            </li>
           </ul>
         </section>
         <section className="legend-group">
