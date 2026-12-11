@@ -637,6 +637,25 @@ describe('triage and status (H4)', () => {
     ]);
   });
 
+  it('GET /api/findings matches a pre-H5 finding (no rubricHashes) by the manifest rubrics', async () => {
+    const { app, services, finding } = await withTriage();
+    const { rubricHashes: _h, ...legacy } = finding;
+    services.findings = async () => [legacy];
+    const manifest = await services.manifest?.();
+    if (!manifest) throw new Error('fake needs a manifest');
+    services.manifest = async () => ({
+      ...manifest,
+      rubrics: [{ id: 'cross-client', client: 'cross-client', version: 2, hash: 'e'.repeat(64) }],
+    });
+    const body = FindingsResponseSchema.parse(await (await get(app, '/api/findings')).json());
+    expect(body.rules?.map((r) => [r.ref, r.statement])).toEqual([
+      ['cross-client/unclear-or-dangling@2', 's'],
+    ]);
+    expect(body.findings[0]?.rubricHashes).toEqual([
+      { id: 'cross-client', version: 2, hash: 'e'.repeat(64) },
+    ]);
+  });
+
   it.each([
     ['unknown finding', { findingId: '2'.repeat(64), action: 'dismiss' }, 404],
     ['bad action', { findingId: ID, action: 'delete' }, 400],

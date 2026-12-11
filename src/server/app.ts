@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { contextMatrix } from '../analysis/context-matrix';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
 import { nodeBadges, servedFindings, withAnnotations } from '../analysis/merge';
-import type { RubricRuleText } from '../analysis/rubric';
+import { citedRubricHashes, type RubricRuleText } from '../analysis/rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
@@ -326,7 +326,14 @@ function createApiApp(services: Services, authToken: string | undefined) {
     .get('/findings', async (c) => {
       const graph = await services.graph();
       const snapshot = await loadRubrics(services);
-      const findings = (await loadServed(services, graph, snapshot.versions)).findings;
+      const served = await loadServed(services, graph, snapshot.versions);
+      // Findings stored before H5 carry no `rubricHashes`: stamp the hashes they were analysed
+      // under (the manifest's rubrics), so their rule text matches like a newer finding's.
+      const findings = served.findings.map((f) => {
+        if (f.rubricHashes) return f;
+        const hashes = citedRubricHashes(f.rubricRefs, served.manifest?.rubrics ?? []);
+        return hashes.length > 0 ? { ...f, rubricHashes: hashes } : f;
+      });
       // A rule's text is served only for the rubric hash a finding was validated under (H6):
       // after a rubric or override edit the inspector says "changed since", never shows the
       // new text as the rule that finding cited.
