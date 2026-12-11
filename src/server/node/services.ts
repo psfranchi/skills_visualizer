@@ -1,5 +1,6 @@
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
+import { rubricRules } from '../../analysis/rubric';
 import {
   type AgentGraph,
   decodeUtf8Strict,
@@ -9,7 +10,16 @@ import {
 } from '../../core';
 import { scan } from '../../scanner';
 import type { Services } from '../app';
-import { loadShippedRubrics, readAcceptedFindings } from './analysis-store';
+import {
+  loadShippedRubrics,
+  readAcceptedFindings,
+  readManifest,
+  readTriage,
+  StateBusyError,
+  TriageTooLargeError,
+  TriageUnreadableError,
+  updateTriage,
+} from './analysis-store';
 import { LocalFileSource } from './local-file-source';
 import { stateBaseDir, ViewStateStore, viewStateFile } from './view-state-store';
 
@@ -30,6 +40,7 @@ export async function createLocalServices(
   let source = await openSource(realRoot);
   let graph: Promise<AgentGraph> | undefined;
   let rubrics: Promise<{ id: string; version: number }[]> | undefined;
+  let rules: ReturnType<NonNullable<Services['rubricRules']>> | undefined;
   const store = new ViewStateStore(viewStateFile(options.stateDir ?? stateBaseDir(), realRoot));
 
   return {
@@ -71,6 +82,26 @@ export async function createLocalServices(
         all.map((r) => ({ id: r.ref.id, version: r.ref.version })),
       );
       return rubrics;
+    },
+    rubricRules: async () => {
+      rules ??= loadShippedRubrics().then((all) => all.flatMap(rubricRules));
+      return rules;
+    },
+    manifest: () => readManifest(realRoot),
+    triage: async () => {
+      const read = await readTriage(realRoot);
+      if (read.state === 'unreadable') throw new Error('triage.json is unreadable');
+      return read.triage.entries;
+    },
+    updateTriage: async (request, liveIds) => {
+      try {
+        return { ok: true, entries: (await updateTriage(realRoot, request, { liveIds })).entries };
+      } catch (error) {
+        if (error instanceof TriageTooLargeError) return { ok: false, reason: 'too-large' };
+        if (error instanceof TriageUnreadableError) return { ok: false, reason: 'unreadable' };
+        if (error instanceof StateBusyError) return { ok: false, reason: 'busy' };
+        throw error;
+      }
     },
   };
 }

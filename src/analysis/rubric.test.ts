@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { loadRubric } from './rubric';
+import { loadShippedRubrics } from '../test-support/rubrics';
+import { loadRubric, rubricRules } from './rubric';
 
 const encode = (text: string) => new TextEncoder().encode(text);
 
@@ -31,5 +32,22 @@ describe('loadRubric', () => {
   it('rejects missing or invalid frontmatter', async () => {
     await expect(loadRubric(encode('# no frontmatter\n'))).rejects.toThrow(/frontmatter/);
     await expect(loadRubric(encode(VALID.replace('https://', 'http://')))).rejects.toThrow();
+  });
+});
+
+describe('rubricRules', () => {
+  it('reads each rule with its statement and source from the shipped rubric', async () => {
+    const [rubric] = await loadShippedRubrics();
+    if (!rubric) throw new Error('no shipped rubric');
+    const rules = rubricRules(rubric);
+    const contradictory = rules.find((r) => r.title === 'contradictory-directives');
+    expect(contradictory).toMatchObject({
+      ref: 'cross-client/contradictory-directives@1',
+      source: 'https://learn.chatgpt.com/docs/agent-configuration/agents-md',
+    });
+    expect(contradictory?.statement).toMatch(/^Cursor combines nested/);
+    expect(rules.every((r) => r.statement.length > 0 && r.source?.startsWith('https://'))).toBe(
+      true,
+    );
   });
 });

@@ -15,17 +15,26 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_RESULTS_BYTES } from '../../analysis/merge';
 import { type Packet, preparePacket } from '../../analysis/packet';
+import { MAX_NOTE_CHARS } from '../../analysis/schema';
 import { MemoryFileSource } from '../../core';
 import {
+  acquireStateLock,
   acquireSubmitLock,
   loadShippedRubrics,
   MAX_STATE_FILE_BYTES,
+  MAX_TRIAGE_FILE_BYTES,
   readAcceptedFindings,
   readBaseline,
   readManifest,
   readPacketIndex,
+  readTriage,
+  STATE_LOCKS,
+  StateBusyError,
   type SubmitOptions,
   submitFindings,
+  TriageTooLargeError,
+  TriageUnreadableError,
+  updateTriage,
   writePacket,
 } from './analysis-store';
 
@@ -151,6 +160,123 @@ describe('submitFindings', () => {
     });
   }
 
+  it('keeps a dismissal across a re-run (stable finding id, triage outside results)', async () => {
+    const packet = await packetFor(AGENTS);
+    await writePacket(root, packet);
+    await submit(await inbox(packet, 'run-1', ['Always use npm.']));
+    const [finding] = await stored();
+    if (!finding) throw new Error('no finding');
+    await updateTriage(root, { findingId: finding.id, action: 'dismiss' });
+    await updateTriage(root, { findingId: finding.id, action: 'note', note: 'intended' });
+    // Re-run: prepare again (same bytes) and the host reports the same finding.
+    await writePacket(root, await packetFor(AGENTS));
+    const again = await submit(await inbox(packet, 'run-2', ['Always use npm.'], 'codex'));
+    expect(again).toMatchObject({ ok: true, updated: 1, total: 1 });
+    expect((await stored()).map((f) => f.id)).toEqual([finding.id]);
+    const triage = await readTriage(root);
+    expect(triage).toMatchObject({
+      state: 'ok',
+      triage: { entries: [{ findingId: finding.id, state: 'dismissed', note: 'intended' }] },
+    });
+    expect((await lstat(path.join(state(), 'triage.json'))).mode & 0o077).toBe(0);
+  });
+
+  it('reads absent triage as empty and refuses to replace an unreadable one', async () => {
+    expect(await readTriage(root)).toEqual({
+      state: 'absent',
+      triage: { schemaVersion: 1, entries: [] },
+    });
+    await writePacket(root, await packetFor(AGENTS));
+    await writeFile(path.join(state(), 'triage.json'), '{broken');
+    expect(await readTriage(root)).toEqual({ state: 'unreadable' });
+    await expect(
+      updateTriage(root, { findingId: 'a'.repeat(64), action: 'dismiss' }),
+    ).rejects.toThrow(/unreadable/);
+    expect(await readFile(path.join(state(), 'triage.json'), 'utf8')).toBe('{broken');
+  });
+
+  it('refuses a triage write that would outgrow the store (many long CJK notes); the file stays readable', async () => {
+    await writePacket(root, await packetFor(AGENTS));
+    const note = '漢'.repeat(MAX_NOTE_CHARS);
+    const at = '2026-12-11T10:00:00.000Z';
+    const entries = [];
+    let bytes = 60;
+    for (let i = 0; bytes < MAX_TRIAGE_FILE_BYTES - 4000; i++) {
+      const entry = { findingId: i.toString(16).padStart(64, '0'), state: 'open', note, at };
+      bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+      entries.push(entry);
+    }
+    entries.pop();
+    const file = path.join(state(), 'triage.json');
+    await writeFile(file, `${JSON.stringify({ schemaVersion: 1, entries })}\n`);
+    const before = await readFile(file, 'utf8');
+    await expect(
+      updateTriage(root, { findingId: 'f'.repeat(64), action: 'note', note }),
+    ).rejects.toBeInstanceOf(TriageTooLargeError);
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect((await readTriage(root)).state).toBe('ok');
+    // A write that still fits (a decision without a note) goes through.
+    await updateTriage(root, { findingId: 'f'.repeat(64), action: 'dismiss' });
+    const read = await readTriage(root);
+    expect(read.state === 'ok' && read.triage.entries.length).toBe(entries.length + 1);
+    expect(MAX_TRIAGE_FILE_BYTES).toBeLessThan(MAX_STATE_FILE_BYTES);
+
+    // A store already above the write cap (still readable) can be shrunk, never grown.
+    const over = [
+      ...entries,
+      ...entries.slice(0, 40).map((e) => ({ ...e, findingId: `e${e.findingId.slice(1)}` })),
+    ];
+    await writeFile(file, `${JSON.stringify({ schemaVersion: 1, entries: over })}\n`);
+    expect((await readFile(file)).byteLength).toBeGreaterThan(MAX_TRIAGE_FILE_BYTES);
+    await expect(
+      updateTriage(root, { findingId: 'd'.repeat(64), action: 'dismiss' }),
+    ).rejects.toBeInstanceOf(TriageTooLargeError);
+    const target = over[0]?.findingId ?? '';
+    await updateTriage(root, { findingId: target, action: 'note', note: '' });
+    const shrunk = await readTriage(root);
+    expect(shrunk.state === 'ok' && shrunk.triage.entries.some((e) => e.findingId === target)).toBe(
+      false,
+    );
+  });
+
+  it('reports a rejected state directory as unreadable (never a server error)', async () => {
+    const elsewhere = await mkdtemp(path.join(tmpdir(), 'sv-elsewhere-'));
+    await rm(state(), { recursive: true, force: true });
+    execFileSync('ln', ['-s', elsewhere, state()]);
+    await expect(
+      updateTriage(root, { findingId: 'a'.repeat(64), action: 'dismiss' }),
+    ).rejects.toBeInstanceOf(TriageUnreadableError);
+    expect((await readTriage(root)).state).toBe('unreadable');
+    await rm(elsewhere, { recursive: true, force: true });
+  });
+
+  it('waits for the file lock another process holds, then gives up with StateBusyError', async () => {
+    await writePacket(root, await packetFor(AGENTS));
+    const lock = path.join(state(), '.triage.lock');
+    await writeFile(lock, 'other-process\n');
+    await expect(
+      updateTriage(root, { findingId: 'a'.repeat(64), action: 'accept' }, { lockWaitMs: 200 }),
+    ).rejects.toBeInstanceOf(StateBusyError);
+    const pending = updateTriage(
+      root,
+      { findingId: 'a'.repeat(64), action: 'accept' },
+      { lockWaitMs: 2000 },
+    );
+    setTimeout(() => void rm(lock, { force: true }), 100);
+    await pending;
+    const read = await readTriage(root);
+    expect(read.state === 'ok' && read.triage.entries.map((e) => e.state)).toEqual(['accepted']);
+    expect(await readdir(state())).not.toContain('.triage.lock');
+  });
+
+  it('serializes concurrent triage writes (no lost update)', async () => {
+    await writePacket(root, await packetFor(AGENTS));
+    const ids = ['a', 'b', 'c', 'd'].map((c) => c.repeat(64));
+    await Promise.all(ids.map((id) => updateTriage(root, { findingId: id, action: 'accept' })));
+    const read = await readTriage(root);
+    expect(read.state === 'ok' && read.triage.entries.map((e) => e.findingId).sort()).toEqual(ids);
+  });
+
   it('publishes accepted findings and the manifest as one generation, records each attempt', async () => {
     const packet = await packetFor(AGENTS);
     await writePacket(root, packet);
@@ -273,27 +399,74 @@ describe('submitFindings', () => {
     expect(reads).toBe(0);
   });
 
-  it('takes over a stale lock, never a fresh one, and releases only its own lock', async () => {
-    const packet = await packetFor(AGENTS);
-    await writePacket(root, packet);
-    const lock = path.join(state(), '.submit.lock');
-    await writeFile(lock, 'other-token\n', { mode: 0o600 });
-    const old = new Date(Date.now() - 11 * 60 * 1000);
-    await utimes(lock, old, old);
-    const result = await submit(await inbox(packet, 'run-1', ['Always use npm.']));
-    expect(result).toMatchObject({ ok: true });
-    expect(await readdir(state())).not.toContain('.submit.lock');
-    expect((await readdir(state())).filter((n) => n.includes('.stale-'))).toEqual([]);
+  describe('state locks (no automatic recovery)', () => {
+    const old = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const lockPath = (name: string) => path.join(state(), name);
 
-    // Release does not remove a lock someone else now holds.
-    const release = await acquireSubmitLock(root);
-    await rm(lock);
-    await writeFile(lock, 'successor\n', { mode: 0o600 });
-    await release();
-    expect(await readFile(lock, 'utf8')).toBe('successor\n');
-    // A fresh foreign lock blocks.
-    await expect(acquireSubmitLock(root)).rejects.toThrow('another `analyze submit` is running');
-    await rm(lock);
+    it('never removes a lock whose holder is alive (busy)', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      const lock = lockPath('.submit.lock');
+      await writeFile(lock, `pid:${process.pid} live\n`, { mode: 0o600 });
+      await utimes(lock, old, old);
+      await expect(acquireSubmitLock(root)).rejects.toBeInstanceOf(StateBusyError);
+      expect(await readFile(lock, 'utf8')).toBe(`pid:${process.pid} live\n`);
+    });
+
+    it('does not remove an old lock whose holder pid is dead; the message says how to recover', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      const lock = lockPath('.submit.lock');
+      await writeFile(lock, 'pid:999999999 crashed\n', { mode: 0o600 });
+      await utimes(lock, old, old);
+      const error = await acquireSubmitLock(root).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(StateBusyError);
+      expect((error as Error).message).toContain(lock);
+      expect((error as Error).message).toContain('holder pid 999999999 is not running');
+      expect((error as Error).message).toContain('delete');
+      expect(await readFile(lock, 'utf8')).toBe('pid:999999999 crashed\n');
+    });
+
+    it.each([
+      ['submit', STATE_LOCKS.submit],
+      ['triage', STATE_LOCKS.triage],
+    ] as const)(
+      'gives a free %s lock to exactly one of two concurrent takers',
+      async (_n, name) => {
+        await writePacket(root, await packetFor(AGENTS));
+        const results = await Promise.allSettled([
+          acquireStateLock(root, name),
+          acquireStateLock(root, name),
+        ]);
+        const won = results.filter((r) => r.status === 'fulfilled');
+        const lost = results.filter((r) => r.status === 'rejected');
+        expect(won).toHaveLength(1);
+        expect(lost).toHaveLength(1);
+        expect((lost[0] as PromiseRejectedResult).reason).toBeInstanceOf(StateBusyError);
+        await (won[0] as PromiseFulfilledResult<() => Promise<void>>).value();
+      },
+    );
+
+    it('releases only a lock that still holds its own token', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      const lock = lockPath('.submit.lock');
+      const release = await acquireSubmitLock(root);
+      await rm(lock);
+      await writeFile(lock, 'successor\n', { mode: 0o600 });
+      await release();
+      expect(await readFile(lock, 'utf8')).toBe('successor\n');
+      await rm(lock);
+    });
+
+    it('can be taken again after release', async () => {
+      await writePacket(root, await packetFor(AGENTS));
+      for (const name of Object.values(STATE_LOCKS)) {
+        const first = await acquireStateLock(root, name);
+        await expect(acquireStateLock(root, name)).rejects.toBeInstanceOf(StateBusyError);
+        await first();
+        expect(await readdir(state())).not.toContain(name);
+        const second = await acquireStateLock(root, name);
+        await second();
+      }
+    });
   });
 
   it('refuses to run while another submit holds the lock', async () => {

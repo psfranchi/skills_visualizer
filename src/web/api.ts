@@ -5,6 +5,13 @@ import {
   ContextMatrixResponseSchema,
   type ContextResponse,
   ContextResponseSchema,
+  type FindingsResponse,
+  FindingsResponseSchema,
+  type StatusResponse,
+  StatusResponseSchema,
+  type TriageEntry,
+  TriageEntrySchema,
+  type TriageRequest,
 } from '../analysis/schema';
 import type { GraphDiagnostic } from '../core';
 import {
@@ -76,6 +83,29 @@ export async function fetchContextMatrix(): Promise<ContextMatrixResponse> {
   return ContextMatrixResponseSchema.parse(
     await ok(await client.api.context.matrix.$get(), 'Loading client matrix'),
   );
+}
+
+/** Accepted host-AI findings with triage and the cited rubric rules (H4). */
+export async function fetchFindings(): Promise<FindingsResponse> {
+  return FindingsResponseSchema.parse(
+    await ok(await client.api.findings.$get(), 'Loading AI findings'),
+  );
+}
+
+/** Analysis status against the served scan (H4 minimal; H5 extends it). */
+export async function fetchStatus(): Promise<StatusResponse> {
+  return StatusResponseSchema.parse(
+    await ok(await client.api.status.$get(), 'Loading analysis status'),
+  );
+}
+
+/** Accept / dismiss / reopen / note one finding; returns every triage entry. */
+export async function postTriage(request: TriageRequest): Promise<TriageEntry[]> {
+  const body = await ok<{ entries: unknown }>(
+    await client.api.triage.$post({ json: request }),
+    'Saving triage',
+  );
+  return TriageEntrySchema.array().parse(body.entries);
 }
 
 export async function fetchViewState(): Promise<GraphViewState> {

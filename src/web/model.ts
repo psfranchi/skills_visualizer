@@ -1,10 +1,20 @@
 import {
+  type AcceptedCitation,
+  type AcceptedFinding,
+  type Client,
+  type ContextMatrixRow,
+  FINDING_KINDS,
+  type FindingKind,
+  type TriageEntry,
+} from '../analysis/schema';
+import {
   type AgentEdge,
   type AgentGraph,
   type AgentNode,
   type GraphDiagnostic,
   NODE_KINDS,
   type NodeKind,
+  SEVERITIES,
   type Severity,
   type SourceLocation,
 } from '../core';
@@ -319,5 +329,198 @@ export function sourceDisplay(
   return {
     kind: 'highlight',
     parts: splitHighlight(file.text, focus.start?.offset, focus.end?.offset),
+  };
+}
+
+// --- AI findings (H4 / UI4) ---------------------------------------------------------
+
+/** Finding filters: severity, kind, cross-host agreement, and whether dismissed ones show. */
+export interface FindingFilters {
+  severities: ReadonlySet<Severity>;
+  kinds: ReadonlySet<FindingKind>;
+  /** `agreed`: reported by two or more (self-declared) hosts; `single`: by one. */
+  agreement: 'all' | 'agreed' | 'single';
+  showDismissed: boolean;
+}
+
+export function defaultFindingFilters(): FindingFilters {
+  return {
+    severities: new Set(SEVERITIES),
+    kinds: new Set(FINDING_KINDS),
+    agreement: 'all',
+    showDismissed: false,
+  };
+}
+
+/** Client lens: null = every client. */
+export type Lens = Client | null;
+
+/** Two or more distinct hosts reported the finding (self-reported, never verified). */
+export function hostsAgree(finding: Pick<AcceptedFinding, 'hosts'>): boolean {
+  return new Set(finding.hosts).size >= 2;
+}
+
+/**
+ * Findings to show: matching the filters, affecting the lens client (`clients`), and not
+ * dismissed unless asked. Order is kept.
+ */
+export function visibleFindings(
+  findings: readonly AcceptedFinding[],
+  options: {
+    filters: FindingFilters;
+    lens: Lens;
+    triage?: ReadonlyMap<string, Pick<TriageEntry, 'state'>>;
+  },
+): AcceptedFinding[] {
+  const { filters, lens, triage } = options;
+  return findings.filter((f) => {
+    if (!filters.severities.has(f.severity) || !filters.kinds.has(f.kind)) return false;
+    if (filters.agreement === 'agreed' && !hostsAgree(f)) return false;
+    if (filters.agreement === 'single' && hostsAgree(f)) return false;
+    if (lens !== null && !f.clients.includes(lens)) return false;
+    if (!filters.showDismissed && triage?.get(f.id)?.state === 'dismissed') return false;
+    return true;
+  });
+}
+
+/**
+ * Matrix rows the lens may use: only those of a matrix computed for the shown graph version.
+ * While a refresh after a rescan is pending, or failed, this is null (no definite dimming).
+ */
+export function currentMatrixRows<G>(
+  matrix: { rows: ContextMatrixRow[] } | null,
+  matrixGraph: G | null,
+  graph: G,
+): ContextMatrixRow[] | null {
+  return matrix && matrixGraph === graph ? matrix.rows : null;
+}
+
+/** Lens dimming: nodes the lens client does not read, and nodes it may not read (unverified). */
+export interface LensDim {
+  out: Set<string>;
+  uncertain: Set<string>;
+}
+
+/**
+ * Lens dimming, or null without a lens. Agent files use the client matrix (H2.5): `none` for
+ * that client, or a verified `excluded`, is out; an unverified `excluded` is only `uncertain`
+ * (the docs do not say it is skipped). Other nodes with a source are out only when their
+ * adapter engine is another client (e.g. a `.cursor/` MCP config under the Claude lens);
+ * shared nodes and directories stay in. While the matrix is not loaded (`rows` null) nothing is
+ * dimmed: no guess from engines alone.
+ */
+export function lensFilter(
+  graph: AgentGraph,
+  rows: readonly ContextMatrixRow[] | null,
+  lens: Lens,
+): LensDim | null {
+  if (lens === null) return null;
+  const dim: LensDim = { out: new Set(), uncertain: new Set() };
+  if (rows === null) return dim;
+  const byNode = new Map<string, ContextMatrixRow>();
+  const byPath = new Map<string, ContextMatrixRow>();
+  for (const row of rows) {
+    if (row.nodeId) byNode.set(row.nodeId, row);
+    byPath.set(row.path, row);
+  }
+  for (const node of graph.nodes) {
+    const row = byNode.get(node.id) ?? (node.source ? byPath.get(node.source.path) : undefined);
+    if (row) {
+      const cell = row.cells[lens];
+      if (cell.load === 'none' || (cell.load === 'excluded' && cell.verified)) dim.out.add(node.id);
+      else if (cell.load === 'excluded') dim.uncertain.add(node.id);
+      continue;
+    }
+    if (node.kind === 'directory' || !node.source) continue;
+    const engine = nodeEngine(node);
+    if (engine !== 'shared' && engine !== lens) dim.out.add(node.id);
+  }
+  return dim;
+}
+
+/** Badge of one node over the shown findings. */
+export interface FindingBadge {
+  total: number;
+  worst: Severity;
+  /** Shown findings on this node whose state is not `current`. */
+  stale: number;
+  findingIds: string[];
+}
+
+/** Per-node badges for the shown findings (cited nodes; a node counts each finding once). */
+export function nodeBadges(findings: readonly AcceptedFinding[]): Map<string, FindingBadge> {
+  const out = new Map<string, FindingBadge>();
+  for (const f of findings) {
+    for (const nodeId of new Set(f.citations.map((c) => c.nodeId))) {
+      const badge = out.get(nodeId) ?? { total: 0, worst: f.severity, stale: 0, findingIds: [] };
+      badge.total++;
+      if (SEVERITY_RANK[f.severity] > SEVERITY_RANK[badge.worst]) badge.worst = f.severity;
+      if (f.state !== 'current') badge.stale++;
+      badge.findingIds.push(f.id);
+      out.set(nodeId, badge);
+    }
+  }
+  return out;
+}
+
+/** Distinct cited node ids of a finding, in citation order. */
+export function citedNodeIds(finding: Pick<AcceptedFinding, 'citations'>): string[] {
+  return [...new Set(finding.citations.map((c) => c.nodeId))];
+}
+
+export type FindingSortKey = 'severity' | 'kind' | 'client' | 'stale' | 'hosts';
+export interface FindingSort {
+  key: FindingSortKey;
+  dir: 'asc' | 'desc';
+}
+
+function sortValue(f: AcceptedFinding, key: FindingSortKey): number | string {
+  switch (key) {
+    case 'severity':
+      return SEVERITY_RANK[f.severity];
+    case 'kind':
+      return f.kind;
+    case 'client':
+      return [...f.clients].sort().join(',');
+    case 'stale':
+      return f.state === 'current' ? 0 : 1;
+    case 'hosts':
+      return new Set(f.hosts).size;
+  }
+}
+
+/**
+ * Sorted copy: by the key (severity / stale / hosts descending means worst / stale / most hosts
+ * first), then severity (worst first), then title and id, so the order is stable.
+ */
+export function sortFindings(
+  findings: readonly AcceptedFinding[],
+  sort: FindingSort,
+): AcceptedFinding[] {
+  const sign = sort.dir === 'asc' ? 1 : -1;
+  const cmp = (a: number | string, b: number | string) => (a < b ? -1 : a > b ? 1 : 0);
+  return [...findings].sort(
+    (a, b) =>
+      sign * cmp(sortValue(a, sort.key), sortValue(b, sort.key)) ||
+      SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity] ||
+      a.title.localeCompare(b.title) ||
+      cmp(a.id, b.id),
+  );
+}
+
+/** Clicking a header: same key flips the direction; a new key starts descending (worst first) or ascending for text. */
+export function nextFindingSort(current: FindingSort, key: FindingSortKey): FindingSort {
+  if (current.key === key) return { key, dir: current.dir === 'asc' ? 'desc' : 'asc' };
+  return { key, dir: key === 'kind' || key === 'client' ? 'asc' : 'desc' };
+}
+
+/** Citation offsets as a source focus (same convention as scanner spans). */
+export function citationFocus(citation: AcceptedCitation): SourceLocation {
+  return {
+    path: citation.path,
+    contentHash: citation.contentHash,
+    start: citation.start,
+    end: citation.end,
+    adapter: 'host-ai',
   };
 }

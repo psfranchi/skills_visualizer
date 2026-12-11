@@ -1,6 +1,14 @@
-import { CLIENTS, type Client } from '../analysis/schema';
+import { CLIENTS, type Client, FINDING_KINDS, type FindingKind } from '../analysis/schema';
 import { NODE_KINDS, type NodeKind, SEVERITIES, type Severity } from '../core';
-import { defaultFilters, ENGINE_FILTERS, type EngineFilter, type Filters } from './model';
+import {
+  defaultFilters,
+  defaultFindingFilters,
+  ENGINE_FILTERS,
+  type EngineFilter,
+  type Filters,
+  type FindingFilters,
+  type Lens,
+} from './model';
 
 /**
  * Shareable view state in the URL fragment (`#sel=…&kind=…&z=…`). The fragment never reaches
@@ -33,6 +41,14 @@ export interface UrlState {
   /** Collapsed cluster ids (`cluster:<dir>`). */
   collapsed: string[];
   zoom: UrlViewport | null;
+  /** AI annotation layer on (`annotations=on`; off by default). */
+  annotations: boolean;
+  /** Client lens (`lens=claude|codex|cursor`; none by default). */
+  lens: Lens;
+  /** Selected finding id (`fnd`, 64 hex). */
+  finding: string | null;
+  /** Finding filters (`fsev`, `fkind`, `agree`, `dism=1`). */
+  findingFilters: FindingFilters;
 }
 
 /**
@@ -64,8 +80,15 @@ export function defaultUrlState(): UrlState {
     filters: defaultFilters(),
     collapsed: [],
     zoom: null,
+    annotations: false,
+    lens: null,
+    finding: null,
+    findingFilters: defaultFindingFilters(),
   };
 }
+
+const AGREEMENTS = ['all', 'agreed', 'single'] as const;
+const FINDING_ID = /^[0-9a-f]{64}$/;
 
 function sameSet<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): boolean {
   return a.size === b.size && [...a].every((v) => b.has(v));
@@ -99,6 +122,19 @@ export function encodeUrlState(state: UrlState): string {
   if (f.showInferred !== d.showInferred) params.set('inf', f.showInferred ? '1' : '0');
   if (f.focusSelection !== d.focusSelection) params.set('focus', f.focusSelection ? '1' : '0');
   for (const id of [...state.collapsed].sort()) params.append('col', id);
+  if (state.annotations) params.set('annotations', 'on');
+  if (state.lens !== null) params.set('lens', state.lens);
+  if (state.finding) params.set('fnd', state.finding);
+  const ff = state.findingFilters;
+  const df = defaultFindingFilters();
+  if (!sameSet(ff.severities, df.severities)) {
+    params.set('fsev', ordered(ff.severities, SEVERITIES).join(',') || '-');
+  }
+  if (!sameSet(ff.kinds, df.kinds)) {
+    params.set('fkind', ordered(ff.kinds, FINDING_KINDS).join(',') || '-');
+  }
+  if (ff.agreement !== 'all') params.set('agree', ff.agreement);
+  if (ff.showDismissed) params.set('dism', '1');
   if (state.zoom) {
     const { k, cx, cy } = state.zoom;
     params.set('z', `${round(k, 3)},${round(cx, 0)},${round(cy, 0)}`);
@@ -111,6 +147,19 @@ function enumList<T extends string>(raw: string | null, allowed: readonly T[]): 
   if (raw === '-') return new Set();
   const values = raw.split(',').filter((v): v is T => (allowed as readonly string[]).includes(v));
   return new Set(values);
+}
+
+/**
+ * Finding filters (H4): `-` (what the app writes for an empty set) is the only way to say
+ * "none"; a list in which no value is allowed is malformed and falls back to the default (null),
+ * so a bad hand-made fragment never silently hides every finding.
+ */
+function findingEnumList<T extends string>(
+  raw: string | null,
+  allowed: readonly T[],
+): Set<T> | null {
+  const values = enumList(raw, allowed);
+  return values && (raw === '-' || values.size > 0) ? values : null;
 }
 
 function flag(raw: string | null, fallback: boolean): boolean {
@@ -153,7 +202,22 @@ export function decodeUrlState(hash: string): UrlState {
   const view = params.get('view');
   const client = params.get('cl');
   const dir = params.get('dir');
+  const lens = params.get('lens');
+  const finding = params.get('fnd');
+  const agree = params.get('agree');
+  const df = defaultFindingFilters();
   return {
+    annotations: params.get('annotations') === 'on',
+    lens: (CLIENTS as readonly string[]).includes(lens ?? '') ? (lens as Client) : null,
+    finding: finding !== null && FINDING_ID.test(finding) ? finding : null,
+    findingFilters: {
+      severities: findingEnumList<Severity>(params.get('fsev'), SEVERITIES) ?? df.severities,
+      kinds: findingEnumList<FindingKind>(params.get('fkind'), FINDING_KINDS) ?? df.kinds,
+      agreement: (AGREEMENTS as readonly string[]).includes(agree ?? '')
+        ? (agree as FindingFilters['agreement'])
+        : 'all',
+      showDismissed: flag(params.get('dism'), false),
+    },
     view: (VIEWS as readonly string[]).includes(view ?? '') ? (view as View) : 'graph',
     client: (CLIENTS as readonly string[]).includes(client ?? '') ? (client as Client) : 'claude',
     dir: dir !== null && isRepoDir(dir) ? dir : '.',

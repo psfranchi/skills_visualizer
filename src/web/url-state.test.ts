@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { defaultFilters } from './model';
+import { defaultFilters, defaultFindingFilters } from './model';
 import {
   ALL_CLUSTERS,
   boundViewport,
@@ -30,6 +30,15 @@ function full(): UrlState {
     },
     collapsed: ['cluster:docs', 'cluster:.claude/skills'],
     zoom: { k: 0.4567, cx: 123.4, cy: -56.7 },
+    annotations: true,
+    lens: 'cursor',
+    finding: 'f'.repeat(64),
+    findingFilters: {
+      severities: new Set(['error']),
+      kinds: new Set(['conflict', 'duplicate']),
+      agreement: 'agreed',
+      showDismissed: true,
+    },
   };
 }
 
@@ -50,6 +59,27 @@ describe('URL state', () => {
     expect(historyKey({ ...base, view: 'context' })).not.toBe(historyKey(base));
     expect(historyKey({ ...base, client: 'codex' })).not.toBe(historyKey(base));
     expect(historyKey({ ...base, dir: 'src' })).not.toBe(historyKey(base));
+  });
+
+  it('reads the AI annotation state (H4); invalid values fall back to off / none', () => {
+    expect(decodeUrlState('#annotations=on')).toMatchObject({ annotations: true, lens: null });
+    expect(decodeUrlState('#annotations=yes').annotations).toBe(false);
+    expect(decodeUrlState('#lens=codex').lens).toBe('codex');
+    expect(decodeUrlState('#lens=gemini').lens).toBeNull();
+    expect(decodeUrlState(`#fnd=${'a'.repeat(64)}`).finding).toBe('a'.repeat(64));
+    expect(decodeUrlState('#fnd=../x').finding).toBeNull();
+    expect(decodeUrlState('#agree=maybe').findingFilters.agreement).toBe('all');
+    expect([...decodeUrlState('#fsev=error,bogus').findingFilters.severities]).toEqual(['error']);
+    // Nothing valid: the defaults, never an empty filter that hides every finding.
+    const bad = decodeUrlState('#fsev=bogus&fkind=nope');
+    expect(bad.findingFilters.severities).toEqual(defaultFindingFilters().severities);
+    expect(bad.findingFilters.kinds).toEqual(defaultFindingFilters().kinds);
+    // `-` is the explicit empty filter.
+    expect(decodeUrlState('#fsev=-').findingFilters.severities.size).toBe(0);
+    expect(encodeUrlState({ ...defaultUrlState(), annotations: true })).toBe('annotations=on');
+    const base = defaultUrlState();
+    expect(historyKey({ ...base, annotations: true })).not.toBe(historyKey(base));
+    expect(historyKey({ ...base, lens: 'claude' })).not.toBe(historyKey(base));
   });
 
   it('writes nothing for the default view', () => {

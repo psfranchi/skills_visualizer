@@ -6,10 +6,12 @@ import { CODEX_PROJECT_DOC_MAX_BYTES } from '../scanner/conflicts';
 import {
   arcPath,
   BAND,
+  bandCentres,
   bandHeight,
   conflictArcs,
   contextDirChoices,
   dirOfPath,
+  findingArcs,
   formatTokens,
   groupLayers,
   layoutStack,
@@ -369,5 +371,60 @@ describe('summary and helpers', () => {
     ).toEqual(['.', 'packages/api', 'src', 'src/web']);
     expect(dirOfPath('AGENTS.md')).toBe('.');
     expect(dirOfPath('a/b/c.md')).toBe('a/b');
+  });
+});
+
+describe('AI finding arcs (H4)', () => {
+  const r = response('cursor', [
+    layer('AGENTS.md'),
+    layer('.cursor/rules/house.mdc', { kind: 'rule', activation: 'always-apply' }),
+    layer('CLAUDE.md', { load: 'excluded' }),
+  ]);
+  const out = layoutStack(r, () => 500);
+  const cite = (path: string, role: 'a' | 'b' | 'context') => ({
+    path,
+    contentHash: 'a'.repeat(64),
+    quote: 'q',
+    role,
+    nodeId: `n:${path}`,
+    start: { offset: 0, line: 1, column: 1 },
+    end: { offset: 1, line: 1, column: 2 },
+  });
+  const finding = (
+    id: string,
+    clients: ('claude' | 'codex' | 'cursor')[],
+    citations: ReturnType<typeof cite>[],
+    state: 'current' | 'stale' = 'current',
+  ) => ({ id: id.repeat(64), severity: 'warning' as const, title: id, state, clients, citations });
+
+  it('joins the cited layers that are both in the stack; others are skipped', () => {
+    const arcs = findingArcs(
+      [
+        finding(
+          'f',
+          ['cursor'],
+          [cite('.cursor/rules/house.mdc', 'b'), cite('AGENTS.md', 'a'), cite('x.md', 'context')],
+          'stale',
+        ),
+        finding('e', ['cursor'], [cite('AGENTS.md', 'a')]),
+      ],
+      out,
+      'cursor',
+    );
+    expect(arcs).toHaveLength(1);
+    expect(arcs[0]).toMatchObject({ a: 'AGENTS.md', b: '.cursor/rules/house.mdc', stale: true });
+    expect(arcs[0]?.ya).toBeLessThan(arcs[0]?.yb ?? 0);
+  });
+
+  it('only draws findings that name the stack client, between layers it loads', () => {
+    const pair = [cite('AGENTS.md', 'a'), cite('.cursor/rules/house.mdc', 'b')];
+    expect(findingArcs([finding('c', ['claude', 'codex'], pair)], out, 'cursor')).toEqual([]);
+    expect(bandCentres(out).has('CLAUDE.md')).toBe(true); // laid out, in the excluded section
+    const excluded = [cite('AGENTS.md', 'a'), cite('CLAUDE.md', 'b')];
+    expect(findingArcs([finding('d', ['cursor'], excluded)], out, 'cursor')).toEqual([]);
+  });
+
+  it('bows AI arcs wider than deterministic ones', () => {
+    expect(arcPath(60, 10, 40, 60, 34)).not.toBe(arcPath(60, 10, 40, 60));
   });
 });

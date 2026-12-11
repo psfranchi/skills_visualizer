@@ -1,15 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { Client, ContextMatrixResponse, ContextResponse } from '../analysis/schema';
+import type {
+  Client,
+  ContextMatrixResponse,
+  ContextResponse,
+  FindingsResponse,
+  RubricRule,
+  StatusResponse,
+  TriageAction,
+} from '../analysis/schema';
 import { type AgentGraph, type AgentNode, NODE_KINDS, type NodeKind, type RepoPath } from '../core';
 import { buildClusterTree, clusterAncestors, clusterIdsTopDown, layoutClustered } from '../layout';
 import type { Meta } from '../server/app';
 import { editableSkillPaths, nodeIsEditable } from '../source-editing';
+import { annotationViews } from './annotations';
 import {
   fetchContext,
   fetchContextMatrix,
+  fetchFindings,
   fetchGraph,
   fetchMeta,
+  fetchStatus,
   fetchViewState,
+  postTriage,
   rescan,
   saveViewState,
   saveViewStateOnExit,
@@ -19,6 +31,8 @@ import { CommandPalette } from './CommandPalette';
 import { ContextStackView } from './ContextStackView';
 import { loadedByText, ringSegments } from './client-matrix';
 import { CLIENT_LABELS, contextDirChoices, dirOfPath } from './context-model';
+import { FindingInspector } from './FindingInspector';
+import { FindingsPanel } from './FindingsPanel';
 import { type Camera, type CameraTarget, GraphCanvas, type Viewport } from './GraphCanvas';
 import type { ClusterView, NodeAction } from './graph-render';
 import { HoverCard } from './HoverCard';
@@ -26,15 +40,22 @@ import { Inspector } from './Inspector';
 import { Legend } from './Legend';
 import { instructionLoadPath } from './load-path';
 import {
+  citedNodeIds,
+  currentMatrixRows,
   type Filters,
+  type FindingFilters,
   filtersChangingFit,
   focusNeighborhood,
+  type Lens,
+  lensFilter,
   listedNodes,
+  nodeBadges,
   nodeDiagnosticCounts,
   nodeSeverities,
   revealFilters,
   searchMatches,
   structureKey,
+  visibleFindings,
   visibleGraph,
 } from './model';
 import { NodeList } from './NodeList';
@@ -114,6 +135,16 @@ function nodeOrder(
   );
 }
 
+/** "3 files changed since the analysis, 1 finding stale". */
+function statusText(status: StatusResponse): string {
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  const files = status.counts.changed + status.counts.added + status.counts.removed;
+  const parts: string[] = [];
+  if (files > 0) parts.push(`${plural(files, 'file')} changed since the analysis`);
+  if (status.findings.stale > 0) parts.push(`${plural(status.findings.stale, 'finding')} stale`);
+  return `${parts.join(', ')}.`;
+}
+
 function hashText(): string {
   return window.location.hash.replace(/^#/, '');
 }
@@ -130,9 +161,22 @@ export function App() {
   const [contextClient, setContextClient] = useState<Client>(initial.client);
   const [contextDir, setContextDir] = useState<string>(initial.dir);
   const [matrix, setMatrix] = useState<ContextMatrixResponse | null>(null);
+  /** The graph version `matrix` was computed for (the lens only trusts a current matrix). */
+  const [matrixGraph, setMatrixGraph] = useState<AgentGraph | null>(null);
   const [matrixError, setMatrixError] = useState<string | null>(null);
   const [context, setContext] = useState<ContextResponse | null>(null);
   const [contextError, setContextError] = useState<string | null>(null);
+  /** AI annotation layer (H4): off unless `annotations=on`. */
+  const [annotations, setAnnotations] = useState(initial.annotations);
+  const [lens, setLens] = useState<Lens>(initial.lens);
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(initial.finding);
+  const [findingFilters, setFindingFilters] = useState<FindingFilters>(initial.findingFilters);
+  const [findingsData, setFindingsData] = useState<FindingsResponse | null>(null);
+  const [findingsError, setFindingsError] = useState<string | null>(null);
+  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [sideTab, setSideTab] = useState<'nodes' | 'findings'>(
+    initial.annotations ? 'findings' : 'nodes',
+  );
   /** Collapsed cluster ids as stored; `*` (ALL_CLUSTERS) means every cluster ("collapse all"). */
   const [collapsedState, setCollapsedState] = useState<ReadonlySet<string>>(
     () => new Set(initial.collapsed),
@@ -202,6 +246,7 @@ export function App() {
       (m) => {
         if (!live) return;
         setMatrix(m);
+        setMatrixGraph(graph);
         setMatrixError(null);
       },
       (e: unknown) => {
@@ -212,6 +257,27 @@ export function App() {
       live = false;
     };
   }, [graph]);
+
+  // AI findings, triage and analysis status (H4): fetched only while annotations are on, again
+  // for every graph version (a rescan re-derives stale states).
+  useEffect(() => {
+    if (!graph || !annotations) return;
+    let live = true;
+    Promise.all([fetchFindings(), fetchStatus()]).then(
+      ([f, st]) => {
+        if (!live) return;
+        setFindingsData(f);
+        setStatus(st);
+        setFindingsError(null);
+      },
+      (e: unknown) => {
+        if (live) setFindingsError(e instanceof Error ? e.message : 'Loading AI findings failed');
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [graph, annotations]);
 
   // Context stack of the chosen client and directory, fetched while that view is open.
   useEffect(() => {
@@ -257,6 +323,56 @@ export function App() {
   }, [pinned, pins]);
 
   const visible = useMemo(() => (graph ? visibleGraph(graph, filters) : null), [graph, filters]);
+  const triage = useMemo(
+    () => new Map((findingsData?.triage ?? []).map((e) => [e.findingId, e])),
+    [findingsData],
+  );
+  const rules = useMemo(
+    () => new Map<string, RubricRule>((findingsData?.rules ?? []).map((r) => [r.ref, r])),
+    [findingsData],
+  );
+  /** Findings after the finding filters, lens and dismissals; empty while annotations are off. */
+  const shownFindings = useMemo(
+    () =>
+      annotations && findingsData
+        ? visibleFindings(findingsData.findings, { filters: findingFilters, lens, triage })
+        : [],
+    [annotations, findingsData, findingFilters, lens, triage],
+  );
+  const selectedFinding = useMemo(
+    () =>
+      annotations && selectedFindingId
+        ? (findingsData?.findings.find((f) => f.id === selectedFindingId) ?? null)
+        : null,
+    [annotations, selectedFindingId, findingsData],
+  );
+  // A finding hidden by the filters, the lens or a dismissal is no longer selected (its inspector
+  // and graph focus would point at something the list and the arcs do not show).
+  useEffect(() => {
+    if (!selectedFindingId || !findingsData || !annotations) return;
+    if (!shownFindings.some((f) => f.id === selectedFindingId)) setSelectedFindingId(null);
+  }, [selectedFindingId, findingsData, annotations, shownFindings]);
+  const annotationLayer = useMemo(
+    () => (annotations && visible ? annotationViews(shownFindings, visible.nodeIds) : undefined),
+    [annotations, shownFindings, visible],
+  );
+  const findingBadges = useMemo(
+    () => (annotations ? nodeBadges(shownFindings) : undefined),
+    [annotations, shownFindings],
+  );
+  const staleNodeIds = useMemo(() => {
+    if (!annotations || !graph || !status) return undefined;
+    const paths = new Set([...status.changed, ...status.added]);
+    return new Set(
+      graph.nodes.filter((n) => n.source && paths.has(n.source.path)).map((n) => n.id),
+    );
+  }, [annotations, graph, status]);
+  const lensDim = useMemo(
+    // While the matrix for this graph version is pending or failed: no definite dimming.
+    () =>
+      graph && lens ? lensFilter(graph, currentMatrixRows(matrix, matrixGraph, graph), lens) : null,
+    [graph, matrix, matrixGraph, lens],
+  );
   const matches = useMemo(
     () => (graph ? searchMatches(graph.nodes, filters.search) : null),
     [graph, filters.search],
@@ -352,6 +468,8 @@ export function App() {
   const flowEdgeIds = useMemo(() => new Set(instructionPath?.edgeIds ?? []), [instructionPath]);
   const focusIds = useMemo(() => {
     if (!graph || !visible) return null;
+    // A selected finding keeps its cited nodes bright.
+    if (selectedFinding && filters.focusSelection) return new Set(citedNodeIds(selectedFinding));
     const neighborhood = focusNeighborhood(
       graph,
       selectedId,
@@ -362,7 +480,7 @@ export function App() {
     return neighborhood && instructionPath
       ? new Set([...neighborhood, ...instructionPath.nodeIds])
       : neighborhood;
-  }, [graph, visible, selectedId, filters.focusSelection, instructionPath]);
+  }, [graph, visible, selectedId, filters.focusSelection, instructionPath, selectedFinding]);
   const editablePaths = useMemo(() => {
     if (!graph || !meta?.capabilities.write) return new Set<string>();
     return editableSkillPaths(
@@ -384,6 +502,10 @@ export function App() {
       (id) => tree.clusters[id]?.parent ?? null,
     ),
     zoom: zoomRef.current,
+    annotations,
+    lens,
+    finding: annotations ? selectedFindingId : null,
+    findingFilters,
   });
   const urlStateRef = useRef(urlState);
   urlStateRef.current = urlState;
@@ -407,7 +529,20 @@ export function App() {
   // biome-ignore lint/correctness/useExhaustiveDependencies: write when the URL-visible state changes (collapsedKey = collapsed contents).
   useEffect(() => {
     if (loaded) writeUrl(urlStateRef.current(), 'auto');
-  }, [loaded, filters, selectedId, collapsedKey, view, contextClient, contextDir, writeUrl]);
+  }, [
+    loaded,
+    filters,
+    selectedId,
+    collapsedKey,
+    view,
+    contextClient,
+    contextDir,
+    annotations,
+    lens,
+    selectedFindingId,
+    findingFilters,
+    writeUrl,
+  ]);
   const onViewportChange = useCallback(
     (view: Viewport | null, debounce = false) => {
       if (restoringRef.current !== null) {
@@ -453,6 +588,10 @@ export function App() {
       setView(canonical.view);
       setContextClient(canonical.client);
       setContextDir(canonical.dir);
+      setAnnotations(canonical.annotations);
+      setLens(canonical.lens);
+      setSelectedFindingId(canonical.finding);
+      setFindingFilters(canonical.findingFilters);
       setCollapsed(new Set(canonical.collapsed));
       moveCamera(canonical.zoom ? { type: 'view', view: canonical.zoom } : { type: 'fit' });
     };
@@ -482,6 +621,8 @@ export function App() {
   const select = useCallback(
     (id: string | null) => {
       setSelectedId(id);
+      // Picking a node leaves the finding inspector.
+      if (id !== null) setSelectedFindingId(null);
       selectedElsewhere.current = viewRef.current !== 'graph' && id !== null;
       if (id === null) return;
       const ancestors = clusterAncestors(tree, id);
@@ -604,6 +745,33 @@ export function App() {
   const onFilters = (next: Filters) => {
     if (filtersChangingFit(filters, next)) moveCamera({ type: 'fit' });
     setFilters(next);
+  };
+
+  const selectFinding = (id: string) => {
+    const finding = findingsData?.findings.find((f) => f.id === id);
+    setSelectedFindingId(id);
+    if (finding && view === 'graph') moveCamera({ type: 'nodes', ids: citedNodeIds(finding) });
+  };
+
+  const onAnnotations = (on: boolean) => {
+    setAnnotations(on);
+    setSideTab(on ? 'findings' : 'nodes');
+    if (!on) setSelectedFindingId(null);
+  };
+
+  const onLens = (next: Lens) => {
+    setLens(next);
+    if (next !== null && view === 'context') setContextClient(next);
+  };
+
+  const onTriage = async (action: TriageAction, note?: string) => {
+    if (!selectedFinding) return;
+    const entries = await postTriage({
+      findingId: selectedFinding.id,
+      action,
+      ...(note === undefined ? {} : { note }),
+    });
+    setFindingsData((current) => (current ? { ...current, triage: entries } : current));
   };
 
   const zoomToLevel = (level: 'far' | 'mid' | 'close') =>
@@ -744,18 +912,70 @@ export function App() {
         onOpenPalette={() => setPaletteOpen(true)}
         theme={theme.preference}
         onCycleTheme={theme.cycle}
+        annotations={annotations}
+        onAnnotations={onAnnotations}
+        findingCount={annotations && findingsData ? findingsData.findings.length : null}
+        lens={lens}
+        onLens={onLens}
+        onLensStack={() => {
+          if (lens === null) return;
+          setContextClient(lens);
+          switchView('context');
+        }}
       />
-      {error && (
+      {error ? (
         <p className="error banner" role="alert">
           {error}
         </p>
+      ) : (
+        annotations &&
+        status?.state === 'stale' && (
+          <p className="banner analysis-banner" role="status">
+            <span className="stale-swatch" aria-hidden="true" />
+            {statusText(status)} <span className="muted">Re-run:</span>{' '}
+            <code>{status.rerun[0]}</code>
+            <span className="muted">then ask your AI client to analyze again.</span>
+          </p>
+        )
       )}
-      <NodeList
-        nodes={listedNodes(graph, visible, matches)}
-        selectedId={selectedId}
-        severities={severities}
-        onSelect={select}
-      />
+      <div className={`sidebar${annotations ? ' with-tabs' : ''}`}>
+        {annotations && (
+          <fieldset className="segmented sidebar-tabs">
+            <legend className="visually-hidden">Side panel</legend>
+            {(['findings', 'nodes'] as const).map((tab) => (
+              <button
+                key={tab}
+                type="button"
+                aria-pressed={sideTab === tab}
+                className={sideTab === tab ? 'on' : undefined}
+                onClick={() => setSideTab(tab)}
+              >
+                {tab === 'findings' ? `AI findings (${shownFindings.length})` : 'Nodes'}
+              </button>
+            ))}
+          </fieldset>
+        )}
+        {annotations && sideTab === 'findings' ? (
+          <FindingsPanel
+            findings={shownFindings}
+            total={findingsData?.findings.length ?? 0}
+            triage={triage}
+            selectedId={selectedFindingId}
+            filters={findingFilters}
+            onFilters={setFindingFilters}
+            onSelect={selectFinding}
+            lensLabel={lens ? CLIENT_LABELS[lens] : null}
+            error={findingsError}
+          />
+        ) : (
+          <NodeList
+            nodes={listedNodes(graph, visible, matches)}
+            selectedId={selectedId}
+            severities={severities}
+            onSelect={select}
+          />
+        )}
+      </div>
       <main className={`canvas view-${view}`}>
         <GraphCanvas
           ringSegments={rings}
@@ -771,6 +991,12 @@ export function App() {
           flowEdgeIds={flowEdgeIds}
           pinnedIds={pinnedIds}
           diagnosticCounts={diagnosticCounts}
+          annotations={annotationLayer}
+          selectedFindingId={selectedFinding?.id ?? null}
+          findingBadges={findingBadges}
+          staleNodeIds={staleNodeIds}
+          lensDim={lensDim}
+          onSelectFinding={selectFinding}
           camera={camera}
           onViewportChange={onViewportChange}
           onSelect={select}
@@ -791,7 +1017,7 @@ export function App() {
             );
           }}
         />
-        <Legend />
+        <Legend annotations={annotations} />
         {view === 'context' && (
           <div className="view-pane">
             <ContextStackView
@@ -810,6 +1036,9 @@ export function App() {
               onClient={setContextClient}
               onDir={setContextDir}
               onSelect={select}
+              findings={annotations ? shownFindings : undefined}
+              selectedFindingId={selectedFinding?.id ?? null}
+              onSelectFinding={selectFinding}
             />
           </div>
         )}
@@ -825,17 +1054,34 @@ export function App() {
           </div>
         )}
       </main>
-      <Inspector
-        graph={graph}
-        node={selected}
-        severities={filters.severities}
-        visibleEdgeIds={visible.edgeIds}
-        canEdit={canEdit}
-        pinned={selected !== null && pinnedIds.has(selected.id)}
-        onUnpin={onUnpin}
-        onSelect={select}
-        onGraphApplied={onGraphApplied}
-      />
+      {selectedFinding ? (
+        <FindingInspector
+          finding={selectedFinding}
+          triage={triage.get(selectedFinding.id)}
+          rules={rules}
+          names={new Map(graph.nodes.map((n) => [n.id, n.name]))}
+          status={status}
+          onSelectNode={(id) => {
+            select(id);
+            if (view === 'graph') moveCamera({ type: 'node', id });
+          }}
+          onClose={() => setSelectedFindingId(null)}
+          onTriage={onTriage}
+          revision={graph}
+        />
+      ) : (
+        <Inspector
+          graph={graph}
+          node={selected}
+          severities={filters.severities}
+          visibleEdgeIds={visible.edgeIds}
+          canEdit={canEdit}
+          pinned={selected !== null && pinnedIds.has(selected.id)}
+          onUnpin={onUnpin}
+          onSelect={select}
+          onGraphApplied={onGraphApplied}
+        />
+      )}
       {paletteOpen && (
         <CommandPalette items={items} onRun={runPalette} onClose={() => setPaletteOpen(false)} />
       )}

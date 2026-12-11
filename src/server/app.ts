@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { contextMatrix } from '../analysis/context-matrix';
 import { contextInputs, effectiveContext } from '../analysis/context-stack';
 import { nodeBadges, servedFindings, withAnnotations } from '../analysis/merge';
+import type { RubricRuleText } from '../analysis/rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
@@ -13,7 +14,14 @@ import {
   type ContextMatrixResponse,
   type ContextResponse,
   type FindingsResponse,
+  type Manifest,
+  type StatusResponse,
+  type TriageEntry,
+  type TriageRequest,
+  TriageRequestSchema,
 } from '../analysis/schema';
+import { analysisStatus } from '../analysis/staleness';
+import { isStorableNote, redactSelfReported, redactTriage } from '../analysis/triage';
 import {
   type AgentGraph,
   type FileSource,
@@ -81,12 +89,27 @@ export interface Services {
   findings?(): Promise<AcceptedFinding[]>;
   /** Rubric versions shipped now, so `stale-rubric` is computed when serving. */
   rubricVersions?(): Promise<{ id: string; version: number }[]>;
+  /** Shipped rubric rules (statement + source) for the finding inspector. */
+  rubricRules?(): Promise<RubricRuleText[]>;
+  /** The last analysis' manifest, or null (H4 `/api/status`). */
+  manifest?(): Promise<Manifest | null>;
+  /** User triage entries (H4); throws when the stored file is unreadable. */
+  triage?(): Promise<TriageEntry[]>;
+  /** Applies one triage action; `liveIds` = finding ids served now (kept first at the cap). */
+  updateTriage?(request: TriageRequest, liveIds: ReadonlySet<string>): Promise<TriageWriteResult>;
 }
 
 const ALLOWED_HOSTNAMES = new Set(['127.0.0.1', 'localhost']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ANNOTATIONS_ON = new Set(['1', 'on', 'true']);
 const MAX_BODY_BYTES = 1024 * 1024;
+/** A triage write: the new entries, or why nothing was written. */
+export type TriageWriteResult =
+  | { ok: true; entries: TriageEntry[] }
+  | { ok: false; reason: 'too-large' | 'unreadable' | 'busy' };
+
+/** `POST /api/triage`: one id, one action and a note of at most 2,000 characters. */
+const MAX_TRIAGE_BODY_BYTES = 16 * 1024;
 
 /** File / script nodes are servable only when something references them for sure. */
 const SERVABLE_EVIDENCE = new Set(['explicit', 'derived']);
@@ -100,7 +123,11 @@ export function hostnameOf(host: string | undefined): string | null {
   }
 }
 
-function error(c: Context, status: 400 | 401 | 403 | 404 | 413 | 415 | 500, message: string) {
+function error(
+  c: Context,
+  status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 500 | 501,
+  message: string,
+) {
   return c.json({ error: message }, status);
 }
 
@@ -212,6 +239,15 @@ function servablePaths(graph: AgentGraph): Map<string, { redact: boolean }> {
   return paths;
 }
 
+/** Triage entries, or none when the service has no triage or its file is unreadable. */
+async function readTriageOrEmpty(services: Services): Promise<TriageEntry[]> {
+  try {
+    return (await services.triage?.()) ?? [];
+  } catch {
+    return [];
+  }
+}
+
 function createApiApp(services: Services, authToken: string | undefined) {
   /**
    * Client matrix per graph version: up to MAX_STACK_DIRS × 3 stacks, so it is computed once per
@@ -244,13 +280,63 @@ function createApiApp(services: Services, authToken: string | undefined) {
         graph,
         await services.rubricVersions?.(),
       );
+      const cited = new Set(findings.flatMap((f) => f.rubricRefs));
+      const rules = ((await services.rubricRules?.()) ?? []).filter((r) => cited.has(r.ref));
       const body: FindingsResponse = {
         schemaVersion: ANALYSIS_SCHEMA_VERSION,
-        findings,
+        findings: redactSelfReported(findings),
         badges: nodeBadges(findings, graph),
+        triage: redactTriage(await readTriageOrEmpty(services)),
+        rules,
       };
       return c.json(body);
     })
+    .get('/status', async (c) => {
+      const graph = await services.graph();
+      const findings = servedFindings(
+        (await services.findings?.()) ?? [],
+        graph,
+        await services.rubricVersions?.(),
+      );
+      const body: StatusResponse = analysisStatus({
+        manifest: (await services.manifest?.()) ?? null,
+        graph,
+        findings,
+        triage: await readTriageOrEmpty(services),
+      });
+      return c.json(body);
+    })
+    .post(
+      '/triage',
+      bodyLimit({
+        maxSize: MAX_TRIAGE_BODY_BYTES,
+        onError: (c) => error(c, 413, 'Payload too large'),
+      }),
+      validator('json', parseWith(TriageRequestSchema)),
+      async (c) => {
+        if (!services.updateTriage) return error(c, 501, 'Triage is not available');
+        const request = c.req.valid('json');
+        if (request.note !== undefined && !isStorableNote(request.note)) {
+          return error(c, 400, 'Invalid note');
+        }
+        // Only findings `/api/findings` serves can be triaged (ids are sha256, never paths).
+        const graph = await services.graph();
+        const served = servedFindings(
+          (await services.findings?.()) ?? [],
+          graph,
+          await services.rubricVersions?.(),
+        );
+        const ids = new Set(served.map((f) => f.id));
+        if (!ids.has(request.findingId)) return error(c, 404, 'Unknown finding');
+        const result = await services.updateTriage(request, ids);
+        if (result.ok) return c.json({ entries: redactTriage(result.entries) });
+        if (result.reason === 'too-large') {
+          return error(c, 413, 'Triage store is full; shorten or clear notes first');
+        }
+        if (result.reason === 'busy') return error(c, 409, 'Triage store is busy; try again');
+        return error(c, 409, 'Triage store is unreadable');
+      },
+    )
     .post(
       '/scan',
       bodyLimit({ maxSize: MAX_BODY_BYTES, onError: (c) => error(c, 413, 'Payload too large') }),

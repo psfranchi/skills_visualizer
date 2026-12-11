@@ -16,7 +16,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import {
-  link,
   lstat,
   mkdir,
   open,
@@ -28,7 +27,6 @@ import {
   rm,
   symlink,
   unlink,
-  utimes,
 } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,7 +48,11 @@ import {
   RunRecordSchema,
   type RunRejectionReason,
   SafeIdSchema,
+  type Triage,
+  type TriageRequest,
+  TriageSchema,
 } from '../../analysis/schema';
+import { applyTriage, emptyTriage } from '../../analysis/triage';
 import { validateFindings } from '../../analysis/validate';
 import { type RepoPath, sha256Hex } from '../../core';
 
@@ -60,14 +62,14 @@ export const PACKET_DIR = 'packet';
 export const RESULTS_DIR = 'results';
 /** Host inbox (`findings/inbox/<runId>.json`) and per-run records (`findings/rejected-<runId>.json`). */
 export const FINDINGS_DIR = 'findings';
+/** User triage (H4): `.skills-visualizer/triage.json`, replaced atomically per change. */
+export const TRIAGE_FILE = 'triage.json';
 type GenerationLink = typeof PACKET_DIR | typeof RESULTS_DIR;
 /** Generation directories that a live link may point to. */
 const GENERATION: Record<GenerationLink, RegExp> = {
   packet: /^packet-gen-[0-9a-f-]{36}$/,
   results: /^results-gen-[0-9a-f-]{36}$/,
 };
-/** A submit lock older than this is left over from a crashed run and is taken over. */
-const STALE_LOCK_MS = 10 * 60 * 1000;
 /** Nested ignore file: everything except the committed config stays out of git. */
 export const STATE_GITIGNORE = '*\n!config.json\n!.gitignore\n';
 /** Largest manifest / previous index read for `--changed-only`. */
@@ -420,78 +422,90 @@ export type SubmitResult =
     };
 
 const LOCK_NAME = '.submit.lock';
-/** How often a running submit refreshes its lock's mtime (well under `STALE_LOCK_MS`). */
-const LOCK_REFRESH_MS = 60 * 1000;
+/** Triage read-update-replace lock (H4), shared by every process serving this repo. */
+const TRIAGE_LOCK_NAME = '.triage.lock';
+/** The state locks: `analyze submit` (H3) and triage writes (H4). */
+export const STATE_LOCKS = { submit: LOCK_NAME, triage: TRIAGE_LOCK_NAME } as const;
 
-function busy(): Error {
-  return new Error('another `analyze submit` is running (.skills-visualizer/.submit.lock)');
+/** Thrown when another process holds a state lock. */
+export class StateBusyError extends Error {}
+
+/** The pid a lock file records (`pid:<n> <token>`), or null. Read for messages only. */
+function recordedPid(text: string | null): number | null {
+  const pid = Number(/^pid:(\d+) /.exec(text ?? '')?.[1]);
+  return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+}
+
+function processRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
 }
 
 /**
- * Takes the submit lock: a file created with O_EXCL holding a random token. A lock older than
- * `STALE_LOCK_MS` (crashed run) is taken over by renaming it to a unique name — only one taker's
- * rename can succeed — and rechecking that the moved file is still stale (if a fresh lock was
- * moved by mistake it is put back). While held, the lock's mtime is refreshed every minute.
- * Release removes the lock only when it still holds this token.
+ * The busy error for `lock`. When the recorded holder process is not running, the message says
+ * how to recover by hand; the lock is never removed automatically.
  */
-async function acquireLock(state: StateDir): Promise<() => Promise<void>> {
-  const lock = path.join(state.dir, LOCK_NAME);
-  const token = randomUUID();
-  const owned = async () => (await state.readSmallFile(lock))?.trim() === token;
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await state.createFile(lock, `${token}\n`);
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw busy();
+async function busy(state: StateDir, lock: string, name: string): Promise<StateBusyError> {
+  const what =
+    name === LOCK_NAME
+      ? 'another `analyze submit` is running'
+      : 'another process is updating .skills-visualizer';
+  let hint = '';
+  try {
+    const pid = recordedPid(await state.readSmallFile(lock));
+    if (pid !== null && !processRunning(pid)) {
+      hint = `; holder pid ${pid} is not running; delete ${lock} to recover`;
     }
-    let stat: Awaited<ReturnType<typeof lstat>>;
-    try {
-      stat = await lstat(lock);
-    } catch {
-      continue; // released meanwhile
-    }
-    if (!stat.isFile() || Date.now() - stat.mtimeMs < STALE_LOCK_MS) throw busy();
-    const aside = path.join(state.dir, `${LOCK_NAME}.stale-${randomUUID()}`);
-    try {
-      await rename(lock, aside);
-    } catch {
-      throw busy(); // another taker moved it first
-    }
-    const moved = await lstat(aside);
-    if (Date.now() - moved.mtimeMs < STALE_LOCK_MS) {
-      // A fresh lock replaced the stale one before our rename: put it back and give up.
-      try {
-        await link(aside, lock);
-      } catch {
-        // a newer lock exists; leave it
-      }
-      await rm(aside, { force: true });
-      throw busy();
-    }
-    await rm(aside, { force: true });
+  } catch {
+    // message only
   }
-  const timer = setInterval(() => {
-    void (async () => {
-      if (await owned()) {
-        const now = new Date();
-        await utimes(lock, now, now);
-      }
-    })().catch(() => {});
-  }, LOCK_REFRESH_MS);
-  timer.unref();
+  return new StateBusyError(`${what} (${lock})${hint}`);
+}
+
+/**
+ * Takes a state lock (the submit lock, the triage lock): a file created with O_EXCL holding
+ * `pid:<pid> <random token>`, read back to confirm the token. A lock that exists is never
+ * removed or taken over here, even when it looks left over by a crashed process: the taker
+ * gets `StateBusyError`, whose message names the lock file (and, when the recorded process is
+ * gone, says to delete it). Release removes the lock only when it still holds this token.
+ * Shared by `analyze submit` (H3) and triage (H4).
+ */
+async function acquireLock(
+  state: StateDir,
+  name: string = LOCK_NAME,
+): Promise<() => Promise<void>> {
+  const lock = path.join(state.dir, name);
+  const token = randomUUID();
+  const owned = async () => (await state.readSmallFile(lock))?.trim().endsWith(` ${token}`);
+  try {
+    await state.createFile(lock, `pid:${process.pid} ${token}\n`);
+  } catch {
+    throw await busy(state, lock, name);
+  }
+  if (!(await owned())) throw await busy(state, lock, name);
   return async () => {
-    clearInterval(timer);
     if (await owned()) await rm(lock, { force: true });
   };
 }
 
-/** Takes and returns a release for the submit lock (exported for tests). */
-export async function acquireSubmitLock(root: string): Promise<() => Promise<void>> {
+/** Takes a state lock by name and returns its release (exported for tests). */
+export async function acquireStateLock(
+  root: string,
+  name: (typeof STATE_LOCKS)[keyof typeof STATE_LOCKS],
+): Promise<() => Promise<void>> {
   await ensureStateDir(root);
   const state = await StateDir.open(root, true);
   if (!state) throw new Error('could not open the state directory');
-  return acquireLock(state);
+  return acquireLock(state, name);
+}
+
+/** Takes and returns a release for the submit lock (exported for tests). */
+export async function acquireSubmitLock(root: string): Promise<() => Promise<void>> {
+  return acquireStateLock(root, LOCK_NAME);
 }
 
 /** Replaces `file` atomically: a new O_EXCL temp file in the same verified directory, renamed over it. */
@@ -642,5 +656,138 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
     };
   } finally {
     await release();
+  }
+}
+
+// --- Triage (H4) -------------------------------------------------------------------
+
+export type TriageRead =
+  | { state: 'absent'; triage: Triage }
+  | { state: 'ok'; triage: Triage }
+  | { state: 'unreadable' };
+
+/**
+ * Largest `triage.json` a write may produce: half the read cap (`MAX_STATE_FILE_BYTES`), so a
+ * successful write can always be read back. A write over it is refused (`TriageTooLargeError`)
+ * rather than evicting decisions or notes the user made.
+ */
+export const MAX_TRIAGE_FILE_BYTES = MAX_STATE_FILE_BYTES / 2;
+
+/** The updated triage would exceed `MAX_TRIAGE_FILE_BYTES`; nothing was written. */
+export class TriageTooLargeError extends Error {}
+
+/** The stored triage exists but is unreadable; nothing was written. */
+export class TriageUnreadableError extends Error {}
+
+/**
+ * `.skills-visualizer/triage.json` (regular file, no symlink, size-capped): `absent` (no file or
+ * no state directory yet; reads as empty), `ok`, or `unreadable` (exists but oversized, a
+ * symlink, or invalid).
+ */
+export async function readTriage(root: string): Promise<TriageRead> {
+  const realRoot = await realpath(root);
+  const file = path.join(realRoot, STATE_DIR, TRIAGE_FILE);
+  if (await missing(path.join(realRoot, STATE_DIR))) {
+    return { state: 'absent', triage: emptyTriage() };
+  }
+  const state = await StateDir.open(root, false);
+  if (!state) return { state: 'unreadable' };
+  if (await missing(file)) return { state: 'absent', triage: emptyTriage() };
+  const text = await state.readSmallFile(file);
+  if (text === null) return { state: 'unreadable' };
+  try {
+    const parsed = TriageSchema.safeParse(JSON.parse(text));
+    return parsed.success ? { state: 'ok', triage: parsed.data } : { state: 'unreadable' };
+  } catch {
+    return { state: 'unreadable' };
+  }
+}
+
+/** How long a triage write waits for another process's triage lock. */
+const TRIAGE_LOCK_WAIT_MS = 3000;
+
+async function acquireTriageLock(state: StateDir, waitMs: number): Promise<() => Promise<void>> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return await acquireLock(state, TRIAGE_LOCK_NAME);
+    } catch (error) {
+      if (!(error instanceof StateBusyError) || Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25 + Math.random() * 50));
+    }
+  }
+}
+
+/** Triage writes per real root inside this process, run one after another. */
+const triageQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Applies one triage action and replaces `triage.json` atomically (temp file in the verified
+ * state directory, renamed over it). The read-update-replace runs under the `.triage.lock` file
+ * lock (several processes may serve one repo) and, inside one process, in a queue. Refuses
+ * (`TriageUnreadableError`) when the stored file exists but is unreadable, so it is never
+ * silently replaced, and (`TriageTooLargeError`) when the result would exceed
+ * `MAX_TRIAGE_FILE_BYTES`.
+ */
+export async function updateTriage(
+  root: string,
+  request: TriageRequest,
+  options: { now?: string; liveIds?: ReadonlySet<string>; lockWaitMs?: number } = {},
+): Promise<Triage> {
+  const realRoot = await realpath(root);
+  const previous = triageQueues.get(realRoot) ?? Promise.resolve();
+  const run = previous
+    .catch(() => {})
+    .then(async () => {
+      // A state directory that fails verification (symlink, not private, …) is reported like an
+      // unreadable store (409), never as a server error.
+      let state: StateDir | null;
+      try {
+        await ensureStateDir(realRoot);
+        state = await StateDir.open(realRoot, true);
+      } catch {
+        state = null;
+      }
+      if (!state) {
+        throw new TriageUnreadableError('the state directory is unusable; refusing to write');
+      }
+      const release = await acquireTriageLock(state, options.lockWaitMs ?? TRIAGE_LOCK_WAIT_MS);
+      try {
+        const read = await readTriage(realRoot);
+        if (read.state === 'unreadable') {
+          throw new TriageUnreadableError('triage.json is unreadable; refusing to overwrite it');
+        }
+        const next = TriageSchema.parse(
+          applyTriage(
+            read.triage,
+            request,
+            options.now ?? new Date().toISOString(),
+            options.liveIds,
+          ),
+        );
+        const text = `${JSON.stringify(next)}\n`;
+        const bytes = new TextEncoder().encode(text).byteLength;
+        // Over the write cap only when growing: a store already above it (still under the read
+        // cap) can always be shrunk by clearing notes or reopening.
+        const previousBytes =
+          read.state === 'ok'
+            ? new TextEncoder().encode(`${JSON.stringify(read.triage)}\n`).byteLength
+            : 0;
+        if (bytes > MAX_TRIAGE_FILE_BYTES && bytes >= previousBytes) {
+          throw new TriageTooLargeError(
+            'triage.json would exceed its size limit; shorten or clear notes first',
+          );
+        }
+        await replaceFile(state, path.join(state.dir, TRIAGE_FILE), text);
+        return next;
+      } finally {
+        await release();
+      }
+    });
+  triageQueues.set(realRoot, run);
+  try {
+    return await run;
+  } finally {
+    if (triageQueues.get(realRoot) === run) triageQueues.delete(realRoot);
   }
 }

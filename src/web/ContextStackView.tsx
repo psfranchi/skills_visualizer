@@ -1,5 +1,12 @@
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from 'react';
-import { CLIENTS, type Client, type ContextLayer, type ContextResponse } from '../analysis/schema';
+import {
+  type AcceptedFinding,
+  CLIENTS,
+  type Client,
+  type ContextLayer,
+  type ContextResponse,
+} from '../analysis/schema';
+import { toDisplayText } from '../analysis/text-safety';
 import type { GraphDiagnostic } from '../core';
 import { activationLabel } from './activation';
 import {
@@ -8,6 +15,7 @@ import {
   type Band,
   CLIENT_LABELS,
   conflictArcs,
+  findingArcs,
   formatBytes,
   formatTokens,
   LOAD_LABELS,
@@ -35,6 +43,10 @@ interface ContextStackViewProps {
   onClient(client: Client): void;
   onDir(dir: string): void;
   onSelect(nodeId: string): void;
+  /** Shown host-AI findings (H4, annotations on); drawn as dotted arcs between their layers. */
+  findings?: readonly AcceptedFinding[];
+  selectedFindingId?: string | null;
+  onSelectFinding?(findingId: string): void;
 }
 
 /** Left gutter for conflict arcs (px); bars start at its right edge. */
@@ -112,6 +124,10 @@ export function ContextStackView(props: ContextStackViewProps) {
   const arcs = useMemo(
     () => (layout ? conflictArcs(props.diagnostics, layout) : []),
     [layout, props.diagnostics],
+  );
+  const aiArcs = useMemo(
+    () => (layout && props.findings ? findingArcs(props.findings, layout, props.client) : []),
+    [layout, props.findings, props.client],
   );
   const summary = useMemo(
     () => (response ? stackSummary(response, sizeOf) : null),
@@ -326,6 +342,18 @@ export function ContextStackView(props: ContextStackViewProps) {
                     <title>{`${arc.code}: ${arc.message}`}</title>
                   </path>
                 ))}
+                {aiArcs.map((arc) => (
+                  <path
+                    key={arc.key}
+                    className={`finding-arc severity-${arc.severity}${arc.stale ? ' stale' : ''}${
+                      arc.findingId === props.selectedFindingId ? ' selected' : ''
+                    }`}
+                    data-finding-id={arc.findingId}
+                    d={arcPath(GUTTER - 4, arc.ya, arc.yb, GUTTER - 6, 34)}
+                  >
+                    <title>{`AI annotation (host model): ${toDisplayText(arc.title)}`}</title>
+                  </path>
+                ))}
               </svg>
               {layout.sections.map((section) => (
                 <div
@@ -454,6 +482,40 @@ export function ContextStackView(props: ContextStackViewProps) {
                       {SEVERITY_GLYPH[arc.severity]}
                     </span>
                     <code>{arc.code}</code> {arc.message}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+          {aiArcs.length > 0 && (
+            <section
+              className="stack-conflicts stack-findings"
+              aria-label="AI findings in this stack"
+            >
+              <h3>
+                <span className="ai-glyph" aria-hidden="true">
+                  AI
+                </span>{' '}
+                AI findings between these layers{' '}
+                <span className="muted">(host model, unverified)</span>
+              </h3>
+              <ul>
+                {aiArcs.map((arc) => (
+                  <li key={arc.key}>
+                    <span className={`severity-chip ink-${arc.severity}`} aria-hidden="true">
+                      {SEVERITY_GLYPH[arc.severity]}
+                    </span>
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => props.onSelectFinding?.(arc.findingId)}
+                    >
+                      {toDisplayText(arc.title)}
+                    </button>{' '}
+                    <span className="muted">
+                      {arc.a} ↔ {arc.b}
+                      {arc.stale ? ' · stale' : ''}
+                    </span>
                   </li>
                 ))}
               </ul>

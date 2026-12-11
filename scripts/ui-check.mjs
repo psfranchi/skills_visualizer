@@ -14,11 +14,17 @@
  *   in every view; the toolbar and the palette switch views / lenses and Back restores them; the
  *   client matrix sorts and is a keyboard grid (arrows, End, one tab stop, Enter selects);
  *   multi-client rings draw one slot per client.
+ * - H4 (findings seeded through the real analyze prepare / submit path, one cited file edited so
+ *   it is stale): annotations off ⇒ no AI element and the graph DOM is byte-identical after an
+ *   on / off round trip; on ⇒ every finding with two cited nodes is an arc between exactly those
+ *   nodes and no node moves; selecting a finding highlights exactly its quote; the lens changes
+ *   the list and dims nodes; stale findings and files look different; a dismissal survives a
+ *   reload and a re-run (prepare + submit again); the context stack draws AI arcs.
  * Exits 1 on any failed check. Without Chromium it prints a note and exits 0.
  */
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -415,6 +421,316 @@ async function checkContextViews(page, server) {
   );
 }
 
+/** Graph DOM without volatile bits (camera transform, focus ring), for identity checks. */
+async function graphMarkup(page) {
+  return page.locator('.graph-canvas > g').evaluate((g) => g.innerHTML);
+}
+
+/** Bounding boxes of the drawn graph (nodes and clusters) and of the canvas. */
+async function graphRects(page) {
+  return page.evaluate(() => {
+    const svg = document.querySelector('svg.graph-canvas')?.getBoundingClientRect();
+    const boxes = [
+      ...document.querySelectorAll('.graph-canvas g.node, .graph-canvas g.cluster'),
+    ].map((e) => e.getBoundingClientRect());
+    if (!svg || boxes.length === 0) return null;
+    return {
+      svg: { top: svg.top, left: svg.left, bottom: svg.bottom, right: svg.right },
+      graph: {
+        top: Math.min(...boxes.map((b) => b.top)),
+        left: Math.min(...boxes.map((b) => b.left)),
+        bottom: Math.max(...boxes.map((b) => b.bottom)),
+        right: Math.max(...boxes.map((b) => b.right)),
+      },
+    };
+  });
+}
+
+/** Every node and cluster lies inside the canvas (fit mode keeps the whole graph in view). */
+async function graphInViewport(page) {
+  const r = await graphRects(page);
+  if (!r) return false;
+  const slack = 2;
+  return (
+    r.graph.top >= r.svg.top - slack &&
+    r.graph.left >= r.svg.left - slack &&
+    r.graph.bottom <= r.svg.bottom + slack &&
+    r.graph.right <= r.svg.right + slack
+  );
+}
+
+/** Node id → drawn transform. */
+async function nodeTransforms(page) {
+  return page
+    .locator('.graph-canvas g.node')
+    .evaluateAll((els) =>
+      Object.fromEntries(els.map((e) => [e.dataset.nodeId, e.getAttribute('transform')])),
+    );
+}
+
+async function runFindings(page, server, root, seedFindings) {
+  const hash = () => page.evaluate(() => window.location.hash);
+  const settle = (ms = SETTLE_MS) => page.waitForTimeout(ms);
+  await page.goto('about:blank');
+  await page.goto(server.url);
+  await page.waitForSelector('.graph-canvas g.node');
+  await settle();
+  const aiElements = () =>
+    page
+      .locator(
+        '.graph-canvas .annotations, .graph-canvas .finding-badge, .graph-canvas .stale-mark, #stale-hatch',
+      )
+      .count();
+  check(
+    'annotations are off by default',
+    (await page.getByLabel('AI annotations').isChecked()) === false,
+  );
+  check('off: no AI element in the graph', (await aiElements()) === 0);
+  const before = await graphMarkup(page);
+  const positions = await nodeTransforms(page);
+
+  await page.getByLabel('AI annotations').check();
+  await page.waitForSelector('.graph-canvas g.annotation');
+  await settle();
+  check(
+    'the toggle writes annotations=on',
+    (await hash()).includes('annotations=on'),
+    await hash(),
+  );
+  const api = await page.evaluate(async () => (await fetch('/api/findings')).json());
+  const expected = [];
+  for (const f of api.findings) {
+    const nodes = [...new Set(f.citations.map((c) => c.nodeId))];
+    for (let i = 0; i < nodes.length; i++)
+      for (let j = i + 1; j < nodes.length; j++) expected.push(`${f.id}|${nodes[i]}|${nodes[j]}`);
+  }
+  const drawn = await page
+    .locator('.graph-canvas g.annotation')
+    .evaluateAll((els) =>
+      els.map((e) => `${e.dataset.findingId}|${e.dataset.source}|${e.dataset.target}`),
+    );
+  check(
+    'on: each finding is an arc between its cited nodes',
+    expected.length === 4 && [...expected].sort().join() === [...drawn].sort().join(),
+    `${drawn.length} drawn, ${expected.length} expected`,
+  );
+  check(
+    'on: the contradiction joins CLAUDE.md and AGENTS.md',
+    (await page
+      .locator(
+        '.graph-canvas g.annotation.severity-error[data-source="instruction:CLAUDE.md"][data-target="instruction:AGENTS.md"]',
+      )
+      .count()) === 1,
+  );
+  check(
+    'on: no node moved',
+    JSON.stringify(await nodeTransforms(page)) === JSON.stringify(positions),
+  );
+  check(
+    'on: the fitted graph still fits the (smaller) canvas',
+    await graphInViewport(page),
+    JSON.stringify(await graphRects(page)),
+  );
+  check(
+    'on: finding badges on cited nodes',
+    (await page.locator('.graph-canvas .finding-badge').count()) >= 6,
+  );
+  check(
+    'legend names the AI layer',
+    (await page.locator('.legend-ai h2').textContent())?.includes('AI annotation (host model)') ===
+      true,
+  );
+
+  // Stale: the edited file is hatched, its finding is faded and tagged, the banner says so.
+  check(
+    'stale file is hatched',
+    (await page.locator('.graph-canvas g.node.stale-file .stale-mark').count()) === 1,
+  );
+  check(
+    'stale finding arc differs',
+    (await page.locator('.graph-canvas g.annotation.stale').count()) === 1,
+  );
+  check(
+    'stale finding is tagged in the list',
+    (await page.locator('.finding-option.stale .tag.stale').count()) === 1,
+  );
+  check(
+    'the banner gives the re-run command',
+    (await page.locator('.analysis-banner code').textContent())?.includes('analyze prepare') ===
+      true,
+  );
+
+  // Exact span: the inspector marks exactly the first citation's quote.
+  const npm = api.findings.find((f) => f.kind === 'contradiction');
+  await page.locator('.findings-panel [role=option]', { hasText: 'always use npm' }).click();
+  await page.waitForSelector('.finding-inspector .source mark');
+  await settle(300);
+  check(
+    'the highlighted span is exactly the quote',
+    (await page.locator('.finding-inspector .source mark').textContent()) ===
+      npm?.citations[0]?.quote,
+    await page.locator('.finding-inspector .source mark').textContent(),
+  );
+  // The minimap folds and unfolds with one toggle that keeps keyboard focus.
+  const mapToggle = page.locator('.minimap-box .minimap-toggle');
+  if ((await mapToggle.count()) === 1) {
+    await mapToggle.focus();
+    await page.keyboard.press('Enter');
+    const folded = await page.evaluate(() => ({
+      focused: document.activeElement?.classList.contains('minimap-toggle') === true,
+      svg: document.querySelectorAll('svg.minimap').length,
+    }));
+    await page.keyboard.press('Enter');
+    const unfolded = await page.evaluate(() => ({
+      focused: document.activeElement?.classList.contains('minimap-toggle') === true,
+      svg: document.querySelectorAll('svg.minimap').length,
+    }));
+    check(
+      'the minimap toggle folds and unfolds and keeps focus',
+      folded.focused && folded.svg === 0 && unfolded.focused && unfolded.svg === 1,
+      JSON.stringify({ folded, unfolded }),
+    );
+  } else check('the minimap is shown when focused on a finding', false);
+  check('selecting writes fnd', (await hash()).includes(`fnd=${npm?.id}`));
+  check(
+    'the model is labelled self-reported',
+    (await page.locator('.finding-inspector').textContent())?.includes(
+      'self-reported, unverified',
+    ) === true,
+  );
+  const rule = page.locator('.finding-rules a', { hasText: 'Source' }).first();
+  check(
+    'rubric source is an https link',
+    (await rule.getAttribute('href'))?.startsWith('https://') === true,
+  );
+  await page.locator('.finding-citations button', { hasText: 'Show in source' }).first().click();
+  await settle(300);
+  check(
+    'the second citation highlights its quote',
+    (await page.locator('.finding-inspector .source mark').textContent()) ===
+      npm?.citations[1]?.quote,
+  );
+
+  // Lens: Codex keeps its findings, dims files it does not read.
+  const listed = () => page.locator('.findings-panel [role=option]').count();
+  const all = await listed();
+  await page.locator('.lens-switch button', { hasText: 'Codex' }).click();
+  await settle(300);
+  const codex = await listed();
+  check('the lens filters findings by client', codex > 0 && codex < all, `${codex} of ${all}`);
+  check(
+    'the lens dims files the client does not read',
+    (await page
+      .locator('.graph-canvas g.node.lens-out[data-node-id="instruction:CLAUDE.md"]')
+      .count()) === 1 &&
+      (await page
+        .locator('.graph-canvas g.node.lens-out[data-node-id="instruction:AGENTS.md"]')
+        .count()) === 0,
+  );
+  check('the lens is in the URL', (await hash()).includes('lens=codex'));
+  await page.locator('.lens-stack-link').click();
+  await page.waitForSelector('.context-view .stack');
+  check(
+    'the lens links to its context stack',
+    (
+      await page.locator('.context-view .segmented [aria-checked=true]').first().textContent()
+    )?.includes('Codex') === true,
+  );
+  await page.locator('.lens-switch button', { hasText: 'All clients' }).click();
+  await page.locator('.view-switch button', { hasText: 'Context stack' }).click();
+  await page.locator('.context-view .segmented button', { hasText: 'Cursor' }).click();
+  await page.waitForSelector('.stack-arcs path.finding-arc');
+  check(
+    'the context stack draws AI finding arcs',
+    (await page.locator('.stack-arcs path.finding-arc').count()) >= 1,
+  );
+  await page.locator('.view-switch button', { hasText: 'Graph' }).click();
+  await settle(300);
+
+  // Dismiss persists across reload and re-run.
+  await page.locator('.findings-panel [role=option]', { hasText: 'always use npm' }).click();
+  await page.locator('.triage-actions button', { hasText: 'Dismiss' }).click();
+  await settle(500);
+  const hidden = async () =>
+    (await page.locator('.findings-panel [role=option]', { hasText: 'always use npm' }).count()) ===
+    0;
+  check('dismiss hides the finding', await hidden());
+  await page.reload();
+  await page.waitForSelector('.findings-panel');
+  await settle();
+  check('dismiss survives a reload', await hidden());
+  await seedFindings(root, { runPrefix: 'rerun' });
+  await page.locator('.toolbar button', { hasText: 'Rescan' }).click();
+  await settle();
+  await page.reload();
+  await page.waitForSelector('.findings-panel');
+  await settle();
+  const after = await page.evaluate(async () => (await fetch('/api/findings')).json());
+  check(
+    'dismiss survives a re-run (same id reported again)',
+    (await hidden()) &&
+      after.findings.some((f) => f.id === npm?.id && f.runIds.length > 2) &&
+      after.triage.some((t) => t.findingId === npm?.id && t.state === 'dismissed'),
+  );
+  await page.getByLabel('Show dismissed').check();
+  check(
+    'show dismissed brings it back, marked',
+    (await page.locator('.finding-option.dismissed', { hasText: 'always use npm' }).count()) === 1,
+  );
+
+  // Off again: the graph DOM is exactly what it was before annotations were turned on.
+  await page.goto('about:blank');
+  await page.goto(server.url);
+  await page.waitForSelector('.graph-canvas g.node');
+  await settle();
+  await page.getByLabel('AI annotations').check();
+  await page.waitForSelector('.graph-canvas g.annotation');
+  await settle();
+  await page.getByLabel('AI annotations').uncheck();
+  await settle();
+  check('off again: no AI element', (await aiElements()) === 0);
+  const afterMarkup = await graphMarkup(page);
+  check(
+    'off again: the graph DOM is identical',
+    afterMarkup === before,
+    `${before.length} vs ${afterMarkup.length}`,
+  );
+  check('off again: the fitted graph fits the canvas', await graphInViewport(page));
+
+  // Rescan with the inspector open: the open citation refetches and shows the file as changed.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}#annotations=on&dism=1&fnd=${npm?.id}`);
+  await page.waitForSelector('.finding-inspector .source mark');
+  await settle(300);
+  await writeFile(
+    path.join(root, 'CLAUDE.md'),
+    `${await readFile(path.join(root, 'CLAUDE.md'), 'utf8')}\nEdited while the inspector is open.\n`,
+  );
+  await page.locator('.toolbar button', { hasText: 'Rescan' }).click();
+  await page
+    .waitForSelector('.finding-inspector .source .error', { timeout: 10_000 })
+    .catch(() => {});
+  check(
+    'rescan with the inspector open: the span is no longer shown on the changed file',
+    (await page.locator('.finding-inspector .source mark').count()) === 0 &&
+      (await page.locator('.finding-inspector .source .error').textContent())?.includes(
+        'file changed since the analysis',
+      ) === true,
+  );
+
+  // Hiding the selected finding with a filter closes its inspector.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}#annotations=on&dism=1&fnd=${npm?.id}`);
+  await page.waitForSelector('.finding-inspector');
+  await page.locator('.findings-panel label', { hasText: 'error' }).locator('input').uncheck();
+  await settle(300);
+  check(
+    'a filter that hides the selected finding closes its inspector',
+    (await page.locator('.finding-inspector').count()) === 0 && !(await hash()).includes('fnd='),
+    await hash(),
+  );
+}
+
 async function main() {
   const build = !process.argv.includes('--no-build');
   const executablePath = chromiumPath();
@@ -428,11 +744,14 @@ async function main() {
   const { chromium } = await import('playwright-core');
   const { startStaticServer } = await import('../src/server/node/main.ts');
   const { materializeFixture } = await import('../src/test-support/fixtures.ts');
+  const { seedFindings } = await import('../src/test-support/seed-findings.ts');
   // Every resource is registered for teardown as soon as it exists (a failed launch included).
   const steps = [];
   try {
     const root = await materializeFixture('conflicts-basic');
     steps.push(() => rm(root, { recursive: true, force: true }));
+    // H4: findings through the real prepare / submit path; one cited file edited afterwards.
+    await seedFindings(root, { stale: true });
     const stateDir = await mkdtemp(path.join(tmpdir(), 'sv-ui-check-'));
     steps.push(() => rm(stateDir, { recursive: true, force: true }));
     const server = await startStaticServer({ root, port: 0, stateDir });
@@ -468,6 +787,7 @@ async function main() {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await run(page, server);
+    await runFindings(page, server, root, seedFindings);
     check('no page errors', errors.length === 0, redact(errors.join('; ')));
   } finally {
     for (const step of steps.reverse()) {

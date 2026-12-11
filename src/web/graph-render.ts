@@ -2,11 +2,12 @@ import { curveBasis, drag, line, type Selection, select } from 'd3';
 import type { AgentEdge, AgentNode, Position, Severity } from '../core';
 import type { Box, ClusterBox, LayoutResult } from '../layout';
 import { activationLabel } from './activation';
+import { type AnnotationView, annotationLanes, arcGeometry } from './annotations';
 import { loadedByText, type RingSegment, ringArc } from './client-matrix';
 import { CLIENT_LABELS } from './context-model';
 import { edgeLabel, edgeShortLabel } from './edge-labels';
 import { nestedReadingOrder, rovingStep, rovingTabStop } from './graph-nav';
-import { ENGINE_LABELS, nodeEngine } from './model';
+import { ENGINE_LABELS, type FindingBadge, type LensDim, nodeEngine } from './model';
 import { type ClusterSummary, issueCountText, kindSummaryText, nodeCardLines } from './node-card';
 import { LABEL_PX } from './semantic-zoom';
 import {
@@ -55,6 +56,20 @@ export interface RenderInput {
    * single adapter-engine ring.
    */
   ringSegments?: ReadonlyMap<string, readonly RingSegment[]>;
+  /**
+   * AI annotation layer (H4), all absent while annotations are off, so the graph is drawn exactly
+   * as without findings: dotted arcs between cited nodes, finding badges, stale hatching.
+   */
+  annotations?: readonly AnnotationView[];
+  /** Selected finding (its arcs are drawn emphasized). */
+  selectedFindingId?: string | null;
+  /** Finding badge per node (shown findings). */
+  findingBadges?: ReadonlyMap<string, FindingBadge>;
+  /** Files added or changed since the last analysis (hatched outline). */
+  staleNodeIds?: ReadonlySet<string>;
+  /** Client lens: nodes that client does not read (faded, not hidden). */
+  /** Client lens: nodes the client does not read (`out`) or may not read (`uncertain`). */
+  lensDim?: LensDim | null;
 }
 
 /** Quick actions on a node (hover card buttons; O / F / P on a focused node). */
@@ -82,6 +97,8 @@ export interface RenderCallbacks {
   onToggleCluster?(id: string): void;
   /** Keyboard focus landed on a cluster header (graph coordinates of the cluster centre). */
   onFocusCluster?(id: string, center: Position, element: SVGGraphicsElement): void;
+  /** An AI annotation arc was clicked. */
+  onSelectFinding?(findingId: string): void;
 }
 
 interface NodeDatum {
@@ -128,6 +145,7 @@ function layers(root: SVGGElement) {
   if (g.select('g.cluster-heads').empty()) g.append('g').attr('class', 'cluster-heads');
   if (g.select('g.nodes').empty()) g.append('g').attr('class', 'nodes');
   return {
+    root: g,
     clusters: g.select<SVGGElement>('g.clusters'),
     heads: g.select<SVGGElement>('g.cluster-heads'),
     edges: g.select<SVGGElement>('g.edges'),
@@ -266,6 +284,7 @@ export function renderGraph(
 ): void {
   const duration = motionDuration(prefersReducedMotion());
   const {
+    root: rootSel,
     clusters: clusterLayer,
     heads: headLayer,
     edges: edgeLayer,
@@ -358,6 +377,8 @@ export function renderGraph(
         d.edge.explanation,
     );
 
+  renderAnnotations(rootSel, input, nodeById, dimmed, callbacks);
+
   const nodeSel = nodeLayer
     .selectAll<SVGGElement, NodeDatum>('g.node:not(.exiting)')
     .data(nodeData, (d) => d.node.id)
@@ -431,6 +452,10 @@ export function renderGraph(
     .classed('selected', (d) => d.node.id === input.selectedId)
     .classed('dimmed', (d) => dimmed(d.node.id))
     .classed('pinned', (d) => input.pinnedIds?.has(d.node.id) ?? false)
+    .classed('lens-out', (d) => input.lensDim?.out.has(d.node.id) ?? false)
+    .classed('lens-uncertain', (d) => input.lensDim?.uncertain.has(d.node.id) ?? false)
+    .classed('stale-file', (d) => input.staleNodeIds?.has(d.node.id) ?? false)
+    .classed('has-findings', (d) => input.findingBadges?.has(d.node.id) ?? false)
     .attr('aria-label', (d) => `${nodeCaption(d.node)}: ${d.node.name}`)
     .attr('aria-pressed', (d) => String(d.node.id === input.selectedId))
     .attr('data-node-id', (d) => d.node.id);
@@ -539,6 +564,7 @@ export function renderGraph(
       .attr('display', pinned ? null : 'none')
       .attr('d', pinned ? pinPath(pinAt.x, pinAt.y) : null);
     renderCard(g, d, input.diagnosticCounts?.get(d.node.id) ?? 0);
+    renderFindingMarks(g, d, geo.outline, input);
   });
   nodeSel.select('title').text((d) => {
     const activation = activationLabel(d.node.attributes.activation);
@@ -549,8 +575,134 @@ export function renderGraph(
     const loadedBy = loadedByText(input.ringSegments?.get(d.node.id), CLIENT_LABELS);
     if (loadedBy) parts.push(`clients: ${loadedBy}`);
     if (severity) parts.push(`worst diagnostic: ${severity}`);
+    const badge = input.findingBadges?.get(d.node.id);
+    if (badge) {
+      parts.push(
+        `${badge.total} AI finding${badge.total === 1 ? '' : 's'} (worst ${badge.worst}` +
+          `${badge.stale > 0 ? `, ${badge.stale} stale` : ''})`,
+      );
+    }
+    if (input.staleNodeIds?.has(d.node.id)) parts.push('changed since the last analysis');
+    if (input.lensDim?.out.has(d.node.id)) parts.push('not read by the lens client');
+    if (input.lensDim?.uncertain.has(d.node.id)) {
+      parts.push('may not be read by the lens client (unverified)');
+    }
     return parts.join(' · ');
   });
+}
+
+/**
+ * Finding badge (top-left: "AI" + count, severity colour, glyph) and the stale hatch (shape
+ * outline filled with the hatch pattern). Created only when needed and removed otherwise, so a
+ * graph without annotations has exactly the elements it had before H4.
+ */
+function renderFindingMarks(
+  g: Selection<SVGGElement, unknown, null, undefined>,
+  d: NodeDatum,
+  outline: string,
+  input: RenderInput,
+): void {
+  const stale = input.staleNodeIds?.has(d.node.id) ?? false;
+  let hatch = g.select<SVGPathElement>('path.stale-mark');
+  if (stale) {
+    if (hatch.empty())
+      hatch = g.insert<SVGPathElement>('path', 'path.detail').attr('class', 'stale-mark');
+    hatch.attr('d', outline);
+  } else hatch.remove();
+  const badge = input.findingBadges?.get(d.node.id);
+  let mark = g.select<SVGGElement>('g.finding-badge');
+  if (!badge) {
+    mark.remove();
+    return;
+  }
+  if (mark.empty()) {
+    mark = g.append('g').attr('class', 'finding-badge');
+    mark.append('rect').attr('rx', 6).attr('height', 13).attr('y', -6.5);
+    mark.append('text').attr('dy', '0.35em').attr('x', 4);
+  }
+  const text = `AI ${SEVERITY_GLYPH[badge.worst]}${badge.total > 1 ? ` ${badge.total}` : ''}`;
+  const width = 8 + text.length * 5.6;
+  mark
+    .attr('class', `finding-badge severity-${badge.worst}${badge.stale > 0 ? ' stale' : ''}`)
+    .attr('transform', `translate(${-d.box.w / 2 - 4},${-d.box.h / 2 - 2})`);
+  mark.select('rect').attr('width', width);
+  mark.select('text').text(text);
+}
+
+/**
+ * AI annotation arcs (H4): dotted, severity-coloured, bowed between the cited nodes (or their
+ * collapsed clusters), with an "AI" mark halfway. The layer exists only while there are arcs.
+ */
+function renderAnnotations(
+  root: Selection<SVGGElement, unknown, null, undefined>,
+  input: RenderInput,
+  nodeById: ReadonlyMap<string, NodeDatum>,
+  dimmed: (id: string) => boolean,
+  callbacks: { current: RenderCallbacks },
+): void {
+  const views = input.annotations ?? [];
+  let layer = root.select<SVGGElement>('g.annotations');
+  if (views.length === 0) {
+    layer.remove();
+    return;
+  }
+  if (layer.empty()) {
+    layer = root.insert<SVGGElement>('g', 'g.cluster-heads').attr('class', 'annotations');
+  }
+  const hiddenIn = (input.layout as { hiddenIn?: Record<string, string> }).hiddenIn ?? {};
+  const clusters = (input.layout as { clusters?: Record<string, Box> }).clusters ?? {};
+  const boxKey = (id: string) => hiddenIn[id] ?? id;
+  const boxOf = (id: string): Box | undefined => {
+    const owner = hiddenIn[id];
+    return owner === undefined ? nodeById.get(id)?.box : clusters[owner];
+  };
+  const lanes = annotationLanes(views, boxKey);
+  const drawn = views.flatMap((v) => {
+    const a = boxOf(v.source);
+    const b = boxOf(v.target);
+    const geo = a && b ? arcGeometry(a, b, lanes.get(v.id) ?? 0) : null;
+    return geo ? [{ v, geo }] : [];
+  });
+  const sel = layer
+    .selectAll<SVGGElement, (typeof drawn)[number]>('g.annotation')
+    .data(drawn, (d) => d.v.id)
+    .join((enter) => {
+      const g = enter.append('g');
+      g.append('path').attr('class', 'annotation-hit');
+      g.append('path').attr('class', 'annotation-line');
+      const mark = g.append('g').attr('class', 'annotation-mark');
+      mark.append('circle').attr('r', 8);
+      mark.append('text').attr('text-anchor', 'middle').attr('dy', '0.35em').text('AI');
+      g.append('title');
+      g.on('click', (event: MouseEvent, d) => {
+        event.stopPropagation();
+        callbacks.current.onSelectFinding?.(d.v.findingId);
+      });
+      return g;
+    });
+  sel
+    .attr(
+      'class',
+      (d) =>
+        `annotation severity-${d.v.severity}${d.v.stale ? ' stale' : ''}${d.v.agreed ? ' agreed' : ''}`,
+    )
+    .attr('data-finding-id', (d) => d.v.findingId)
+    .attr('data-source', (d) => d.v.source)
+    .attr('data-target', (d) => d.v.target)
+    .classed('selected', (d) => d.v.findingId === input.selectedFindingId)
+    .classed('dimmed', (d) => dimmed(d.v.source) || dimmed(d.v.target));
+  sel.select('path.annotation-hit').attr('d', (d) => d.geo.d);
+  sel.select('path.annotation-line').attr('d', (d) => d.geo.d);
+  sel
+    .select('g.annotation-mark')
+    .attr('transform', (d) => `translate(${d.geo.mid.x},${d.geo.mid.y})`);
+  sel
+    .select('title')
+    .text(
+      (d) =>
+        `AI annotation (host model, unverified judgement): ${d.v.severity} ${d.v.kind}` +
+        `${d.v.stale ? ' · stale' : ''}${d.v.agreed ? ' · hosts agree (self-reported)' : ''}`,
+    );
 }
 
 interface LabelSpec {

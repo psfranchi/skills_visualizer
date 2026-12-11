@@ -28,3 +28,37 @@ export async function loadRubric(bytes: Uint8Array): Promise<LoadedRubric> {
     text,
   };
 }
+
+export interface RubricRuleText {
+  /** `rubric/rule@version`, as findings cite it. */
+  ref: string;
+  title: string;
+  statement: string;
+  source?: string;
+}
+
+/**
+ * The `## <rule-id>` sections of a shipped rubric with their `Statement` and `Source` lines
+ * (minimal reader for the viewer; H6 adds the full rule parser and validation).
+ */
+export function rubricRules(rubric: LoadedRubric): RubricRuleText[] {
+  const rules: RubricRuleText[] = [];
+  let current: RubricRuleText | null = null;
+  for (const line of rubric.text.split(/\r?\n/)) {
+    const heading = /^## ([a-z0-9][a-z0-9._-]*)\s*$/.exec(line);
+    if (heading) {
+      current = {
+        ref: `${rubric.ref.id}/${heading[1]}@${rubric.ref.version}`,
+        title: heading[1] as string,
+        statement: '',
+      };
+      rules.push(current);
+      continue;
+    }
+    if (!current) continue;
+    const field = /^- \*\*(Statement|Source):\*\*\s*(.*)$/.exec(line);
+    if (field?.[1] === 'Statement') current.statement = (field[2] ?? '').trim();
+    else if (field?.[1] === 'Source') current.source = (field[2] ?? '').trim();
+  }
+  return rules;
+}

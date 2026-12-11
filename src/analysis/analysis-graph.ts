@@ -38,6 +38,14 @@ function safe(value: string): string {
 }
 
 /**
+ * True when a node id or path looks like it carries a credential (redaction would change it):
+ * the packet aliases such values, and `/api/status` leaves them out.
+ */
+export function isCredentialShaped(value: string): boolean {
+  return safe(value) !== value;
+}
+
+/**
  * Stable, unique public names for node ids and paths. A value that redaction would change (it
  * looks like it carries a credential) gets `redacted:<hash>` / `redacted-path/<hash>`; every
  * other value is kept. Built once and shared by the analysis graph and the packet inventory, so
