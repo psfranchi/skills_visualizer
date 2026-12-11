@@ -9,6 +9,7 @@ const FIXTURES: FixtureName[] = [
   'agentic-base-snapshot',
   'claude-basic',
   'codex-basic',
+  'conflicts-basic',
 ];
 
 describe.each(FIXTURES)('fixture %s', (name) => {
@@ -141,5 +142,24 @@ describe('cursor-edge diagnostics cover every case', () => {
     expect(attrs('skill:.cursor/skills/unknown-fields')?.frontmatter).toMatchObject({
       owner: 'platform-team',
     });
+  });
+});
+
+describe('conflicts-basic (H1 deterministic checks)', () => {
+  it('reports exactly the deterministic conflicts', async () => {
+    const graph = await scan(loadFixture('conflicts-basic'));
+    expect(graph.diagnostics.map((d) => `${d.code} ${d.path}`)).toEqual([
+      'rule-duplicates-agents-md .cursor/rules/house-style.mdc',
+      'glob-no-match .cursor/rules/python-only.mdc',
+      'similar-skill-descriptions-cross-client .cursor/skills/release-notes/SKILL.md',
+      'duplicate-instruction packages/api/CLAUDE.md',
+      'near-duplicate-instruction packages/web/AGENTS.md',
+    ]);
+  });
+
+  it('leaves the semantic npm/pnpm contradiction to the host-AI phase', async () => {
+    const graph = await scan(loadFixture('conflicts-basic'));
+    const rootFiles = new Set(['AGENTS.md', 'CLAUDE.md']);
+    expect(graph.diagnostics.filter((d) => rootFiles.has(d.path ?? ''))).toEqual([]);
   });
 });

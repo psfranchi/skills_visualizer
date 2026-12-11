@@ -32,7 +32,8 @@ export type FixtureName =
   | 'cursor-edge'
   | 'agentic-base-snapshot'
   | 'claude-basic'
-  | 'codex-basic';
+  | 'codex-basic'
+  | 'conflicts-basic';
 
 function mapSegments(posixPath: string, table: Readonly<Record<string, string>>): string {
   return posixPath

@@ -1,0 +1,340 @@
+{
+  "schemaVersion": 1,
+  "source": {
+    "id": "memory:fixture/conflicts-basic",
+    "capabilities": {
+      "write": false,
+      "watch": false
+    }
+  },
+  "generatedBy": {
+    "adapter": "multi",
+    "version": "0.2.0"
+  },
+  "nodes": [
+    {
+      "id": "directory:.",
+      "kind": "directory",
+      "name": ".",
+      "attributes": {
+        "path": ".",
+        "engine": "shared"
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "directory:packages/api",
+      "kind": "directory",
+      "name": "api",
+      "attributes": {
+        "path": "packages/api",
+        "engine": "shared"
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "directory:packages/web",
+      "kind": "directory",
+      "name": "web",
+      "attributes": {
+        "path": "packages/web",
+        "engine": "shared"
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "instruction:AGENTS.md",
+      "kind": "instruction",
+      "name": "AGENTS.md",
+      "source": {
+        "path": "AGENTS.md",
+        "contentHash": "c12a76ba684336b609041b631c1e982c3fec1268681e2b4463686180f0eaf88f",
+        "adapter": "cursor"
+      },
+      "attributes": {
+        "path": "AGENTS.md",
+        "scope": ".",
+        "engine": "cursor"
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "instruction:CLAUDE.md",
+      "kind": "instruction",
+      "name": "CLAUDE.md",
+      "source": {
+        "path": "CLAUDE.md",
+        "contentHash": "b0b8f2828b8480bdc75161fde3974c0bfda8e3b01640a798abdb47ac5d137601",
+        "adapter": "claude"
+      },
+      "attributes": {
+        "path": "CLAUDE.md",
+        "scope": ".",
+        "engine": "claude"
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "instruction:packages/api/AGENTS.md",
+      "kind": "instruction",
+      "name": "packages/api/AGENTS.md",
+      "source": {
+        "path": "packages/api/AGENTS.md",
+        "contentHash": "70883a9983eb4c24b94bd59da12792afbb3a765d30091fea35f9e7087a8d6bfd",
+        "adapter": "cursor"
+      },
+      "attributes": {
+        "path": "packages/api/AGENTS.md",
+        "scope": "packages/api",
+        "engine": "cursor"
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "instruction:packages/api/CLAUDE.md",
+      "kind": "instruction",
+      "name": "packages/api/CLAUDE.md",
+      "source": {
+        "path": "packages/api/CLAUDE.md",
+        "contentHash": "70883a9983eb4c24b94bd59da12792afbb3a765d30091fea35f9e7087a8d6bfd",
+        "adapter": "claude"
+      },
+      "attributes": {
+        "path": "packages/api/CLAUDE.md",
+        "scope": "packages/api",
+        "engine": "claude"
+      },
+      "diagnostics": [
+        "duplicate-instruction"
+      ]
+    },
+    {
+      "id": "instruction:packages/web/AGENTS.md",
+      "kind": "instruction",
+      "name": "packages/web/AGENTS.md",
+      "source": {
+        "path": "packages/web/AGENTS.md",
+        "contentHash": "72f9599488b19a8658b007a5faeab1e01dbad693f74fd3059a0392b0cf2d3895",
+        "adapter": "cursor"
+      },
+      "attributes": {
+        "path": "packages/web/AGENTS.md",
+        "scope": "packages/web",
+        "engine": "cursor"
+      },
+      "diagnostics": [
+        "near-duplicate-instruction"
+      ]
+    },
+    {
+      "id": "rule:.cursor/rules/house-style.mdc",
+      "kind": "rule",
+      "name": "house-style",
+      "source": {
+        "path": ".cursor/rules/house-style.mdc",
+        "contentHash": "98430be0893ab06500694f6697c68d89660717a47b15c0f0aa6c3b8508405421",
+        "adapter": "cursor"
+      },
+      "attributes": {
+        "path": ".cursor/rules/house-style.mdc",
+        "root": ".cursor",
+        "scope": ".",
+        "engine": "cursor",
+        "activation": "always-apply",
+        "alwaysApply": true,
+        "globs": [],
+        "description": "House style that applies to every request",
+        "frontmatter": {
+          "description": "House style that applies to every request",
+          "alwaysApply": true
+        }
+      },
+      "diagnostics": [
+        "rule-duplicates-agents-md"
+      ]
+    },
+    {
+      "id": "rule:.cursor/rules/python-only.mdc",
+      "kind": "rule",
+      "name": "python-only",
+      "source": {
+        "path": ".cursor/rules/python-only.mdc",
+        "contentHash": "bea09e1c59950b0e95cb8c06695b931d67c11deb9847ca86a61be9aa008c14f8",
+        "adapter": "cursor"
+      },
+      "attributes": {
+        "path": ".cursor/rules/python-only.mdc",
+        "root": ".cursor",
+        "scope": ".",
+        "engine": "cursor",
+        "activation": "apply-to-specific-files",
+        "alwaysApply": false,
+        "globs": [
+          "**/*.py"
+        ],
+        "description": "Python conventions",
+        "frontmatter": {
+          "description": "Python conventions",
+          "globs": "**/*.py"
+        }
+      },
+      "diagnostics": [
+        "glob-no-match"
+      ]
+    },
+    {
+      "id": "skill:.claude/skills/changelog-writer",
+      "kind": "skill",
+      "name": "changelog-writer",
+      "source": {
+        "path": ".claude/skills/changelog-writer/SKILL.md",
+        "contentHash": "cd8fbe647eef42cf4966d911562917d2ca52a0173f61e7b9fa92742abcbea55b",
+        "adapter": "claude"
+      },
+      "attributes": {
+        "path": ".claude/skills/changelog-writer/SKILL.md",
+        "dir": ".claude/skills/changelog-writer",
+        "root": ".claude",
+        "scope": ".",
+        "engine": "claude",
+        "paths": [],
+        "description": "Draft changelog entries from merged pull requests and commit history for the next release.",
+        "frontmatter": {
+          "name": "changelog-writer",
+          "description": "Draft changelog entries from merged pull requests and commit history for the next release."
+        }
+      },
+      "diagnostics": []
+    },
+    {
+      "id": "skill:.cursor/skills/release-notes",
+      "kind": "skill",
+      "name": "release-notes",
+      "source": {
+        "path": ".cursor/skills/release-notes/SKILL.md",
+        "contentHash": "d9a5e074041d9c9f5967d246283b1bc24ef81a5372af9ba0fadacae84c7ebf20",
+        "adapter": "cursor"
+      },
+      "attributes": {
+        "path": ".cursor/skills/release-notes/SKILL.md",
+        "dir": ".cursor/skills/release-notes",
+        "root": ".cursor",
+        "scope": ".",
+        "engine": "cursor",
+        "paths": [],
+        "description": "Draft release notes from merged pull requests and commit history for the next version.",
+        "frontmatter": {
+          "name": "release-notes",
+          "description": "Draft release notes from merged pull requests and commit history for the next version."
+        }
+      },
+      "diagnostics": [
+        "similar-skill-descriptions-cross-client"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "applies-to:instruction:AGENTS.md->directory:.#0",
+      "source": "instruction:AGENTS.md",
+      "target": "directory:.",
+      "relation": "applies-to",
+      "evidence": "derived",
+      "linkKind": "applies-scope",
+      "explanation": "AGENTS.md applies to its directory and below; nested files combine with parents",
+      "supportedOperations": []
+    },
+    {
+      "id": "applies-to:instruction:CLAUDE.md->directory:.#0",
+      "source": "instruction:CLAUDE.md",
+      "target": "directory:.",
+      "relation": "applies-to",
+      "evidence": "derived",
+      "linkKind": "applies-scope",
+      "explanation": "CLAUDE.md applies to its directory and below; nested files combine with parents",
+      "supportedOperations": []
+    },
+    {
+      "id": "applies-to:instruction:packages/api/AGENTS.md->directory:packages/api#0",
+      "source": "instruction:packages/api/AGENTS.md",
+      "target": "directory:packages/api",
+      "relation": "applies-to",
+      "evidence": "derived",
+      "linkKind": "applies-scope",
+      "explanation": "AGENTS.md applies to its directory and below; nested files combine with parents",
+      "supportedOperations": []
+    },
+    {
+      "id": "applies-to:instruction:packages/api/CLAUDE.md->directory:packages/api#0",
+      "source": "instruction:packages/api/CLAUDE.md",
+      "target": "directory:packages/api",
+      "relation": "applies-to",
+      "evidence": "derived",
+      "linkKind": "applies-scope",
+      "explanation": "CLAUDE.md applies to its directory and below; nested files combine with parents",
+      "supportedOperations": []
+    },
+    {
+      "id": "applies-to:instruction:packages/web/AGENTS.md->directory:packages/web#0",
+      "source": "instruction:packages/web/AGENTS.md",
+      "target": "directory:packages/web",
+      "relation": "applies-to",
+      "evidence": "derived",
+      "linkKind": "applies-scope",
+      "explanation": "AGENTS.md applies to its directory and below; nested files combine with parents",
+      "supportedOperations": []
+    }
+  ],
+  "diagnostics": [
+    {
+      "code": "rule-duplicates-agents-md",
+      "message": "Always-apply rule shares 3 line(s) with AGENTS.md (lines ≥ 40 chars after normalizing); their scopes overlap, so the same text is kept twice and can drift.",
+      "severity": "warning",
+      "path": ".cursor/rules/house-style.mdc",
+      "nodeId": "rule:.cursor/rules/house-style.mdc",
+      "span": {
+        "offset": 97,
+        "line": 8,
+        "column": 1
+      }
+    },
+    {
+      "code": "glob-no-match",
+      "message": "Glob \"**/*.py\" matches no discovered files.",
+      "severity": "warning",
+      "nodeId": "rule:.cursor/rules/python-only.mdc",
+      "path": ".cursor/rules/python-only.mdc"
+    },
+    {
+      "code": "similar-skill-descriptions-cross-client",
+      "message": "Description of skill \"release-notes\" overlaps skill \"changelog-writer\" (.claude/skills/changelog-writer/SKILL.md): token Jaccard 0.67 ≥ 0.6; textual overlap only — no client loads both (claude vs cursor).",
+      "severity": "info",
+      "path": ".cursor/skills/release-notes/SKILL.md",
+      "nodeId": "skill:.cursor/skills/release-notes",
+      "span": {
+        "offset": 24,
+        "line": 3,
+        "column": 1
+      }
+    },
+    {
+      "code": "duplicate-instruction",
+      "message": "Byte-identical to packages/api/AGENTS.md; the same instructions are kept twice and can drift.",
+      "severity": "warning",
+      "path": "packages/api/CLAUDE.md",
+      "nodeId": "instruction:packages/api/CLAUDE.md"
+    },
+    {
+      "code": "near-duplicate-instruction",
+      "message": "87% similar to packages/api/AGENTS.md (5-word shingle Jaccard 0.87 ≥ 0.6).",
+      "severity": "warning",
+      "path": "packages/web/AGENTS.md",
+      "nodeId": "instruction:packages/web/AGENTS.md",
+      "span": {
+        "offset": 23,
+        "line": 3,
+        "column": 9
+      }
+    }
+  ]
+}

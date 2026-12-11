@@ -1,5 +1,6 @@
 import {
   type AgentGraph,
+  basename,
   buildGraph,
   decodeUtf8Strict,
   type FileSource,
@@ -11,6 +12,43 @@ import {
 } from '../core';
 import type { ClientAdapter } from './adapter';
 import { multiEngineAdapter } from './adapters/multi';
+import {
+  CODEX_OVERRIDE_FILENAME,
+  type CodexOverride,
+  conflictDiagnostics,
+  type TextEntry,
+} from './conflicts';
+
+/** Appends without spreading (spread arguments overflow the call stack on huge arrays). */
+function append<T>(target: T[], items: readonly T[]): void {
+  for (const item of items) target.push(item);
+}
+
+const CODEX_DOC_NAMES = new Set(['AGENTS.md', CODEX_OVERRIDE_FILENAME]);
+
+/**
+ * Codex project docs that exist but were not read: skipped by the source (e.g. too large, reported
+ * in its diagnostics) or listed but unreadable / undecodable.
+ */
+function unreadCodexDocs(
+  files: readonly RepoPath[],
+  diagnostics: readonly GraphDiagnostic[],
+  texts: readonly TextEntry[],
+  overrides: readonly CodexOverride[],
+): RepoPath[] {
+  const read = new Set<string>();
+  for (const entry of texts) read.add(entry.path);
+  for (const override of overrides) read.add(override.path);
+  const unread = new Set<RepoPath>();
+  for (const path of files) {
+    if (CODEX_DOC_NAMES.has(basename(path)) && !read.has(path)) unread.add(path);
+  }
+  for (const d of diagnostics) {
+    const path = d.path as RepoPath | undefined;
+    if (path && CODEX_DOC_NAMES.has(basename(path)) && !read.has(path)) unread.add(path);
+  }
+  return [...unread];
+}
 
 /** Lists, classifies, parses, and builds the graph. Reads only; never writes or executes. */
 export async function scan(
@@ -20,9 +58,10 @@ export async function scan(
   const files = await source.list();
   const diagnostics: GraphDiagnostic[] = [...((await source.diagnostics?.()) ?? [])];
   const classified = adapter.classify(files);
-  diagnostics.push(...classified.diagnostics);
+  append(diagnostics, classified.diagnostics);
 
   const fragments: GraphFragment[] = [];
+  const texts: TextEntry[] = [];
   for (const discovered of classified.discovered) {
     const bytes = await source.read(discovered.path);
     if (!bytes) {
@@ -44,16 +83,39 @@ export async function scan(
       });
       continue;
     }
-    fragments.push(
-      adapter.parse(discovered, {
+    const contentHash = await sha256Hex(bytes);
+    const fragment = adapter.parse(discovered, {
+      path: discovered.path,
+      text: decoded.text,
+      bom: decoded.bom,
+      contentHash,
+    });
+    fragments.push(fragment);
+    const [node] = fragment.nodes;
+    if (node && discovered.kind !== 'mcp-config') {
+      texts.push({
+        node,
         path: discovered.path,
         text: decoded.text,
-        bom: decoded.bom,
-        contentHash: await sha256Hex(bytes),
-      }),
-    );
+        bytes: bytes.length,
+        contentHash,
+      });
+    }
   }
-  diagnostics.push(...(adapter.finalize?.(fragments) ?? []));
+  append(diagnostics, adapter.finalize?.(fragments) ?? []);
+  const codexOverrides: CodexOverride[] = [];
+  for (const path of files) {
+    if (basename(path) !== CODEX_OVERRIDE_FILENAME) continue;
+    const bytes = await source.read(path);
+    if (bytes) codexOverrides.push({ path, bytes: bytes.length });
+  }
+  append(
+    diagnostics,
+    conflictDiagnostics(texts, {
+      codexOverrides,
+      codexUnread: unreadCodexDocs(files, diagnostics, texts, codexOverrides),
+    }),
+  );
   const enriched = adapter.enrich?.(fragments, files);
   if (enriched) fragments.push(enriched);
 

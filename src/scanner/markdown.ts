@@ -1,7 +1,7 @@
 import remarkFrontmatter from 'remark-frontmatter';
 import remarkParse from 'remark-parse';
 import { unified } from 'unified';
-import { parseDocument } from 'yaml';
+import { isMap, isScalar, parseDocument } from 'yaml';
 
 /** Half-open UTF-16 range `[start, end)` into the decoded text. */
 export interface Range {
@@ -132,4 +132,21 @@ export function parseLenientFrontmatter(text: string, range: Range): Record<stri
     else data[match[1]] = value.replace(/^(['"])(.*)\1$/, '$2');
   }
   return data;
+}
+
+/**
+ * Absolute offset of a top-level frontmatter key (quoted or indented keys included), from the
+ * YAML parse of `range`. Undefined when the YAML is invalid or the key is absent.
+ */
+export function frontmatterKeyOffset(text: string, range: Range, key: string): number | undefined {
+  const valueStart = text.indexOf('\n', range.start) + 1;
+  const raw = text.slice(valueStart, Math.max(valueStart, range.end - 3));
+  const doc = parseDocument(raw, { prettyErrors: false });
+  if (doc.errors.length > 0 || !isMap(doc.contents)) return undefined;
+  for (const pair of doc.contents.items) {
+    if (isScalar(pair.key) && pair.key.value === key && pair.key.range) {
+      return valueStart + pair.key.range[0];
+    }
+  }
+  return undefined;
 }
