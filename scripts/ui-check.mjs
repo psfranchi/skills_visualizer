@@ -20,7 +20,14 @@
  *   nodes and no node moves; selecting a finding highlights exactly its quote; the lens changes
  *   the list and dims nodes; stale findings and files look different; a dismissal survives a
  *   reload and a re-run (prepare + submit again); the context stack draws AI arcs.
- * Exits 1 on any failed check. Without Chromium it prints a note and exits 0.
+ * - UI5: canvas mode (`?render=canvas`): the raster draws, the SVG keeps only proxies and the
+ *   overlay, pointer hits (hover card, click select, drag pin) go through the quadtree,
+ *   keyboard focus / quick actions / roving arrows still work, the selection's edges, AI arcs
+ *   and lens dimming stay; exports: SVG (text-safe, identical from both renderers), PNG (2×)
+ *   and graph JSON (the served graph, annotation edges only on request); scale: a synthetic
+ *   2,000-node repository switches to canvas on its own and draws its first frame in budget.
+ * Exits 1 on any failed check. Without Chromium it prints a note and exits 0, unless
+ * `--require-browser` (CI) is given: then a missing browser fails.
  */
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
@@ -49,9 +56,13 @@ function chromiumPath() {
 }
 
 const failures = [];
-/** Server token, redacted from anything printed. */
-let token = null;
-const redact = (text) => (token ? String(text).split(token).join('[redacted]') : String(text));
+/** Server tokens, redacted from anything printed. */
+const tokens = new Set();
+const redact = (text) => {
+  let out = String(text);
+  for (const t of tokens) out = out.split(t).join('[redacted]');
+  return out;
+};
 function check(name, ok, detail = '') {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${detail ? ` (${detail})` : ''}`);
   if (!ok) failures.push(name);
@@ -731,10 +742,407 @@ async function runFindings(page, server, root, seedFindings) {
   );
 }
 
+/** Synthetic repository size and first-frame budget for the scale check (generous for CI). */
+const SCALE_NODES = 2000;
+const SCALE_FIRST_DRAW_MS = 20_000;
+
+/** Centre (client px) and id of drawn node proxies, optionally only those inside the canvas. */
+async function proxyCentres(page, selector = 'g.node') {
+  return page.evaluate((sel) => {
+    const frame = document.querySelector('svg.graph-canvas')?.getBoundingClientRect();
+    if (!frame) return [];
+    return [...document.querySelectorAll(`.graph-canvas ${sel}`)]
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          id: el.getAttribute('data-node-id'),
+          x: r.left + r.width / 2,
+          y: r.top + r.height / 2,
+        };
+      })
+      .filter(
+        (c) =>
+          c.x > frame.left + 40 &&
+          c.x < frame.right - 220 &&
+          c.y > frame.top + 40 &&
+          c.y < frame.bottom - 40,
+      );
+  }, selector);
+}
+
+/** Alpha of the canvas pixel under a client point (0 when nothing is drawn there). */
+async function canvasAlphaAt(page, x, y) {
+  return page.evaluate(
+    ([cx, cy]) => {
+      const canvas = document.querySelector('.graph-raster canvas');
+      if (!canvas) return -1;
+      const r = canvas.getBoundingClientRect();
+      const sx = Math.round(((cx - r.left) * canvas.width) / r.width);
+      const sy = Math.round(((cy - r.top) * canvas.height) / r.height);
+      return canvas.getContext('2d').getImageData(sx, sy, 1, 1).data[3];
+    },
+    [x, y],
+  );
+}
+
+/** Captures downloads in the page (blob links) instead of the browser's download manager. */
+async function captureDownloads(page) {
+  await page.evaluate(() => {
+    window.__exports = [];
+    const click = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function () {
+      if (!this.download) return click.call(this);
+      const name = this.download;
+      fetch(this.href)
+        .then((r) => r.arrayBuffer())
+        .then((b) => {
+          const bytes = new Uint8Array(b);
+          window.__exports.push({
+            name,
+            size: bytes.length,
+            head: [...bytes.slice(0, 24)],
+            text: name.endsWith('.png') ? null : new TextDecoder().decode(bytes),
+          });
+        });
+    };
+  });
+}
+
+/** Runs one export (palette command) and returns the captured file. */
+async function exportVia(page, label) {
+  const count = await page.evaluate(() => window.__exports.length);
+  await page.keyboard.press('Control+k');
+  await page.keyboard.type(label);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction((n) => window.__exports.length > n, count, { timeout: 60_000 });
+  return page.evaluate((n) => window.__exports[n], count);
+}
+
+/** UI5: the canvas renderer keeps every interaction contract of the SVG one. */
+async function runCanvas(page, server) {
+  const settle = (ms = SETTLE_MS) => page.waitForTimeout(ms);
+  const hash = () => page.evaluate(() => window.location.hash);
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=svg`);
+  await page.waitForSelector('.graph-canvas g.node');
+  const svgNodes = await page.locator('.graph-canvas g.node').count();
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=canvas`);
+  await page.waitForSelector('.graph-canvas[data-renderer=canvas] g.node');
+  await page.waitForFunction(
+    () => performance.getEntriesByName('sv-canvas-first-draw').length > 0,
+    null,
+    { timeout: 30_000 },
+  );
+  await settle();
+  check(
+    '?render=canvas draws on a canvas',
+    (await page.locator('.graph-raster canvas').count()) === 1,
+  );
+  check(
+    'canvas mode keeps one proxy per node',
+    (await page.locator('.graph-canvas g.node').count()) === svgNodes,
+    `${svgNodes}`,
+  );
+  check(
+    'proxies carry no drawing (shapes are on the canvas)',
+    (await page.locator('.graph-canvas g.node path.shape').count()) === 0 &&
+      (await page.locator('.graph-canvas g.cluster').count()) === 0,
+  );
+  check(
+    'cluster headers stay in the SVG (keyboard toggles)',
+    (await page.locator('.graph-canvas g.cluster-header').count()) > 0,
+  );
+  const centres = await proxyCentres(page);
+  const target = centres[0];
+  check('a node proxy lies in view', target !== undefined);
+  if (!target) return;
+  check('the canvas has paint under a node', (await canvasAlphaAt(page, target.x, target.y)) > 0);
+
+  // Hover through the quadtree: the card opens and describes the proxy.
+  await page.mouse.move(target.x, target.y);
+  await page.waitForSelector('.hover-card', { timeout: 5_000 }).catch(() => {});
+  check(
+    'hovering a drawn node opens its hover card',
+    (await page.locator('.hover-card').count()) === 1,
+  );
+  check(
+    'the hover card describes the node proxy',
+    (await page
+      .locator(`.graph-canvas g.node[data-node-id="${target.id}"]`)
+      .getAttribute('aria-describedby')) === 'hover-card',
+  );
+  await page.mouse.move(5, 5);
+  await settle(400);
+
+  // Click through the quadtree selects; the SVG keeps exactly the selection's edges.
+  await page.mouse.click(target.x, target.y);
+  await settle(400);
+  check(
+    'clicking a drawn node selects it',
+    (await hash()).includes(`sel=${encodeURIComponent(target.id)}`),
+    await hash(),
+  );
+  check(
+    'the selected proxy is marked',
+    (await page.locator('.graph-canvas g.node.selected').getAttribute('data-node-id')) ===
+      target.id,
+  );
+  const overlay = await page.evaluate((id) => {
+    const edges = [...document.querySelectorAll('.graph-canvas g.edge')];
+    return {
+      count: edges.length,
+      allSelection: edges.every(
+        (e) => e.classList.contains('flow') || e.classList.contains('incident'),
+      ),
+      id,
+    };
+  }, target.id);
+  check(
+    'the SVG overlay draws only selection / load-path edges',
+    overlay.allSelection,
+    `${overlay.count}`,
+  );
+  // A click on empty canvas does not select anything else.
+  const frame = await page.locator('svg.graph-canvas').boundingBox();
+  if (frame) await page.mouse.click(frame.x + 6, frame.y + frame.height - 6);
+  await settle(300);
+  check('a click on empty canvas keeps the selection', (await hash()).includes('sel='));
+
+  // Keyboard: roving focus moves between proxies, Enter selects, P pins / unpins.
+  await page.keyboard.press('Shift');
+  await page.locator('.graph-canvas g.node').first().focus();
+  const firstFocused = await page.evaluate(() =>
+    document.activeElement?.getAttribute('data-node-id'),
+  );
+  await page.keyboard.press('ArrowRight');
+  const nextFocused = await page.evaluate(() =>
+    document.activeElement?.getAttribute('data-node-id'),
+  );
+  check(
+    'arrow keys move focus between proxies',
+    Boolean(nextFocused) && nextFocused !== firstFocused,
+  );
+  await page.keyboard.press('Enter');
+  await settle(300);
+  check(
+    'Enter on a focused proxy selects it',
+    (await hash()).includes(`sel=${encodeURIComponent(nextFocused ?? '')}`),
+  );
+  await page.keyboard.press('p');
+  await settle(300);
+  check(
+    'P pins the focused proxy',
+    (await page.locator('.graph-canvas g.node.pinned').count()) === 1,
+  );
+  await page.locator('.graph-canvas g.node.pinned').first().focus();
+  await page.keyboard.press('p');
+  await settle(300);
+  check('P again unpins it', (await page.locator('.graph-canvas g.node.pinned').count()) === 0);
+
+  // Drag through the quadtree: a release past the click distance pins the node where it landed.
+  await page.getByRole('button', { name: 'Fit graph to view' }).click();
+  await settle();
+  const [drag] = await proxyCentres(page);
+  if (drag) {
+    const before = await page
+      .locator(`.graph-canvas g.node[data-node-id="${drag.id}"]`)
+      .getAttribute('transform');
+    await page.mouse.move(drag.x, drag.y);
+    await page.mouse.down();
+    await page.mouse.move(drag.x + 30, drag.y + 70, { steps: 6 });
+    await page.mouse.up();
+    await settle(500);
+    const proxy = page.locator(`.graph-canvas g.node[data-node-id="${drag.id}"]`);
+    check(
+      'dragging a drawn node pins it where it was dropped',
+      (await proxy.getAttribute('class'))?.includes('pinned') === true &&
+        (await proxy.getAttribute('transform')) !== before,
+    );
+    await page.getByRole('button', { name: 'Reset layout' }).click();
+    await settle();
+  } else check('a node proxy to drag lies in view', false);
+
+  // Annotations and the lens keep working: arcs in the SVG, lens dimming on the proxies.
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=canvas#annotations=on&lens=codex`);
+  await page.waitForSelector('.graph-canvas[data-renderer=canvas] g.annotation', {
+    timeout: 30_000,
+  });
+  await settle();
+  check(
+    'AI annotation arcs are drawn in canvas mode',
+    (await page.locator('g.annotation').count()) > 0,
+  );
+  check(
+    'the lens dims proxies in canvas mode',
+    (await page.locator('g.node.lens-out').count()) > 0,
+  );
+}
+
+/** UI5 exports: SVG (text-safe, renderer-independent), PNG (2×), graph JSON. */
+async function runExports(page, server) {
+  const files = {};
+  for (const mode of ['svg', 'canvas']) {
+    await page.goto('about:blank');
+    await page.goto(`${server.url}?render=${mode}`);
+    await page.waitForSelector('.graph-canvas g.node');
+    await page.waitForTimeout(SETTLE_MS);
+    await captureDownloads(page);
+    files[mode] = await exportVia(page, 'export as svg');
+  }
+  const svg = files.svg?.text ?? '';
+  check(
+    'SVG export is an SVG document',
+    /^<\?xml[^>]*>\s*<svg /.test(svg) && svg.includes('<path'),
+  );
+  check(
+    'SVG export is text-safe (no script, handlers, links or remote urls)',
+    !/<script|<foreignObject|\son\w+=|href=|javascript:|url\((?!["']?#|&quot;#)/i.test(
+      (svg.match(/<[^>]*>/g) ?? []).join(''),
+    ),
+  );
+  check('SVG export inlines the theme (no class-only styling)', /style="fill:/.test(svg));
+  check(
+    'SVG export is the same from the SVG and the canvas renderer',
+    svg === (files.canvas?.text ?? ''),
+    `${svg.length} vs ${files.canvas?.text?.length}`,
+  );
+  const m = /<svg [^>]*width="(\d+)" height="(\d+)"/.exec(svg);
+  const png = await exportVia(page, 'export as png');
+  const be32 = (b, o) => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  const isPng =
+    png.head
+      .slice(1, 4)
+      .map((c) => String.fromCharCode(c))
+      .join('') === 'PNG';
+  check(
+    'PNG export is a PNG at twice the SVG size',
+    isPng &&
+      m !== null &&
+      be32(png.head, 16) === Number(m[1]) * 2 &&
+      be32(png.head, 20) === Number(m[2]) * 2,
+    m ? `${be32(png.head, 16)}x${be32(png.head, 20)} for ${m[1]}x${m[2]}` : 'no size',
+  );
+  const json = await exportVia(page, 'export graph json');
+  const served = await page.evaluate(async () => (await fetch('/api/graph')).json());
+  let exported = null;
+  try {
+    exported = JSON.parse(json.text);
+  } catch {
+    exported = null;
+  }
+  const withoutAnnotations = (g) => ({
+    ...g,
+    edges: g.edges.filter((e) => e.evidence !== 'annotation' && e.relation !== 'annotation'),
+  });
+  // Key order may differ (the viewer validates the graph with its schema): compare canonically.
+  const canonical = (v) =>
+    Array.isArray(v)
+      ? v.map(canonical)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.keys(v)
+              .sort()
+              .map((k) => [k, canonical(v[k])]),
+          )
+        : v;
+  const a = JSON.stringify(canonical(exported));
+  const b = JSON.stringify(canonical(withoutAnnotations(served)));
+  let at = 0;
+  while (at < a.length && a[at] === b[at]) at++;
+  check(
+    'graph JSON is the served graph (annotation edges left out)',
+    exported !== null && a === b && exported.findings === undefined,
+    a === b ? '' : `differs at ${at}: ${a.slice(at - 40, at + 40)} | ${b.slice(at - 40, at + 40)}`,
+  );
+  // The dialog: modal, opened from the toolbar, its status names the saved file.
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.waitForSelector('dialog.export-dialog[open]');
+  await page.getByRole('button', { name: 'Graph JSON', exact: true }).click();
+  await page.waitForFunction(() =>
+    document.querySelector('.export-status')?.textContent?.startsWith('Saved '),
+  );
+  check('the export dialog reports the saved file', true);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  check(
+    'Escape closes the export dialog',
+    (await page.locator('dialog.export-dialog[open]').count()) === 0,
+  );
+}
+
+/** UI5 scale: a synthetic 2,000-node repository switches to canvas and draws within budget. */
+async function runScale(context, startStaticServer, steps, origins) {
+  const { materializeFiles } = await import('../src/test-support/fixtures.ts');
+  const { syntheticRepoFiles } = await import('../src/test-support/synthetic-repo.ts');
+  const root = await materializeFiles(syntheticRepoFiles({ files: SCALE_NODES }), 'synthetic');
+  steps.push(() => rm(root, { recursive: true, force: true }));
+  const stateDir = await mkdtemp(path.join(tmpdir(), 'sv-ui-check-scale-'));
+  steps.push(() => rm(stateDir, { recursive: true, force: true }));
+  const server = await startStaticServer({ root, port: 0, stateDir });
+  steps.push(() => server.close());
+  origins.add(new URL(server.url).origin);
+  tokens.add(server.token);
+  await context.addCookies([
+    { name: 'sv_token', value: server.token, url: server.url, httpOnly: true, sameSite: 'Strict' },
+  ]);
+  const page = await context.newPage();
+  steps.push(() => page.close());
+  await page.goto(server.url);
+  await page.waitForSelector('.graph-canvas g.node', { timeout: 60_000 });
+  await page.waitForFunction(
+    () => performance.getEntriesByName('sv-canvas-first-draw').length > 0,
+    null,
+    { timeout: 60_000 },
+  );
+  const timing = await page.evaluate(() => ({
+    firstDraw: performance.getEntriesByName('sv-canvas-first-draw')[0]?.startTime ?? -1,
+    nodes: document.querySelectorAll('.graph-canvas g.node').length,
+    drawMs: Number(document.querySelector('.graph-raster canvas')?.dataset.drawMs ?? -1),
+  }));
+  console.log(
+    `ui-check: scale ${timing.nodes} nodes: first canvas frame ${Math.round(timing.firstDraw)} ms after navigation, redraw ${timing.drawMs} ms`,
+  );
+  check(
+    `a ${SCALE_NODES}-node repo switches to canvas on its own`,
+    (await page.locator('.graph-canvas[data-renderer=canvas]').count()) === 1 &&
+      timing.nodes >= SCALE_NODES,
+  );
+  check(
+    `its first canvas frame lands within ${SCALE_FIRST_DRAW_MS} ms of navigation`,
+    timing.firstDraw > 0 && timing.firstDraw < SCALE_FIRST_DRAW_MS,
+    `${Math.round(timing.firstDraw)} ms`,
+  );
+  // Zoom in and select through the quadtree.
+  const frame = await page.locator('svg.graph-canvas').boundingBox();
+  if (frame) {
+    await page.mouse.move(frame.x + frame.width / 2, frame.y + frame.height / 2);
+    for (let i = 0; i < 8; i++) {
+      await page.mouse.wheel(0, -200);
+      await page.waitForTimeout(40);
+    }
+  }
+  await page.waitForTimeout(400);
+  const [target] = await proxyCentres(page);
+  if (target) {
+    await page.mouse.click(target.x, target.y);
+    await page.waitForTimeout(400);
+  }
+  check(
+    'a click on the large canvas selects the node under it',
+    target !== undefined &&
+      (await page.locator('.graph-canvas g.node.selected').getAttribute('data-node-id')) ===
+        target.id,
+  );
+}
+
 async function main() {
   const build = !process.argv.includes('--no-build');
+  const requireBrowser = process.argv.includes('--require-browser');
   const executablePath = chromiumPath();
   if (!executablePath) {
+    if (requireBrowser) throw new Error('ui-check: no Chromium found and --require-browser given.');
     console.log('ui-check: no Chromium found (set CHROMIUM_PATH to an absolute path); skipping.');
     return;
   }
@@ -756,10 +1164,11 @@ async function main() {
     steps.push(() => rm(stateDir, { recursive: true, force: true }));
     const server = await startStaticServer({ root, port: 0, stateDir });
     steps.push(() => server.close());
-    token = server.token;
+    tokens.add(server.token);
     const browser = await chromium.launch({ executablePath, headless: true });
     steps.push(() => browser.close());
-    const origin = new URL(server.url).origin;
+    /** Origins the browser may reach: the check servers only (the scale check adds its own). */
+    const origins = new Set([new URL(server.url).origin]);
     const context = await browser.newContext({
       viewport: { width: 1600, height: 1000 },
       reducedMotion: 'reduce',
@@ -768,7 +1177,7 @@ async function main() {
     await context.route('**/*', (route) => {
       let allowed = false;
       try {
-        allowed = new URL(route.request().url()).origin === origin;
+        allowed = origins.has(new URL(route.request().url()).origin);
       } catch {
         allowed = false;
       }
@@ -788,6 +1197,9 @@ async function main() {
     page.on('pageerror', (error) => errors.push(error.message));
     await run(page, server);
     await runFindings(page, server, root, seedFindings);
+    await runCanvas(page, server);
+    await runExports(page, server);
+    await runScale(context, startStaticServer, steps, origins);
     check('no page errors', errors.length === 0, redact(errors.join('; ')));
   } finally {
     for (const step of steps.reverse()) {
