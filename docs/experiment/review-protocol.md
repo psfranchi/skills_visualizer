@@ -46,11 +46,15 @@ Repo-relative `path:line` only (no local paths). Briefs ask reviewers for short 
 - **Fix check (R2):** the R1 finding list verbatim + fix delta range. "Per item: FIXED / NOT FIXED / DISPUTED with evidence. Then only *new* defects in the delta."
 - **Adversarial:** "Assume this PR has a defect the previous reviewer missed. Find it, or propose the single most valuable failing test."
 
+Brief must include:
+
+- **GitHub scope:** "Only access GitHub repos under `psfranchi/*`. Never query other repos (no `gh api` on `actions/*` or others, no clones, no web fetches of their pages)." Pinned action SHAs are updated by Dependabot PRs (`.github/dependabot.yml`), not by agents looking them up upstream.
+
 ## Invocation
 
-- Claude reviewers: `claude -p --agent <reviewer|security|verifier> --model <opus|sonnet> --output-format json --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(pnpm check),Bash(pnpm test:*)"` with the brief on stdin. The JSON gives cost and usage for the log.
+- Claude reviewers: `claude -p --agent <reviewer|security|verifier> --model <opus|sonnet> --output-format json --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(gh pr checks:*),Bash(gh pr view:*),Bash(pnpm check),Bash(pnpm test:*)"` with the brief on stdin. The JSON gives cost and usage for the log. The `gh pr checks` / `gh pr view` entries are required for the CI-first rule below; if a reviewer runs without them, the orchestrator puts the CI status and the head SHA it applies to in the brief.
 - Codex reviewers: `scripts/codex-vetted exec -s read-only -c model_reasoning_effort="<effort>" -o <file> -` (effort: `high` for R1 and escalations, `medium` for R2 fix checks) with the brief on stdin. `-o` keeps **only the final message**; the transcript must never go into a PR comment. Token count: the `tokens used` line of the run output.
-- **CI first:** reviewers and the verifier start with `gh pr checks <n>` (GitHub Actions `CI`: `pnpm check` + `pnpm build`, plus shellcheck / `bash -n` / `agentic_sync.py --check` on the scripts). When CI is green on the PR head, skip local `pnpm check` / `pnpm build` and run only targeted commands (e.g. a single `pnpm test <file>`). When CI is red, read the failing job log (`gh run view <run-id> --log-failed`) before anything else.
+- **CI first:** reviewers and the verifier start with `gh pr checks <n>` (GitHub Actions `CI`: `pnpm check` + `pnpm build`, plus shellcheck / `bash -n` / `agentic_sync.py --check` on the scripts). Skip local `pnpm check` / `pnpm build` only when **both** CI jobs passed on the **reviewed head SHA** (compare the checks from `gh pr checks <n>` with `gh pr view <n> --json headRefOid`); then run only targeted commands (e.g. a single `pnpm test <file>`). After `main` advances or the branch is updated, re-run the checks locally or wait for CI on the new head. If the PR changes `.github/workflows/` or the package scripts, review those changes before trusting the CI result. When CI is red, read the failing job log (`gh run view <run-id> --log-failed`) before anything else.
 - In a git worktree, Codex loads project hooks from the **main checkout**, so the main checkout must be up to date with `main` (verified 2026-12-11; see `review-log.md` notes).
 
 ## What we measure (per PR, in `review-log.md`)
