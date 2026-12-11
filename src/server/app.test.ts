@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'vitest';
+import { ContextResponseSchema } from '../analysis/schema';
 import {
   type AgentGraph,
   decodeUtf8Strict,
@@ -193,6 +194,58 @@ describe('API routes', () => {
     const res = await get(app, `/api/file?path=${encodeURIComponent(path)}`);
     expect(res.status).toBe(status);
     expect(calls.reads).toEqual([]);
+  });
+
+  it('GET /api/context returns the ordered stack for a client and directory', async () => {
+    const res = await get(app, '/api/context?client=cursor&dir=packages/api');
+    expect(res.status).toBe(200);
+    const body = ContextResponseSchema.parse(await res.json());
+    expect(body.layers.slice(0, 3).map((l) => [l.path, l.load, l.verified])).toEqual([
+      ['AGENTS.md', 'always', true],
+      ['packages/api/AGENTS.md', 'always', true],
+      ['.cursor/rules/core.mdc', 'always', true],
+    ]);
+    const root = ContextResponseSchema.parse(
+      await (await get(app, '/api/context?client=codex')).json(),
+    );
+    expect(root.dir).toBe('.');
+  });
+
+  it('GET /api/context never reads or lists a secret-bearing @import', async () => {
+    const files = repoFiles();
+    files.set('CLAUDE.md', '# Claude\n\n@.env\n@.claude/settings.local.json\n@AGENTS.md\n');
+    const fake = fakeServices(files, 'local:repo');
+    const reads: string[] = [];
+    const source = fake.services.source();
+    // The scan itself hashes linked files (existing behaviour); count only the context reads.
+    const graph = await scan(source);
+    fake.services.graph = async () => graph;
+    const read = source.read.bind(source);
+    source.read = async (path) => {
+      reads.push(path);
+      return read(path);
+    };
+    const res = await get(createApp(fake.services), '/api/context?client=claude');
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).not.toContain(LEAK_MARKER);
+    expect(text).not.toContain('.env');
+    expect(text).not.toContain('settings.local.json');
+    expect(reads.filter((p) => isSecretBearingPath(p))).toEqual([]);
+    const body = ContextResponseSchema.parse(JSON.parse(text));
+    expect(body.layers.map((l) => [l.path, l.kind, l.verified])).toEqual([
+      ['CLAUDE.md', 'instruction', true],
+      ['AGENTS.md', 'import', false],
+    ]);
+  });
+
+  it.each([
+    ['client=gemini', 400],
+    ['dir=.', 400],
+    ['client=claude&dir=../outside', 400],
+    ['client=claude&dir=%2Fetc', 400],
+  ])('GET /api/context?%s → %i', async (query, status) => {
+    expect((await get(app, `/api/context?${query}`)).status).toBe(status);
   });
 
   it('GET /api/file without a path is a 400', async () => {
