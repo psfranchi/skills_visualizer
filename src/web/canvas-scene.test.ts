@@ -7,9 +7,11 @@ import {
   CANVAS_THRESHOLD,
   chooseRenderer,
   createFrameScheduler,
+  eventClientPoint,
   hitTest,
   moveSceneNode,
   parseRendererOverride,
+  touchCount,
 } from './canvas-scene';
 import type { RenderInput } from './graph-render';
 
@@ -224,5 +226,32 @@ describe('createFrameScheduler', () => {
     s.request(); // the replayed setup / the next zoom asks for a draw
     f.flush();
     expect(draws).toBe(1);
+  });
+});
+
+describe('eventClientPoint', () => {
+  const touches = (...ts: [number, number, number][]) =>
+    ts.map(([identifier, clientX, clientY]) => ({ identifier, clientX, clientY }));
+
+  it('reads mouse and pointer events directly', () => {
+    expect(eventClientPoint({ clientX: 3, clientY: 4 })).toEqual({ clientX: 3, clientY: 4 });
+    expect(eventClientPoint(null)).toBeNull();
+    expect(eventClientPoint({})).toBeNull();
+  });
+
+  it('resolves the touch D3 names by identifier', () => {
+    const event = { changedTouches: touches([7, 10, 20], [9, 30, 40]), touches: touches() };
+    expect(eventClientPoint(event, 9)).toEqual({ clientX: 30, clientY: 40 });
+    expect(eventClientPoint(event, 7)).toEqual({ clientX: 10, clientY: 20 });
+    expect(eventClientPoint(event)).toEqual({ clientX: 10, clientY: 20 });
+    expect(eventClientPoint({ changedTouches: touches(), touches: touches([2, 5, 6]) }, 2)).toEqual(
+      { clientX: 5, clientY: 6 },
+    );
+    expect(eventClientPoint(event, 1)).toBeNull();
+  });
+
+  it('counts fingers so a pinch always zooms', () => {
+    expect(touchCount({ touches: touches([1, 0, 0], [2, 1, 1]) })).toBe(2);
+    expect(touchCount({ clientX: 1, clientY: 1 })).toBe(0);
   });
 });

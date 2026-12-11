@@ -281,3 +281,53 @@ export function createFrameScheduler(
     },
   };
 }
+
+/** Client coordinates of a pointer. */
+export interface ClientPoint {
+  clientX: number;
+  clientY: number;
+}
+interface TouchLike extends ClientPoint {
+  identifier: number;
+}
+interface TouchListLike {
+  readonly length: number;
+  [index: number]: TouchLike | undefined;
+}
+
+function touchList(event: object, key: 'changedTouches' | 'touches'): TouchListLike | null {
+  const list = (event as Record<string, unknown>)[key];
+  return list && typeof (list as TouchListLike).length === 'number'
+    ? (list as TouchListLike)
+    : null;
+}
+
+/** Number of fingers down for a touch event; 0 for mouse, pen and wheel input. */
+export function touchCount(event: object): number {
+  return touchList(event, 'touches')?.length ?? 0;
+}
+
+/**
+ * Where a mouse, pointer or touch event happened, in client coordinates. Touch events carry no
+ * `clientX`: the touch with `identifier` (what D3's drag passes for touch gestures) is looked up
+ * in `changedTouches`, then `touches`; without an identifier the first changed touch is used.
+ * Null when no point can be found.
+ */
+export function eventClientPoint(event: unknown, identifier?: unknown): ClientPoint | null {
+  if (!event || typeof event !== 'object') return null;
+  const e = event as Partial<ClientPoint>;
+  if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+    return { clientX: e.clientX, clientY: e.clientY };
+  }
+  for (const key of ['changedTouches', 'touches'] as const) {
+    const list = touchList(event, key);
+    if (!list) continue;
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i];
+      if (!t) continue;
+      if (typeof identifier === 'number' && t.identifier !== identifier) continue;
+      return { clientX: t.clientX, clientY: t.clientY };
+    }
+  }
+  return null;
+}

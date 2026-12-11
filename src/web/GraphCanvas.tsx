@@ -5,9 +5,11 @@ import { drawScene, readTokens, type Tokens } from './canvas-draw';
 import {
   buildScene,
   createFrameScheduler,
+  eventClientPoint,
   hitTest,
   moveSceneNode,
   type Scene,
+  touchCount,
 } from './canvas-scene';
 import { fitTransform, needsPan } from './graph-nav';
 import {
@@ -357,7 +359,8 @@ export function GraphCanvas({
       (event: MouseEvent) =>
         (!event.ctrlKey || event.type === 'wheel') &&
         !event.button &&
-        (event.type === 'wheel' || hitAt(event) === null),
+        // A press on a node (one finger for touch) drags the node; pinches always zoom.
+        (event.type === 'wheel' || touchCount(event) > 1 || hitAt(event) === null),
     );
     select(svg).call(behavior).on('dblclick.zoom', null);
     zoomRef.current = behavior;
@@ -370,10 +373,13 @@ export function GraphCanvas({
       const { k, x, y } = store.get();
       return { x: (event.clientX - r.left - x) / k, y: (event.clientY - r.top - y) / k };
     }
-    function hitAt(event: { clientX?: number; clientY?: number }): string | null {
+    /** Node under a mouse, pointer or touch event (the touch `identifier` when D3 gives one). */
+    function hitAt(event: unknown, identifier?: unknown): string | null {
       const scene = sceneRef.current;
-      if (rendererRef.current !== 'canvas' || !scene || event.clientX === undefined) return null;
-      const p = graphPoint(event as { clientX: number; clientY: number });
+      if (rendererRef.current !== 'canvas' || !scene) return null;
+      const point = eventClientPoint(event, identifier);
+      if (!point) return null;
+      const p = graphPoint(point);
       return hitTest(scene.hit, p.x, p.y);
     }
     const proxyOf = (id: string) =>
@@ -417,7 +423,7 @@ export function GraphCanvas({
         (event: MouseEvent) => rendererRef.current === 'canvas' && !event.ctrlKey && !event.button,
       )
       .subject((event) => {
-        const id = hitAt(event.sourceEvent ?? {});
+        const id = hitAt(event.sourceEvent, event.identifier);
         return id === null ? null : { id };
       })
       .on('start', (event) => {

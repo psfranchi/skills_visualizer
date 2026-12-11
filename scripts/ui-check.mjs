@@ -964,6 +964,52 @@ async function runCanvas(page, server) {
     await settle();
   } else check('a node proxy to drag lies in view', false);
 
+  // Touch: a one-finger drag on a drawn node moves and pins it (D3 hands the drag a TouchEvent,
+  // resolved by its identifier); touch is emulated through CDP for this part only.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=canvas`);
+  await page.waitForFunction(
+    () => performance.getEntriesByName('sv-canvas-first-draw').length > 0,
+    null,
+    { timeout: 30_000 },
+  );
+  await settle();
+  const [touch] = await proxyCentres(page);
+  if (touch) {
+    const proxy = page.locator(`.graph-canvas g.node[data-node-id="${touch.id}"]`);
+    const before = await proxy.getAttribute('transform');
+    const at = (x, y) => [{ x, y, id: 1, radiusX: 2, radiusY: 2, force: 1 }];
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: at(touch.x, touch.y),
+    });
+    for (let i = 1; i <= 6; i++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: at(touch.x + 5 * i, touch.y + 12 * i),
+      });
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await settle(500);
+    check(
+      'a touch drag on a drawn node pins it where it was dropped',
+      (await proxy.getAttribute('class'))?.includes('pinned') === true &&
+        (await proxy.getAttribute('transform')) !== before,
+      `${before} -> ${await proxy.getAttribute('transform')}`,
+    );
+  } else check('a node proxy to touch lies in view', false);
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+  await cdp.detach();
+  await page.goto('about:blank');
+  await page.goto(`${server.url}?render=canvas`);
+  await page.waitForSelector('.graph-canvas g.node');
+  if ((await page.locator('.graph-canvas g.node.pinned').count()) > 0) {
+    await page.getByRole('button', { name: 'Reset layout' }).click();
+    await settle();
+  }
+
   // Annotations and the lens keep working: arcs in the SVG, lens dimming on the proxies.
   await page.goto('about:blank');
   await page.goto(`${server.url}?render=canvas#annotations=on&lens=codex`);
