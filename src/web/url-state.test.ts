@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { defaultFilters } from './model';
 import {
+  ALL_CLUSTERS,
   boundViewport,
+  compactCollapsed,
   decodeUrlState,
   defaultUrlState,
   encodeUrlState,
   historyKey,
-  MAX_COLLAPSED,
   MAX_FIELD_CHARS,
   MAX_FRAGMENT_CHARS,
   MAX_URL_SCALE,
@@ -80,8 +81,9 @@ describe('URL state', () => {
   it('rejects oversized fragments, fields and far-away zoom centres', () => {
     expect(decodeUrlState(`#sel=a&q=${'x'.repeat(MAX_FRAGMENT_CHARS)}`)).toEqual(defaultUrlState());
     expect(decodeUrlState(`#sel=${'a'.repeat(MAX_FIELD_CHARS + 1)}`).selected).toBeNull();
-    const many = Array.from({ length: MAX_COLLAPSED + 50 }, (_, i) => `col=cluster:${i}`).join('&');
-    expect(decodeUrlState(`#${many}`).collapsed).toHaveLength(MAX_COLLAPSED);
+    const cols = Array.from({ length: 3000 }, (_, i) => `col=cluster:${i}`).join('&');
+    expect(decodeUrlState(`#${cols}`).collapsed).toHaveLength(3000);
+    expect(decodeUrlState(`#${cols}&${cols}&${cols}`)).toEqual(defaultUrlState());
     expect(decodeUrlState('#z=1,1e300,0').zoom).toBeNull();
     expect(decodeUrlState('#z=0.001,0,0').zoom).toBeNull();
     expect(decodeUrlState('#z=1,999999,-999999').zoom).toEqual({ k: 1, cx: 999999, cy: -999999 });
@@ -103,5 +105,62 @@ describe('URL state', () => {
     expect(historyKey(a)).toBe(historyKey(b));
     expect(historyKey(a)).not.toBe(historyKey({ ...a, selected: null }));
     expect(historyKey(a)).not.toBe(historyKey({ ...a, collapsed: [] }));
+  });
+});
+
+/** Small deterministic PRNG (mulberry32) for the property test. */
+function rng(seed: number) {
+  let a = seed;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe('app-written URL state always reads back', () => {
+  it('round-trips random reachable states (collapse all, long paths, many clusters)', () => {
+    const random = rng(42);
+    const pick = <T>(values: readonly T[]) => values[Math.floor(random() * values.length)] as T;
+    const segment = () =>
+      Array.from({ length: 1 + Math.floor(random() * 40) }, () => pick([...'abc-_.é /:&#%'])).join(
+        '',
+      );
+    for (let round = 0; round < 60; round++) {
+      // A cluster tree: each cluster's parent is an earlier one (or none).
+      const count = pick([0, 1, 5, 40, 400, 6000]);
+      const ids: string[] = [];
+      const parent = new Map<string, string | null>();
+      for (let i = 0; i < count; i++) {
+        const p = i > 0 && random() < 0.7 ? pick(ids) : null;
+        const id = `cluster:${p ? `${p.slice(8)}/` : ''}${segment()}${i}`.slice(0, 600);
+        ids.push(id);
+        parent.set(id, p);
+      }
+      const mode = pick(['none', 'all', 'some', 'most']);
+      const collapsed = new Set(
+        mode === 'all'
+          ? ids
+          : mode === 'none'
+            ? []
+            : ids.filter(() => random() < (mode === 'some' ? 0.2 : 0.95)),
+      );
+      const state: UrlState = {
+        ...defaultUrlState(),
+        selected: random() < 0.5 ? null : `skill:${segment().repeat(80)}`.slice(0, 4096),
+        filters: { ...defaultFilters(), search: segment().repeat(100).slice(0, 4096) },
+        collapsed: compactCollapsed(collapsed, ids, (id) => parent.get(id) ?? null),
+        zoom: random() < 0.5 ? null : { k: 0.5, cx: 10, cy: -20 },
+      };
+      const text = encodeUrlState(state);
+      expect(text.length).toBeLessThanOrEqual(MAX_FRAGMENT_CHARS);
+      const back = decodeUrlState(text);
+      expect(back.selected).toBe(state.selected);
+      expect(back.filters.search).toBe(state.filters.search);
+      expect(back.collapsed).toEqual([...state.collapsed].sort());
+      expect(back.zoom).toEqual(state.zoom);
+      if (mode === 'all' && count > 0) expect(state.collapsed).toEqual([ALL_CLUSTERS]);
+    }
   });
 });

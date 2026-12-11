@@ -42,13 +42,15 @@ interface MinimapProps {
   store: ViewStore;
   /** Centre the main view on a graph point. */
   onPan(x: number, y: number): void;
+  /** The pointer was released after panning (persist the view now). */
+  onPanEnd?(): void;
 }
 
 /**
  * Overview of the whole graph with the visible area outlined; click or drag to pan. Pointer
  * only (aria-hidden): keyboard users have the zoom buttons and arrow-key navigation.
  */
-export function Minimap({ layout, store, onPan }: MinimapProps) {
+export function Minimap({ layout, store, onPan, onPanEnd }: MinimapProps) {
   const view = useSyncExternalStore(store.subscribe, store.get);
   const frame = useMemo(() => {
     const bounds = layoutBounds(layout);
@@ -82,6 +84,7 @@ export function Minimap({ layout, store, onPan }: MinimapProps) {
       onPointerMove={(event) => {
         if (event.currentTarget.hasPointerCapture(event.pointerId)) pan(event);
       }}
+      onLostPointerCapture={() => onPanEnd?.()}
     >
       {clusters.map((c) => {
         const p = toMini(c.x - c.w / 2, c.y - c.h / 2);

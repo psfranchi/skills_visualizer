@@ -24,12 +24,20 @@ export interface UrlState {
 
 export const VIEWS = ['graph'] as const;
 
-/** Longest fragment parsed; longer (hand-made) fragments fall back to the default view. */
-export const MAX_FRAGMENT_CHARS = 8192;
+/**
+ * Decoder limits. The app never writes past them (search input is capped at
+ * {@link MAX_FIELD_CHARS}; {@link compactCollapsed} keeps the collapsed list within budget), so
+ * every state it writes reads back; longer, hand-made fragments fall back to the default view.
+ */
+export const MAX_FRAGMENT_CHARS = 65536;
 /** Most collapsed clusters read from one fragment. */
-export const MAX_COLLAPSED = 256;
-/** Longest selection id / search text read from a fragment. */
-export const MAX_FIELD_CHARS = 1024;
+export const MAX_COLLAPSED = 4096;
+/** Longest selection id / search text / cluster id read from a fragment (a long path). */
+export const MAX_FIELD_CHARS = 4096;
+/** `col=*`: every cluster is collapsed ("collapse all"), whatever the tree holds. */
+export const ALL_CLUSTERS = '*';
+/** Encoded characters the collapsed list may use (the rest is left for the other fields). */
+const COLLAPSED_BUDGET = MAX_FRAGMENT_CHARS - 2 * 3 * MAX_FIELD_CHARS - 1024;
 /** Zoom centres beyond this many graph units are rejected (they overflow SVG transforms). */
 export const MAX_COORDINATE = 1e6;
 /** Zoom scale range accepted from a fragment. */
@@ -131,7 +139,9 @@ export function decodeUrlState(hash: string): UrlState {
         params
           .getAll('col')
           .slice(0, MAX_COLLAPSED)
-          .filter((c) => c.startsWith('cluster:') && c.length <= MAX_FIELD_CHARS),
+          .filter(
+            (c) => c === ALL_CLUSTERS || (c.startsWith('cluster:') && c.length <= MAX_FIELD_CHARS),
+          ),
       ),
     ].sort(),
     zoom: parseZoom(params.get('z')),
@@ -159,6 +169,36 @@ export function boundViewport(
     cx: clamp(view.cx, bounds.x - w, bounds.x + 2 * w),
     cy: clamp(view.cy, bounds.y - h, bounds.y + 2 * h),
   };
+}
+
+function encodedLength(ids: readonly string[]): number {
+  const params = new URLSearchParams();
+  for (const id of ids) params.append('col', id);
+  return params.toString().length;
+}
+
+/**
+ * Collapsed clusters as the URL keeps them, always within the decoder limits: `*` when every
+ * cluster is collapsed; else the ids, sorted. Over budget, clusters inside another collapsed
+ * cluster are dropped first (they are hidden anyway), then the list is cut.
+ */
+export function compactCollapsed(
+  collapsed: ReadonlySet<string>,
+  allIds: readonly string[],
+  parentOf: (id: string) => string | null,
+): string[] {
+  if (allIds.length > 0 && allIds.every((id) => collapsed.has(id))) return [ALL_CLUSTERS];
+  let ids = [...collapsed].filter((id) => id.length <= MAX_FIELD_CHARS).sort();
+  const fits = (list: readonly string[]) =>
+    list.length <= MAX_COLLAPSED && encodedLength(list) <= COLLAPSED_BUDGET;
+  if (fits(ids)) return ids;
+  const hiddenByAncestor = (id: string) => {
+    for (let p = parentOf(id); p !== null; p = parentOf(p)) if (collapsed.has(p)) return true;
+    return false;
+  };
+  ids = ids.filter((id) => !hiddenByAncestor(id));
+  while (ids.length > 0 && !fits(ids)) ids = ids.slice(0, Math.floor(ids.length * 0.9));
+  return ids;
 }
 
 export function historyKey(state: UrlState): string {

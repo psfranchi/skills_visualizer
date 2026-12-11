@@ -74,7 +74,7 @@ export interface RenderCallbacks {
   /** Expand / collapse a cluster. */
   onToggleCluster?(id: string): void;
   /** Keyboard focus landed on a cluster header (graph coordinates of the cluster centre). */
-  onFocusCluster?(id: string, center: Position, element: SVGGElement): void;
+  onFocusCluster?(id: string, center: Position, element: SVGGraphicsElement): void;
 }
 
 interface NodeDatum {
@@ -712,9 +712,22 @@ function renderClusterHeads(
         });
         header.on('focus', function (_event: FocusEvent, c) {
           onItemFocus(root, c.box.id);
-          // Pan toward the header (top band of an expanded box), not the box centre.
-          const y = c.box.collapsed ? c.box.y : c.box.y - c.box.h / 2 + 18;
-          callbacks.current.onFocusCluster?.(c.box.id, { x: c.box.x, y }, this);
+          // Pan to the (left-aligned) title, not the centre of a wide header band.
+          const title = select(this).select<SVGTextElement>('text.cluster-title').node();
+          const x0 = c.box.x - c.box.w / 2;
+          const y0 = c.box.y - c.box.h / 2;
+          let centre = { x: c.box.x, y: y0 + 18 };
+          let target: SVGGraphicsElement = this;
+          if (title) {
+            try {
+              const b = title.getBBox();
+              centre = { x: x0 + b.x + b.width / 2, y: y0 + b.y + b.height / 2 };
+              target = title;
+            } catch {
+              // not rendered: keep the header band
+            }
+          }
+          callbacks.current.onFocusCluster?.(c.box.id, centre, target);
         });
         header.on('keydown', (event: KeyboardEvent, c) => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -806,11 +819,14 @@ function dragBehavior(
   let totalY = 0;
   /** Layout transform the pressed node belongs at (its tween destination, or where it was). */
   let home: string | null = null;
+  /** The node moved at some point during the gesture. */
+  let moved = false;
   return drag<SVGGElement, NodeDatum>()
     .clickDistance(CLICK_DISTANCE)
     .on('start', function (event, d) {
       totalX = 0;
       totalY = 0;
+      moved = false;
       home = strandedTarget(targets.get(this), null) ?? this.getAttribute('transform') ?? null;
       callbacks.current.onHoverNode?.(d.node.id, null);
       select(this).interrupt('layout');
@@ -820,6 +836,7 @@ function dragBehavior(
     })
     .on('drag', function (event, d) {
       if (event.dx === 0 && event.dy === 0) return;
+      moved = true;
       totalX += event.dx;
       totalY += event.dy;
       d.box = { ...d.box, x: d.box.x + event.dx, y: d.box.y + event.dy };
@@ -866,7 +883,8 @@ function dragBehavior(
         targets.delete(this);
         moveAttr(this, 'transform', home, duration, always);
       }
-      if (totalX === 0 && totalY === 0) return;
+      // Any movement during the gesture redrew the edges (an out-and-back drag nets zero).
+      if (!moved) return;
       edgeLayer
         .selectAll<SVGGElement, EdgeDatum>('g.edge:not(.exiting)')
         .filter((e) => e.edge.source === d.node.id || e.edge.target === d.node.id)

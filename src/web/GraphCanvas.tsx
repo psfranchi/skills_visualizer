@@ -48,8 +48,11 @@ export interface HoverAnchor {
 interface GraphCanvasProps extends RenderInput, RenderCallbacks {
   layout: ClusteredLayout;
   camera: Camera;
-  /** After each zoom / pan: the viewport, or null when the view is the automatic fit. */
-  onViewportChange?(view: Viewport | null): void;
+  /**
+   * After each zoom / pan: the viewport, or null when the view is the automatic fit.
+   * `debounce` is set for the moves of a minimap drag (persisted when the drag ends).
+   */
+  onViewportChange?(view: Viewport | null, debounce?: boolean): void;
   renderHoverCard?(anchor: HoverAnchor, keepOpen: (open: boolean) => void): ReactNode;
 }
 
@@ -95,6 +98,8 @@ export function GraphCanvas({
   viewportCb.current = onViewportChange;
   /** The last programmatic move was a fit: the URL keeps no zoom for it (fit is the default). */
   const fitted = useRef(false);
+  /** Set while a minimap drag move runs (its zoom events are debounced, not persisted). */
+  const minimapMove = useRef(false);
 
   const clearHoverTimer = useCallback(() => {
     if (hoverTimer.current !== null) clearTimeout(hoverTimer.current);
@@ -129,7 +134,7 @@ export function GraphCanvas({
   const panIntoView = (center: { x: number; y: number }, element: Element) => {
     // Only keyboard focus pans: a click focuses too, and panning would move the target away
     // from under the pointer before the click lands.
-    if (!element.matches(':focus-visible')) return;
+    if (!document.activeElement?.matches(':focus-visible')) return;
     const svg = svgRef.current;
     const behavior = zoomRef.current;
     if (!svg || !behavior) return;
@@ -218,7 +223,10 @@ export function GraphCanvas({
           t.y !== startTransform.y;
         if (event.sourceEvent && moved) fitted.current = false;
         const { width, height } = svg.getBoundingClientRect();
-        viewportCb.current?.(fitted.current ? null : toViewport(event.transform, width, height));
+        viewportCb.current?.(
+          fitted.current ? null : toViewport(event.transform, width, height),
+          minimapMove.current,
+        );
       });
     select(svg).call(behavior).on('dblclick.zoom', null);
     zoomRef.current = behavior;
@@ -374,8 +382,21 @@ export function GraphCanvas({
   const panTo = (x: number, y: number) =>
     transition((svg, behavior) => {
       fitted.current = false;
-      select(svg).call(behavior.translateTo, x, y);
+      minimapMove.current = true;
+      try {
+        select(svg).call(behavior.translateTo, x, y);
+      } finally {
+        minimapMove.current = false;
+      }
     });
+  /** Minimap released: persist the view it ended on. */
+  const onPanEnd = () => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const { k, x, y } = store.get();
+    const { width, height } = svg.getBoundingClientRect();
+    viewportCb.current?.(toViewport(zoomIdentity.translate(x, y).scale(k), width, height), false);
+  };
 
   return (
     <div ref={containerRef} className="graph-frame">
@@ -423,7 +444,7 @@ export function GraphCanvas({
           ⤢
         </button>
       </div>
-      <Minimap layout={layout} store={store} onPan={panTo} />
+      <Minimap layout={layout} store={store} onPan={panTo} onPanEnd={onPanEnd} />
       {hover && renderHoverCard?.(hover, keepOpen)}
     </div>
   );

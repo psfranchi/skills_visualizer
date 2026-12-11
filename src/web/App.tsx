@@ -39,7 +39,14 @@ import { type Pins, prunePins } from './pins';
 import { scaleForLevel } from './semantic-zoom';
 import { Toolbar } from './Toolbar';
 import { THEME_LABELS } from './theme';
-import { decodeUrlState, encodeUrlState, historyKey, type UrlState } from './url-state';
+import {
+  ALL_CLUSTERS,
+  compactCollapsed,
+  decodeUrlState,
+  encodeUrlState,
+  historyKey,
+  type UrlState,
+} from './url-state';
 import { useTheme } from './use-theme';
 
 const SAVE_DELAY_MS = 500;
@@ -111,7 +118,10 @@ export function App() {
   const [pinned, setPinned] = useState<Pins>({});
   const [filters, setFilters] = useState<Filters>(initial.filters);
   const [selectedId, setSelectedId] = useState<string | null>(initial.selected);
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set(initial.collapsed));
+  /** Collapsed cluster ids as stored; `*` (ALL_CLUSTERS) means every cluster ("collapse all"). */
+  const [collapsedState, setCollapsedState] = useState<ReadonlySet<string>>(
+    () => new Set(initial.collapsed),
+  );
   const [camera, setCamera] = useState<Camera>({ token: 0, target: { type: 'fit' } });
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -126,6 +136,8 @@ export function App() {
   const historyKeyRef = useRef(historyKey(initial));
   /** Navigation state (selection, filters, collapse) last written to the URL. */
   const committedNavRef = useRef<UrlState>(initial);
+  /** Bumped to cancel a scheduled viewport write (timer or microtask). */
+  const viewportSeq = useRef(0);
   /** Pending debounced viewport write. */
   const viewportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** Set while back / forward restores an entry's camera: its zoom must not be rewritten. */
@@ -192,6 +204,25 @@ export function App() {
         nodeOrder,
       ),
     [graph, visibleKey],
+  );
+  const allClusterIds = useMemo(() => Object.keys(tree.clusters), [tree]);
+  const allClusterIdsRef = useRef(allClusterIds);
+  allClusterIdsRef.current = allClusterIds;
+  /** Effective collapsed set (`*` expanded to the current clusters). */
+  const collapsed = useMemo<ReadonlySet<string>>(
+    () => (collapsedState.has(ALL_CLUSTERS) ? new Set(allClusterIds) : collapsedState),
+    [collapsedState, allClusterIds],
+  );
+  /** Updates the collapsed set from its effective value (`*` materialised first). */
+  const setCollapsed = useCallback(
+    (update: ReadonlySet<string> | ((current: ReadonlySet<string>) => ReadonlySet<string>)) =>
+      setCollapsedState((current) => {
+        if (typeof update !== 'function') return update;
+        const effective = current.has(ALL_CLUSTERS) ? new Set(allClusterIdsRef.current) : current;
+        const next = update(effective);
+        return next === effective ? current : next;
+      }),
+    [],
   );
   const collapsedKey = [...collapsed].sort().join('\n');
   // biome-ignore lint/correctness/useExhaustiveDependencies: keyed by structure (visibleKey) and the collapsed set's contents.
@@ -277,7 +308,11 @@ export function App() {
     view: 'graph',
     selected: selectedId,
     filters,
-    collapsed: [...collapsed],
+    collapsed: compactCollapsed(
+      collapsed,
+      allClusterIds,
+      (id) => tree.clusters[id]?.parent ?? null,
+    ),
     zoom: zoomRef.current,
   });
   const urlStateRef = useRef(urlState);
@@ -294,6 +329,7 @@ export function App() {
     else window.history.replaceState(null, '', url);
   }, []);
   const cancelViewportWrite = useCallback(() => {
+    viewportSeq.current++;
     if (viewportTimer.current !== null) clearTimeout(viewportTimer.current);
     viewportTimer.current = null;
   }, []);
@@ -303,7 +339,7 @@ export function App() {
     if (loaded) writeUrl(urlStateRef.current(), 'auto');
   }, [loaded, filters, selectedId, collapsedKey, writeUrl]);
   const onViewportChange = useCallback(
-    (view: Viewport | null) => {
+    (view: Viewport | null, debounce = false) => {
       if (restoringRef.current !== null) {
         // Back / forward camera arrived: the entry already holds its zoom; write nothing.
         clearTimeout(restoringRef.current);
@@ -311,13 +347,18 @@ export function App() {
         return;
       }
       zoomRef.current = view;
-      // Debounced, and written onto the committed navigation state: a camera move that ends in
-      // the same commit as a filter / collapse change never rewrites the previous entry first.
+      // Written onto the committed navigation state: a camera move that ends in the same commit
+      // as a filter / collapse change never rewrites the previous entry first. A completed
+      // gesture is written at once (Back right after it keeps it); only minimap drag moves wait.
       cancelViewportWrite();
-      viewportTimer.current = setTimeout(() => {
+      const seq = viewportSeq.current;
+      const write = () => {
         viewportTimer.current = null;
+        if (seq !== viewportSeq.current) return; // superseded, or Back / Forward happened
         writeUrl({ ...committedNavRef.current, zoom: zoomRef.current }, 'replace');
-      }, VIEWPORT_WRITE_MS);
+      };
+      if (debounce) viewportTimer.current = setTimeout(write, VIEWPORT_WRITE_MS);
+      else queueMicrotask(write);
     },
     [writeUrl, cancelViewportWrite],
   );
@@ -347,7 +388,7 @@ export function App() {
       window.removeEventListener('popstate', onPop);
       if (restoringRef.current !== null) clearTimeout(restoringRef.current);
     };
-  }, [moveCamera, writeUrl, cancelViewportWrite]);
+  }, [moveCamera, writeUrl, cancelViewportWrite, setCollapsed]);
 
   // --- Command palette: `/` or Ctrl/Cmd-K.
   useEffect(() => {
@@ -372,16 +413,19 @@ export function App() {
           : current,
       );
     },
-    [tree],
+    [tree, setCollapsed],
   );
-  const onToggleCluster = useCallback((id: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+  const onToggleCluster = useCallback(
+    (id: string) => {
+      setCollapsed((current) => {
+        const next = new Set(current);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    },
+    [setCollapsed],
+  );
 
   const onPin = useCallback((id: string, position: { x: number; y: number }) => {
     setPinned((current) => {
@@ -518,7 +562,7 @@ export function App() {
         zoomToLevel('close');
         return;
       case 'collapse-all':
-        setCollapsed(new Set(Object.keys(tree.clusters)));
+        setCollapsed(new Set([ALL_CLUSTERS]));
         moveCamera({ type: 'fit' });
         return;
       case 'expand-all':

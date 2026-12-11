@@ -1,6 +1,7 @@
 import { NODE_KINDS, type NodeKind, SEVERITIES, type Severity } from '../core';
 import { ENGINE_FILTERS, ENGINE_LABELS, type EngineFilter, type Filters } from './model';
 import { nextThemePreference, THEME_LABELS, type ThemePreference } from './theme';
+import { MAX_FIELD_CHARS } from './url-state';
 
 interface ToolbarProps {
   title: string;
@@ -61,6 +62,7 @@ export function Toolbar({
         placeholder="Search nodes…"
         aria-label="Search nodes"
         value={filters.search}
+        maxLength={MAX_FIELD_CHARS}
         onChange={(event) => onFilters({ ...filters, search: event.target.value })}
       />
       <fieldset className="toolbar-group">
