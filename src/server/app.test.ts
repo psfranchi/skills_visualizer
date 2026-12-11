@@ -464,7 +464,9 @@ describe('AI findings (H3, read-only)', () => {
       await (await get(app, '/api/graph?annotations=1')).json(),
     );
     const ai = annotated.edges.filter((e) => e.linkKind === 'ai-finding');
-    expect(ai.map((e) => e.id)).toEqual([`annotation:${a.id}->${b.id}#finding-${'1'.repeat(64)}`]);
+    expect(ai.map((e) => e.id)).toEqual([
+      `annotation:${encodeURIComponent(a.id)}->${encodeURIComponent(b.id)}#finding-${'1'.repeat(64)}`,
+    ]);
     expect(annotated.edges).toHaveLength(plain.edges.length + 1);
   });
 

@@ -9,6 +9,7 @@ import {
   type FindingState,
   MAX_HOSTS,
   MAX_LIST_ENTRIES,
+  MAX_REPORTS,
   type Manifest,
   type NodeBadge,
   type PacketIndex,
@@ -26,6 +27,20 @@ function union<T>(a: readonly T[], b: readonly T[]): T[] {
   return [...new Set([...a, ...b])];
 }
 
+/** `rubric@version` of a `rubric/rule@version` ref. */
+function rubricOf(ref: string): string {
+  return `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`;
+}
+
+/** True when a ref names a rubric version that is not in `rubrics`. */
+function rubricStale(
+  finding: AcceptedFinding,
+  rubrics: readonly { id: string; version: number }[],
+): boolean {
+  const known = new Set(rubrics.map((r) => `${r.id}@${r.version}`));
+  return finding.rubricRefs.some((ref) => !known.has(rubricOf(ref)));
+}
+
 /**
  * State of a stored finding against a packet: `stale` when a cited file is gone or has another
  * hash, `stale-rubric` when a rubric ref names a rubric version the packet no longer uses.
@@ -33,71 +48,106 @@ function union<T>(a: readonly T[], b: readonly T[]): T[] {
 export function findingStateFor(finding: AcceptedFinding, index: PacketIndex): FindingState {
   const files = new Map(index.inventory.map((e) => [e.path, e.contentHash]));
   if (finding.citations.some((c) => files.get(c.path) !== c.contentHash)) return 'stale';
-  const rubrics = new Set(index.rubrics.map((r) => `${r.id}@${r.version}`));
-  const rubricOf = (ref: string) =>
-    `${ref.slice(0, ref.indexOf('/'))}${ref.slice(ref.lastIndexOf('@'))}`;
-  if (finding.rubricRefs.some((ref) => !rubrics.has(rubricOf(ref)))) return 'stale-rubric';
-  return 'current';
+  return rubricStale(finding, index.rubrics) ? 'stale-rubric' : 'current';
 }
+
+/** Largest `accepted.json` written (half the state-file read cap, so it always reads back). */
+export const MAX_RESULTS_BYTES = 8 * 1024 * 1024;
 
 export interface MergeResult {
   findings: AcceptedFinding[];
-  /** New ids in this run. */
+  /** New ids in this run that were kept. */
   added: number;
-  /** Ids this run reported again (hosts / runIds merged). */
+  /** Ids this run reported again (hosts / runIds / reports merged). */
   updated: number;
-  /** Earlier findings not reported in this run that are still `current`. */
+  /** Earlier findings not reported in this run, kept and still `current`. */
   carriedForward: number;
-  /** Earlier findings not reported in this run that are now stale. */
+  /** Earlier findings not reported in this run, kept and now stale. */
   stale: number;
+  /** Findings dropped to stay within `MAX_LIST_ENTRIES` / `maxBytes` (stale and oldest first). */
+  evicted: number;
 }
 
+/** Compact JSON of the stored file (`accepted.json` is written compact so its size is exact). */
+export function serializeAccepted(findings: readonly AcceptedFinding[]): string {
+  return `${JSON.stringify({ schemaVersion: ANALYSIS_SCHEMA_VERSION, findings })}\n`;
+}
+
+const encoder = new TextEncoder();
+
 /**
- * Merges this run's accepted findings into the stored set. A finding with a known id takes the
- * new text and citations and adds this run's `runIds` / `hosts` (same finding from several
- * hosts = cross-host agreement). Earlier findings not reported again are carried forward with a
- * state re-derived from the packet. Sorted by id; capped at `MAX_LIST_ENTRIES` (stale first out).
+ * Merges this run's accepted findings into the stored set. A known id keeps its first author's
+ * text and citations (the id pins kind, spans, file hashes, refs and pair); this run adds its
+ * `runIds`, `hosts` and `reports` (all self-declared by the host: cross-host agreement is a
+ * claim, not proof). Earlier findings not reported again are carried forward with a state
+ * re-derived from the packet. Then findings are evicted (stale before current, oldest
+ * `validatedAt` first) until there are at most `MAX_LIST_ENTRIES` and the serialized file fits
+ * `maxBytes`. Sorted by id.
  */
 export function mergeFindings(
   previous: readonly AcceptedFinding[],
   incoming: readonly AcceptedFinding[],
   index: PacketIndex,
+  maxBytes: number = MAX_RESULTS_BYTES,
 ): MergeResult {
   const before = new Map(previous.map((f) => [f.id, f]));
-  const merged = new Map<string, AcceptedFinding>();
-  let added = 0;
-  let updated = 0;
+  type Tag = 'added' | 'updated' | 'carried' | 'stale';
+  const merged = new Map<string, { finding: AcceptedFinding; tag: Tag }>();
   for (const finding of incoming) {
     const old = before.get(finding.id);
     if (!old) {
-      added++;
-      merged.set(finding.id, finding);
+      merged.set(finding.id, { finding, tag: 'added' });
       continue;
     }
-    updated++;
     merged.set(finding.id, {
-      ...finding,
-      runIds: union(old.runIds, finding.runIds).slice(-MAX_LIST_ENTRIES),
-      hosts: union(old.hosts, finding.hosts).slice(0, MAX_HOSTS),
+      tag: 'updated',
+      finding: {
+        ...old,
+        validatedAt: finding.validatedAt,
+        state: 'current',
+        runIds: union(old.runIds, finding.runIds).slice(-MAX_LIST_ENTRIES),
+        hosts: union(old.hosts, finding.hosts).slice(0, MAX_HOSTS),
+        reports: [...(old.reports ?? []), ...(finding.reports ?? [])].slice(-MAX_REPORTS),
+      },
     });
   }
-  let carriedForward = 0;
-  let stale = 0;
   for (const old of previous) {
     if (merged.has(old.id)) continue;
     const state = findingStateFor(old, index);
-    if (state === 'current') carriedForward++;
-    else stale++;
-    merged.set(old.id, { ...old, state });
+    merged.set(old.id, {
+      finding: { ...old, state },
+      tag: state === 'current' ? 'carried' : 'stale',
+    });
   }
-  const findings = [...merged.values()].sort((a, b) => compare(a.id, b.id));
-  if (findings.length > MAX_LIST_ENTRIES) {
-    const current = findings.filter((f) => f.state === 'current');
-    const rest = findings.filter((f) => f.state !== 'current');
-    findings.splice(0, findings.length, ...[...current, ...rest].slice(0, MAX_LIST_ENTRIES));
-    findings.sort((a, b) => compare(a.id, b.id));
+  // Eviction order: stale before current, then oldest validation, then id.
+  const ranked = [...merged.values()].sort(
+    (x, y) =>
+      Number(x.finding.state === 'current') - Number(y.finding.state === 'current') ||
+      compare(x.finding.validatedAt, y.finding.validatedAt) ||
+      compare(x.finding.id, y.finding.id),
+  );
+  const wrapper = serializeAccepted([]).length;
+  let bytes = wrapper;
+  const sizes = ranked.map((r) => encoder.encode(JSON.stringify(r.finding)).length + 1);
+  for (const size of sizes) bytes += size;
+  let evicted = 0;
+  while (
+    evicted < ranked.length &&
+    (ranked.length - evicted > MAX_LIST_ENTRIES || bytes > maxBytes)
+  ) {
+    bytes -= sizes[evicted] ?? 0;
+    evicted++;
   }
-  return { findings, added, updated, carriedForward, stale };
+  const kept = ranked.slice(evicted);
+  const count = (tag: Tag) => kept.filter((r) => r.tag === tag).length;
+  return {
+    findings: kept.map((r) => r.finding).sort((a, b) => compare(a.id, b.id)),
+    added: count('added'),
+    updated: count('updated'),
+    carriedForward: count('carried'),
+    stale: count('stale'),
+    evicted,
+  };
 }
 
 export interface ManifestInput {
@@ -159,6 +209,8 @@ export function buildManifest(input: ManifestInput): Manifest {
 export function servedFindings(
   findings: readonly AcceptedFinding[],
   graph: AgentGraph,
+  /** Rubric versions shipped now; when given, `stale-rubric` is recomputed instead of stored. */
+  rubrics?: readonly { id: string; version: number }[],
 ): AcceptedFinding[] {
   const nodes = new Map(graph.nodes.map((n) => [n.id, n]));
   const out: AcceptedFinding[] = [];
@@ -169,17 +221,26 @@ export function servedFindings(
       const source = nodes.get(c.nodeId)?.source;
       return source?.path !== c.path || source.contentHash !== c.contentHash;
     });
-    const state: FindingState = changed
-      ? 'stale'
-      : finding.state === 'stale-rubric'
-        ? 'stale-rubric'
-        : 'current';
+    const rubricIsStale = rubrics
+      ? rubricStale(finding, rubrics)
+      : finding.state === 'stale-rubric';
+    const state: FindingState = changed ? 'stale' : rubricIsStale ? 'stale-rubric' : 'current';
     out.push({ ...finding, citations, state });
   }
   return out;
 }
 
 const ROLE_ORDER = { a: 0, b: 1, context: 2 } as const;
+/** Annotation edges built per request at most (a finding can give up to 15). */
+export const MAX_ANNOTATION_EDGES = 5000;
+
+/**
+ * `annotation:<a>-><b>#finding-<id>` with both node ids URI-encoded, so an id containing `->`
+ * or `#` cannot make two pairs collide.
+ */
+export function annotationEdgeId(a: string, b: string, findingId: string): string {
+  return `annotation:${encodeURIComponent(a)}->${encodeURIComponent(b)}#finding-${findingId}`;
+}
 
 /** Distinct cited nodes of a finding: role `a` first, then `b`, then context; else citation order. */
 function citedNodes(finding: AcceptedFinding): AcceptedFinding['citations'] {
@@ -203,14 +264,16 @@ export function annotationEdges(
   const present = new Set(graph.nodes.map((n) => n.id));
   const edges: AgentEdge[] = [];
   for (const finding of findings) {
+    if (edges.length >= MAX_ANNOTATION_EDGES) break;
     const cited = citedNodes(finding).filter((c) => present.has(c.nodeId));
     for (let i = 0; i < cited.length; i++) {
       for (let j = i + 1; j < cited.length; j++) {
+        if (edges.length >= MAX_ANNOTATION_EDGES) break;
         const a = cited[i];
         const b = cited[j];
         if (!a || !b) continue;
         edges.push({
-          id: `annotation:${a.nodeId}->${b.nodeId}#finding-${finding.id}`,
+          id: annotationEdgeId(a.nodeId, b.nodeId, finding.id),
           source: a.nodeId,
           target: b.nodeId,
           relation: 'annotation',

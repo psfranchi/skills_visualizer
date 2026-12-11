@@ -3,11 +3,14 @@ import { AgentGraphSchema, MemoryFileSource } from '../core';
 import { scan } from '../scanner';
 import { loadShippedRubrics } from '../test-support/rubrics';
 import {
+  annotationEdgeId,
   annotationEdges,
   buildManifest,
   findingStateFor,
+  MAX_ANNOTATION_EDGES,
   mergeFindings,
   nodeBadges,
+  serializeAccepted,
   servedFindings,
   withAnnotations,
 } from './merge';
@@ -94,10 +97,15 @@ describe('mergeFindings', () => {
     const second = mergeFindings(first.findings, [codex], packet.index);
     expect(second).toMatchObject({ added: 0, updated: 1 });
     expect(second.findings).toHaveLength(1);
+    // First author's text stays; each run's self-declared host is recorded.
     expect(second.findings[0]).toMatchObject({
       hosts: ['claude', 'codex'],
       runIds: ['run-claude', 'run-codex'],
-      title: 'codex wording',
+      title: 't',
+      reports: [
+        { host: 'claude', runId: 'run-claude', selfReported: true },
+        { host: 'codex', runId: 'run-codex', selfReported: true },
+      ],
     });
   });
 
@@ -124,6 +132,23 @@ describe('mergeFindings', () => {
     };
     expect(findingStateFor(finding, bumped)).toBe('stale-rubric');
     expect(findingStateFor(finding, packet.index)).toBe('current');
+  });
+});
+
+describe('mergeFindings caps', () => {
+  it('evicts stale then oldest findings so the stored file fits, and counts only kept ones', async () => {
+    const fresh = await npm();
+    const old = { ...fresh, id: '0'.repeat(64), validatedAt: '2026-01-01T00:00:00.000Z' };
+    const stale = {
+      ...fresh,
+      id: 'f'.repeat(64),
+      citations: fresh.citations.map((c) => ({ ...c, contentHash: 'b'.repeat(64) })),
+    };
+    const one = serializeAccepted([fresh]).length;
+    const result = mergeFindings([old, stale], [fresh], packet.index, one + 10);
+    expect(result.findings.map((f) => f.id)).toEqual([fresh.id]);
+    expect(result).toMatchObject({ added: 1, carriedForward: 0, stale: 0, evicted: 2 });
+    expect(serializeAccepted(result.findings).length).toBeLessThanOrEqual(one + 10);
   });
 });
 
@@ -188,11 +213,12 @@ describe('annotation layer (serve time)', () => {
       rubricRefs: [],
     });
     const node = (path: string) => packet.index.inventory.find((e) => e.path === path)?.nodeId;
+    const enc = (path: string) => encodeURIComponent(node(path) ?? '');
     const edges = annotationEdges([three, single], graph);
     expect(edges.map((e) => e.id)).toEqual([
-      `annotation:${node('CLAUDE.md')}->${node('AGENTS.md')}#finding-${three.id}`,
-      `annotation:${node('CLAUDE.md')}->${node('.claude/skills/a/SKILL.md')}#finding-${three.id}`,
-      `annotation:${node('AGENTS.md')}->${node('.claude/skills/a/SKILL.md')}#finding-${three.id}`,
+      `annotation:${enc('CLAUDE.md')}->${enc('AGENTS.md')}#finding-${three.id}`,
+      `annotation:${enc('CLAUDE.md')}->${enc('.claude/skills/a/SKILL.md')}#finding-${three.id}`,
+      `annotation:${enc('AGENTS.md')}->${enc('.claude/skills/a/SKILL.md')}#finding-${three.id}`,
     ]);
     for (const edge of edges) {
       expect(edge).toMatchObject({
@@ -215,6 +241,29 @@ describe('annotation layer (serve time)', () => {
       findingIds: [three.id, single.id],
     });
     expect(badges.find((b) => b.nodeId === node('CLAUDE.md'))?.total).toBe(1);
+  });
+
+  it('encodes node ids in edge ids and caps edges per request', async () => {
+    expect(annotationEdgeId('a->b', 'c#d', 'x')).toBe('annotation:a-%3Eb->c%23d#finding-x');
+    const graph = await scan(source);
+    const finding = await npm();
+    const many = Array.from({ length: MAX_ANNOTATION_EDGES + 5 }, (_, i) => ({
+      ...finding,
+      id: i.toString(16).padStart(64, '0'),
+    }));
+    expect(annotationEdges(many, graph)).toHaveLength(MAX_ANNOTATION_EDGES);
+  });
+
+  it('servedFindings recomputes stale-rubric from the shipped rubric versions', async () => {
+    const finding = await npm();
+    const graph = await scan(source);
+    const shipped = rubrics.map((r) => ({ id: r.ref.id, version: r.ref.version }));
+    expect(servedFindings([finding], graph, shipped)[0]?.state).toBe('current');
+    const bumped = shipped.map((r) => ({ ...r, version: r.version + 1 }));
+    expect(servedFindings([finding], graph, bumped)[0]?.state).toBe('stale-rubric');
+    expect(servedFindings([{ ...finding, state: 'stale-rubric' }], graph, shipped)[0]?.state).toBe(
+      'current',
+    );
   });
 
   it('servedFindings marks findings stale against the served graph and drops secret paths', async () => {

@@ -46,6 +46,8 @@ export const MAX_TITLE_CHARS = 120;
 export const MAX_RATIONALE_CHARS = 2000;
 export const MAX_RUBRIC_REFS = 16;
 export const MAX_HOSTS = 16;
+/** Per-run reports kept on one finding (newest last). */
+export const MAX_REPORTS = 64;
 /** Upper bound for per-repo lists (inventory, stacks, pairs, files, triage entries, ...). */
 export const MAX_LIST_ENTRIES = 10_000;
 /** Upper bound for packet parts and part-index lists. */
@@ -337,8 +339,24 @@ export const AcceptedFindingSchema = FindingInSchema.extend({
   citations: z.array(AcceptedCitationSchema).min(1).max(MAX_CITATIONS),
   validatedAt: IsoDateTime,
   runIds: z.array(SafeId).min(1).max(MAX_LIST_ENTRIES),
-  /** Host clients that produced this finding (cross-host agreement). */
+  /**
+   * Host clients that reported this finding, as each run declared itself (`producedBy.client`,
+   * lower-cased). Self-declared and unverified: the UI must label agreement as self-reported.
+   */
   hosts: z.array(ShortText).min(1).max(MAX_HOSTS),
+  /** One entry per run that reported this finding: self-declared client and model, run, time. */
+  reports: z
+    .array(
+      z.object({
+        host: ShortText,
+        model: ShortText.optional(),
+        runId: SafeId,
+        at: IsoDateTime,
+        selfReported: z.literal(true),
+      }),
+    )
+    .max(MAX_REPORTS)
+    .optional(),
   state: z.enum(FINDING_STATES),
 });
 
@@ -360,6 +378,7 @@ export const RUN_REJECTION_REASONS = [
   'packet-mismatch',
   'unknown-part',
   'resubmit-limit',
+  'results-unreadable',
 ] as const;
 export const FINDING_REJECTION_REASONS = [
   'invalid-finding',

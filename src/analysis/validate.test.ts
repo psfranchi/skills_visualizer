@@ -255,6 +255,7 @@ describe('validateFindings: run-level rejections', () => {
       'packet-mismatch',
       'unknown-part',
       'resubmit-limit',
+      'results-unreadable',
     ]);
     expect(MAX_SUBMIT_BYTES).toBe(4 * 1024 * 1024);
   });

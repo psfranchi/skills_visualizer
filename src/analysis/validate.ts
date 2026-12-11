@@ -229,6 +229,14 @@ export async function validateFindings(
       detail: 'producedBy.client must be a short client name (letters, digits, . _ - space)',
     };
   }
+  const { model } = envelope.producedBy;
+  if (model !== undefined && unsafeTextReason(model)) {
+    return {
+      ok: false,
+      reason: 'invalid-envelope',
+      detail: 'producedBy.model contains control, invisible or markup characters',
+    };
+  }
   const { index } = options;
   if (!index) {
     return { ok: false, reason: 'no-packet', detail: 'no packet; run `analyze prepare` first' };
@@ -354,6 +362,15 @@ export async function validateFindings(
       validatedAt: options.now,
       runIds: [envelope.runId],
       hosts: [host],
+      reports: [
+        {
+          host,
+          ...(envelope.producedBy.model === undefined ? {} : { model: envelope.producedBy.model }),
+          runId: envelope.runId,
+          at: options.now,
+          selfReported: true,
+        },
+      ],
       state: 'current',
     });
   }
