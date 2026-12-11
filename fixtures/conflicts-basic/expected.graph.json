@@ -296,7 +296,8 @@
         "offset": 97,
         "line": 8,
         "column": 1
-      }
+      },
+      "relatedPath": "AGENTS.md"
     },
     {
       "code": "glob-no-match",
@@ -315,14 +316,16 @@
         "offset": 24,
         "line": 3,
         "column": 1
-      }
+      },
+      "relatedPath": ".claude/skills/changelog-writer/SKILL.md"
     },
     {
       "code": "duplicate-instruction",
       "message": "Byte-identical to packages/api/AGENTS.md; the same instructions are kept twice and can drift.",
       "severity": "warning",
       "path": "packages/api/CLAUDE.md",
-      "nodeId": "instruction:packages/api/CLAUDE.md"
+      "nodeId": "instruction:packages/api/CLAUDE.md",
+      "relatedPath": "packages/api/AGENTS.md"
     },
     {
       "code": "near-duplicate-instruction",
@@ -334,7 +337,8 @@
         "offset": 23,
         "line": 3,
         "column": 9
-      }
+      },
+      "relatedPath": "packages/api/AGENTS.md"
     }
   ]
 }
