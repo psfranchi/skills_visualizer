@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { AgentGraphSchema, decodeUtf8Strict, type RepoPath } from '../core';
-import { type FixtureName, loadFixture } from '../test-support/fixtures';
+import { AgentGraphSchema, decodeUtf8Strict, MemoryFileSource, type RepoPath } from '../core';
+import { type FixtureName, loadFixture, readFixtureFiles } from '../test-support/fixtures';
 import { scan } from './scan';
 
 const FIXTURES: FixtureName[] = [
@@ -26,6 +26,23 @@ describe.each(FIXTURES)('fixture %s', (name) => {
     for (const node of graph.nodes.filter((n) => n.kind === 'file' || n.kind === 'script')) {
       expect(node.source?.contentHash, node.id).toMatch(/^[0-9a-f]{64}$/);
     }
+  });
+
+  it('never contains AI annotation edges, even with stored findings (H3)', async () => {
+    // The scan of the bare fixture is the golden file (test above), so this covers the golden too.
+    const files = new Map<string, Uint8Array | string>(readFixtureFiles(name));
+    const stored = JSON.stringify({ schemaVersion: 1, findings: [{ id: 'x' }] });
+    files.set('.skills-visualizer/results/accepted.json', stored);
+    files.set('.skills-visualizer/findings/inbox/run-1.json', stored);
+    const graph = await scan(new MemoryFileSource(files));
+    expect(
+      graph.edges.filter(
+        (e) =>
+          e.relation === 'annotation' || e.evidence === 'annotation' || e.linkKind === 'ai-finding',
+      ),
+    ).toEqual([]);
+    const plain = await scan(loadFixture(name));
+    expect({ ...graph, source: plain.source }).toEqual(plain);
   });
 
   it('is deterministic', async () => {
