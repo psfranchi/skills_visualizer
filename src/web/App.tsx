@@ -8,6 +8,7 @@ import type {
   StatusResponse,
   TriageAction,
 } from '../analysis/schema';
+import { statusSummary } from '../analysis/staleness';
 import { type AgentGraph, type AgentNode, NODE_KINDS, type NodeKind, type RepoPath } from '../core';
 import {
   buildClusterTree,
@@ -143,16 +144,6 @@ function nodeOrder(
     a.name.localeCompare(b.name) ||
     a.id.localeCompare(b.id)
   );
-}
-
-/** "3 files changed since the analysis, 1 finding stale". */
-function statusText(status: StatusResponse): string {
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
-  const files = status.counts.changed + status.counts.added + status.counts.removed;
-  const parts: string[] = [];
-  if (files > 0) parts.push(`${plural(files, 'file')} changed since the analysis`);
-  if (status.findings.stale > 0) parts.push(`${plural(status.findings.stale, 'finding')} stale`);
-  return `${parts.join(', ')}.`;
 }
 
 function hashText(): string {
@@ -1022,10 +1013,11 @@ export function App() {
         </p>
       ) : (
         annotations &&
-        status?.state === 'stale' && (
+        status &&
+        (status.state === 'stale' || (status.state === 'fresh' && status.upToDate === false)) && (
           <p className="banner analysis-banner" role="status">
             <span className="stale-swatch" aria-hidden="true" />
-            {statusText(status)} <span className="muted">Re-run:</span>{' '}
+            {statusSummary(status)} <span className="muted">Re-run:</span>{' '}
             <code>{status.rerun[0]}</code>
             <span className="muted">then ask your AI client to analyze again.</span>
           </p>
