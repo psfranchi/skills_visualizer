@@ -101,6 +101,8 @@ export function GraphCanvas({
   viewportCb.current = onViewportChange;
   /** The last programmatic move was a fit: the URL keeps no zoom for it (fit is the default). */
   const fitted = useRef(false);
+  /** Latest layout, for the resize observer (set up once). */
+  const layoutRef = useRef<RenderInput['layout'] | null>(null);
   /** Set while a minimap drag move runs (its zoom events are debounced, not persisted). */
   const minimapMove = useRef(false);
 
@@ -236,7 +238,15 @@ export function GraphCanvas({
     zoomRef.current = behavior;
     const resize = new ResizeObserver(() => {
       const { width, height } = svg.getBoundingClientRect();
-      store.set({ ...store.get(), width, height });
+      const before = store.get();
+      store.set({ ...before, width, height });
+      // In fit mode a resize (a banner or the sidebar tabs appearing) refits, so the whole
+      // graph stays in view; a camera the user moved stays where it is.
+      const bounds = layoutRef.current ? layoutBounds(layoutRef.current) : null;
+      if (!fitted.current || !bounds || width <= 0 || height <= 0) return;
+      if (before.width === width && before.height === height) return;
+      const t = fitTransform(bounds, width, height);
+      select(svg).call(behavior.transform, zoomIdentity.translate(t.x, t.y).scale(t.k));
     });
     resize.observe(svg);
     return () => {
@@ -265,6 +275,7 @@ export function GraphCanvas({
     staleNodeIds,
     lensDim,
   } = input;
+  layoutRef.current = layout;
   useEffect(() => {
     if (!rootRef.current) return;
     renderGraph(
