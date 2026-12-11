@@ -5,7 +5,7 @@ import { activationLabel } from './activation';
 import { edgeLabel, edgeShortLabel } from './edge-labels';
 import { nestedReadingOrder, rovingStep, rovingTabStop } from './graph-nav';
 import { ENGINE_LABELS, nodeEngine } from './model';
-import { type ClusterSummary, kindSummaryText, nodeCardLines } from './node-card';
+import { type ClusterSummary, issueCountText, kindSummaryText, nodeCardLines } from './node-card';
 import { LABEL_PX } from './semantic-zoom';
 import {
   canTweenPath,
@@ -14,6 +14,7 @@ import {
   nodeGeometry,
   parseTranslate,
   polylineMidpoint,
+  routeToPoint,
   ruleBorder,
   selfLoopOnShape,
   truncateLabel,
@@ -49,7 +50,19 @@ export interface RenderInput {
   flowEdgeIds: ReadonlySet<string>;
 }
 
+/** Quick actions on a node (hover card buttons; O / F / P on a focused node). */
+export type NodeAction = 'open' | 'focus' | 'pin';
+
+/** Keys for the quick actions on a focused node. */
+export const NODE_ACTION_KEYS: Readonly<Record<string, NodeAction>> = {
+  o: 'open',
+  f: 'focus',
+  p: 'pin',
+};
+
 export interface RenderCallbacks {
+  /** Quick action from the keyboard on a focused node. */
+  onNodeAction?(id: string, action: NodeAction): void;
   onSelect(id: string): void;
   onPin(id: string, position: Position): void;
   /** Keyboard focus landed on a node (graph coordinates of its centre); used to pan it into view. */
@@ -60,6 +73,8 @@ export interface RenderCallbacks {
   onHoverNode?(id: string, element: SVGGElement | null): void;
   /** Expand / collapse a cluster. */
   onToggleCluster?(id: string): void;
+  /** Keyboard focus landed on a cluster header (graph coordinates of the cluster centre). */
+  onFocusCluster?(id: string, center: Position, element: SVGGElement): void;
 }
 
 interface NodeDatum {
@@ -95,14 +110,19 @@ function fadeOut<D>(exit: Selection<SVGGElement, D, SVGGElement, unknown>, durat
   else exit.transition('exit').duration(duration).style('opacity', 0).remove();
 }
 
-/** Ensures the layer groups exist inside the D3-owned root `<g>` (clusters under edges under nodes). */
+/**
+ * Ensures the layer groups exist inside the D3-owned root `<g>`: cluster boxes, then edges, then
+ * cluster headers (above edges, so an edge crossing a title never takes its clicks), then nodes.
+ */
 function layers(root: SVGGElement) {
   const g = select(root);
   if (g.select('g.clusters').empty()) g.insert('g', ':first-child').attr('class', 'clusters');
   if (g.select('g.edges').empty()) g.append('g').attr('class', 'edges');
+  if (g.select('g.cluster-heads').empty()) g.append('g').attr('class', 'cluster-heads');
   if (g.select('g.nodes').empty()) g.append('g').attr('class', 'nodes');
   return {
     clusters: g.select<SVGGElement>('g.clusters'),
+    heads: g.select<SVGGElement>('g.cluster-heads'),
     edges: g.select<SVGGElement>('g.edges'),
     nodes: g.select<SVGGElement>('g.nodes'),
   };
@@ -202,6 +222,26 @@ function edgePoints(
   );
 }
 
+/**
+ * Route of an edge incident to a dragged node: on the shapes when both ends are drawn, else a
+ * straight line from the dragged shape to the far end's laid-out point (an endpoint hidden in a
+ * collapsed cluster keeps its anchor on the cluster box).
+ */
+function dragPoints(
+  e: EdgeDatum,
+  draggedId: string,
+  nodes: ReadonlyMap<string, NodeDatum>,
+): Position[] {
+  const source = nodes.get(e.edge.source);
+  const target = nodes.get(e.edge.target);
+  if (source && target) return edgePoints(e.edge, [], nodes, e.loopIndex);
+  const dragged = nodes.get(draggedId);
+  const isSource = e.edge.source === draggedId;
+  const far = isSource ? e.points[e.points.length - 1] : e.points[0];
+  if (!dragged || !far) return [...e.points];
+  return routeToPoint({ kind: dragged.node.kind, box: dragged.box }, far, isSource);
+}
+
 function labelPosition(points: readonly Position[]): string {
   const mid = polylineMidpoint(points) ?? { x: 0, y: 0 };
   return `translate(${Math.round(mid.x)},${Math.round(mid.y)})`;
@@ -218,9 +258,15 @@ export function renderGraph(
   callbacks: { current: RenderCallbacks },
 ): void {
   const duration = motionDuration(prefersReducedMotion());
-  const { clusters: clusterLayer, edges: edgeLayer, nodes: nodeLayer } = layers(root);
+  const {
+    clusters: clusterLayer,
+    heads: headLayer,
+    edges: edgeLayer,
+    nodes: nodeLayer,
+  } = layers(root);
   const clusterViews = input.clusters ?? [];
-  renderClusters(root, clusterLayer, clusterViews, duration, callbacks);
+  renderClusters(clusterLayer, clusterViews, duration, callbacks);
+  renderClusterHeads(root, headLayer, clusterViews, duration, callbacks);
   const nodeData: NodeDatum[] = input.nodes.flatMap((node) => {
     const box = input.layout.nodes[node.id];
     return box ? [{ node, box }] : [];
@@ -322,7 +368,7 @@ export function renderGraph(
         severity.append('circle').attr('r', 6.5);
         severity.append('text').attr('text-anchor', 'middle').attr('dy', '0.35em');
         g.append('title');
-        g.attr('tabindex', -1).attr('role', 'button');
+        g.attr('tabindex', -1).attr('role', 'button').attr('aria-keyshortcuts', 'O F P');
         g.append('path').attr('class', 'pin-mark');
         const card = g.append('text').attr('class', 'card');
         card.append('tspan').attr('class', 'card-badges');
@@ -353,6 +399,12 @@ export function renderGraph(
             callbacks.current.onSelect(d.node.id);
             return;
           }
+          const action = NODE_ACTION_KEYS[event.key.toLowerCase()];
+          if (action && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            event.preventDefault();
+            callbacks.current.onNodeAction?.(d.node.id, action);
+            return;
+          }
           onItemArrow(root, d.node.id, event);
         });
         g.call(dragBehavior(edgeLayer, callbacks));
@@ -372,13 +424,14 @@ export function renderGraph(
     .classed('dimmed', (d) => dimmed(d.node.id))
     .classed('pinned', (d) => input.pinnedIds?.has(d.node.id) ?? false)
     .attr('aria-label', (d) => `${nodeCaption(d.node)}: ${d.node.name}`)
-    .attr('aria-pressed', (d) => String(d.node.id === input.selectedId));
+    .attr('aria-pressed', (d) => String(d.node.id === input.selectedId))
+    .attr('data-node-id', (d) => d.node.id);
   const elements = new Map<string, SVGGElement>();
   nodeSel.each(function (d) {
     elements.set(d.node.id, this);
   });
-  select(clusterLayer.node() as SVGGElement)
-    .selectAll<SVGGElement, ClusterView>('g.cluster:not(.exiting) g.cluster-header')
+  select(headLayer.node() as SVGGElement)
+    .selectAll<SVGGElement, ClusterView>('g.cluster-head:not(.exiting) g.cluster-header')
     .each(function (c) {
       elements.set(c.box.id, this);
     });
@@ -480,7 +533,7 @@ interface LabelSpec {
   /** Baseline with the caption below it (scale 1). */
   y: number;
   /** Enlarged placement: caption and engine badge hidden, the name uses the whole shape. */
-  wide: { x: number; y: number; maxChars: number };
+  wide: { x: number; y: number; maxChars: number; width: number };
 }
 
 const labels = new WeakMap<SVGTextElement, LabelSpec>();
@@ -492,11 +545,25 @@ function scaleLabel(el: SVGTextElement, scale: number): void {
   if (!spec) return;
   const wide = scale > 1;
   const chars = wide ? spec.wide.maxChars / scale : spec.maxChars;
-  el.textContent = truncateLabel(spec.name, Math.max(3, Math.floor(chars)));
+  let max = Math.max(3, Math.floor(chars));
+  el.textContent = truncateLabel(spec.name, max);
   el.setAttribute('x', String(wide ? spec.wide.x : spec.x));
   el.setAttribute('y', String(wide ? spec.wide.y : spec.y));
   if (wide) el.style.fontSize = `${LABEL_PX * scale}px`;
   else el.style.removeProperty('font-size');
+  if (!wide) return;
+  // The character estimate is rough: measure and cut until the name fits its column.
+  const measured = (): number => {
+    try {
+      return el.getComputedTextLength();
+    } catch {
+      return 0; // not rendered (display: none): keep the estimate
+    }
+  };
+  while (max > 3 && measured() > spec.wide.width) {
+    max--;
+    el.textContent = truncateLabel(spec.name, max);
+  }
 }
 
 /**
@@ -554,13 +621,19 @@ function renderCard(
 
 const CLUSTER_TITLE_X = 12;
 
-/**
- * Directory clusters: a tinted container with a header button (toggle, title, node count,
- * issue count) and, when anything inside has a warning / error, a severity halo. Collapsed
- * clusters are compact boxes with a kind summary. Positions tween like nodes.
- */
+function clusterClasses(c: ClusterView, base: string): string {
+  const parts = [base, `depth-${Math.min(c.box.depth, 3)}`];
+  if (c.box.collapsed) parts.push('collapsed');
+  const worst = c.summary.worst;
+  if (worst === 'warning' || worst === 'error') parts.push(`severity-${worst}`);
+  // The halo marks the innermost clusters holding the issues (not every ancestor).
+  const haloed = c.box.collapsed ? worst : c.summary.directWorst;
+  if (haloed === 'warning' || haloed === 'error') parts.push('has-issues', `halo-${haloed}`);
+  return parts.join(' ');
+}
+
+/** Cluster boxes and halos (below the edges); a collapsed box expands on click. */
 function renderClusters(
-  root: SVGGElement,
   layer: Selection<SVGGElement, unknown, null, undefined>,
   views: readonly ClusterView[],
   duration: number,
@@ -580,6 +653,50 @@ function renderClusters(
             event.stopPropagation();
             callbacks.current.onToggleCluster?.(c.box.id);
           });
+        return g;
+      },
+      (update) => update,
+      (exit) => fadeOut(exit, duration),
+    );
+  sel
+    .attr('class', (c) => clusterClasses(c, 'cluster'))
+    .each(function (c) {
+      const g = select(this);
+      const { box } = c;
+      moveAttr(
+        this,
+        'transform',
+        `translate(${box.x - box.w / 2},${box.y - box.h / 2})`,
+        duration,
+        always,
+      );
+      for (const cls of ['rect.cluster-body', 'rect.cluster-halo']) {
+        const rect = g.select<SVGRectElement>(cls).node();
+        if (!rect) continue;
+        moveAttr(rect, 'width', String(box.w), duration, always);
+        moveAttr(rect, 'height', String(box.h), duration, always);
+      }
+      g.selectAll('rect.cluster-body, rect.cluster-halo').attr('rx', box.collapsed ? 12 : 10);
+    });
+}
+
+/**
+ * Cluster titles (toggle buttons in the roving focus order) and the kind summary of collapsed
+ * clusters. Drawn above the edges: an edge crossing a title never intercepts its clicks.
+ */
+function renderClusterHeads(
+  root: SVGGElement,
+  layer: Selection<SVGGElement, unknown, null, undefined>,
+  views: readonly ClusterView[],
+  duration: number,
+  callbacks: { current: RenderCallbacks },
+): void {
+  const sel = layer
+    .selectAll<SVGGElement, ClusterView>('g.cluster-head:not(.exiting)')
+    .data(views, (c) => c.box.id)
+    .join(
+      (enter) => {
+        const g = enter.append('g');
         const header = g.append('g').attr('class', 'cluster-header').attr('role', 'button');
         header.append('rect').attr('class', 'cluster-header-hit');
         const title = header.append('text').attr('class', 'cluster-title');
@@ -587,13 +704,18 @@ function renderClusters(
         title.append('tspan').attr('class', 'cluster-name');
         title.append('tspan').attr('class', 'cluster-count');
         title.append('tspan').attr('class', 'cluster-issues');
+        header.append('title');
         g.append('text').attr('class', 'cluster-kinds');
-        g.append('title');
         header.on('click', (event: MouseEvent, c) => {
           event.stopPropagation();
           callbacks.current.onToggleCluster?.(c.box.id);
         });
-        header.on('focus', (_event: FocusEvent, c) => onItemFocus(root, c.box.id));
+        header.on('focus', function (_event: FocusEvent, c) {
+          onItemFocus(root, c.box.id);
+          // Pan toward the header (top band of an expanded box), not the box centre.
+          const y = c.box.collapsed ? c.box.y : c.box.y - c.box.h / 2 + 18;
+          callbacks.current.onFocusCluster?.(c.box.id, { x: c.box.x, y }, this);
+        });
         header.on('keydown', (event: KeyboardEvent, c) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
@@ -602,46 +724,34 @@ function renderClusters(
           }
           onItemArrow(root, c.box.id, event);
         });
-        // Dragging on a cluster pans the canvas (no node drag); clicks still reach the header.
         return g;
       },
       (update) => update,
       (exit) => fadeOut(exit, duration),
     );
   sel
-    .attr('class', (c) => {
-      const parts = ['cluster', `depth-${Math.min(c.box.depth, 3)}`];
-      if (c.box.collapsed) parts.push('collapsed');
-      const worst = c.summary.worst;
-      if (worst === 'warning' || worst === 'error') parts.push(`severity-${worst}`);
-      // The halo marks the innermost clusters holding the issues (not every ancestor).
-      const haloed = c.box.collapsed ? worst : c.summary.directWorst;
-      if (haloed === 'warning' || haloed === 'error') parts.push('has-issues', `halo-${haloed}`);
-      return parts.join(' ');
-    })
+    .attr('class', (c) => clusterClasses(c, 'cluster-head'))
     .each(function (c) {
       const g = select(this);
       const { box, summary } = c;
-      const x0 = box.x - box.w / 2;
-      const y0 = box.y - box.h / 2;
-      moveAttr(this, 'transform', `translate(${x0},${y0})`, duration, always);
-      for (const cls of ['rect.cluster-body', 'rect.cluster-halo']) {
-        const rect = g.select<SVGRectElement>(cls).node();
-        if (!rect) continue;
-        moveAttr(rect, 'width', String(box.w), duration, always);
-        moveAttr(rect, 'height', String(box.h), duration, always);
-      }
-      g.selectAll('rect.cluster-body, rect.cluster-halo').attr('rx', box.collapsed ? 12 : 10);
+      moveAttr(
+        this,
+        'transform',
+        `translate(${box.x - box.w / 2},${box.y - box.h / 2})`,
+        duration,
+        always,
+      );
       g.select('rect.cluster-header-hit')
         .attr('width', box.w)
         .attr('height', box.collapsed ? box.h : 36);
+      const issues = issueCountText(summary.counts);
       const header = g.select('g.cluster-header');
       header
         .attr('aria-expanded', String(!box.collapsed))
         .attr(
           'aria-label',
           `Directory ${c.path}: ${summary.size} nodes` +
-            (summary.issues > 0 ? `, ${summary.issues} with ${summary.worst}s` : '') +
+            (issues ? `, ${issues}` : '') +
             (box.collapsed ? '. Collapsed; Enter expands.' : '. Enter collapses.'),
         );
       const title = header
@@ -651,22 +761,18 @@ function renderClusters(
       title.select('tspan.cluster-toggle').text(box.collapsed ? '▸ ' : '▾ ');
       title.select('tspan.cluster-name').text(box.label);
       title.select('tspan.cluster-count').text(`  ${summary.size}`);
-      title
-        .select('tspan.cluster-issues')
-        .text(
-          summary.worst === 'warning' || summary.worst === 'error'
-            ? `  · ${summary.issues} ${summary.worst}${summary.issues === 1 ? '' : 's'}`
-            : '',
-        );
+      title.select('tspan.cluster-issues').text(issues ? `  · ${issues}` : '');
       g.select('text.cluster-kinds')
         .attr('display', box.collapsed ? null : 'none')
         .attr('x', CLUSTER_TITLE_X + 2)
         .attr('y', 42)
         .text(box.collapsed ? kindSummaryText(summary.kinds) : '');
-      g.select('title').text(
-        `${c.path} · ${summary.size} nodes (${kindSummaryText(summary.kinds, 4)})` +
-          (summary.issues > 0 ? ` · ${summary.issues} with ${summary.worst}s` : ''),
-      );
+      header
+        .select('title')
+        .text(
+          `${c.path} · ${summary.size} nodes (${kindSummaryText(summary.kinds, 4)})` +
+            (issues ? ` · ${issues}` : ''),
+        );
     });
 }
 
@@ -698,14 +804,14 @@ function dragBehavior(
 ) {
   let totalX = 0;
   let totalY = 0;
-  /** Layout destination of the pressed node before the press interrupted its tween. */
-  let destination: string | undefined;
+  /** Layout transform the pressed node belongs at (its tween destination, or where it was). */
+  let home: string | null = null;
   return drag<SVGGElement, NodeDatum>()
     .clickDistance(CLICK_DISTANCE)
     .on('start', function (event, d) {
       totalX = 0;
       totalY = 0;
-      destination = targets.get(this);
+      home = strandedTarget(targets.get(this), null) ?? this.getAttribute('transform') ?? null;
       callbacks.current.onHoverNode?.(d.node.id, null);
       select(this).interrupt('layout');
       const drawn = parseTranslate(this.getAttribute('transform'));
@@ -731,7 +837,7 @@ function dragBehavior(
         .selectAll<SVGGElement, EdgeDatum>('g.edge:not(.exiting)')
         .filter((e) => e.edge.source === d.node.id || e.edge.target === d.node.id)
         .each(function (e) {
-          const points = edgePoints(e.edge, [], nodes, e.loopIndex);
+          const points = dragPoints(e, d.node.id, nodes);
           const g = select(this);
           const path = pathOf(points) ?? '';
           g.selectAll<SVGPathElement, unknown>('path').each(function () {
@@ -750,14 +856,31 @@ function dragBehavior(
         callbacks.current.onPin(d.node.id, { x: d.box.x, y: d.box.y });
         return;
       }
-      // A press (or a sub-threshold drag) during a layout tween must not strand the node: send it
-      // on to its layout destination; otherwise a re-render asking for the same target is a no-op.
-      const resume = strandedTarget(destination, this.getAttribute('transform'));
-      if (resume === null) return;
-      const at = parseTranslate(resume);
-      if (at) d.box = { ...d.box, x: at.x, y: at.y };
-      targets.delete(this);
-      moveAttr(this, 'transform', resume, motionDuration(prefersReducedMotion()), always);
+      // A press (or a sub-threshold drag) must not strand the node or its edges: send the node
+      // on to its layout position (resuming an interrupted tween) and the incident edges back to
+      // their laid-out routes; otherwise a re-render asking for the same targets is a no-op.
+      const duration = motionDuration(prefersReducedMotion());
+      if (home !== null && home !== this.getAttribute('transform')) {
+        const at = parseTranslate(home);
+        if (at) d.box = { ...d.box, x: at.x, y: at.y };
+        targets.delete(this);
+        moveAttr(this, 'transform', home, duration, always);
+      }
+      if (totalX === 0 && totalY === 0) return;
+      edgeLayer
+        .selectAll<SVGGElement, EdgeDatum>('g.edge:not(.exiting)')
+        .filter((e) => e.edge.source === d.node.id || e.edge.target === d.node.id)
+        .each(function (e) {
+          const g = select(this);
+          const path = pathOf(e.points) ?? '';
+          g.selectAll<SVGPathElement, unknown>('path').each(function () {
+            moveAttr(this, 'd', path, duration, canTweenPath);
+          });
+          const labelNode = g.select<SVGGElement>('g.edge-label').node();
+          if (labelNode) {
+            moveAttr(labelNode, 'transform', labelPosition(e.points), duration, always);
+          }
+        });
     });
 }
 

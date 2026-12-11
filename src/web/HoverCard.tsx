@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchFile } from './api';
 import type { HoverAnchor } from './GraphCanvas';
+import type { NodeAction } from './graph-render';
 import {
   formatSize,
   type HoverCardModel,
@@ -31,24 +32,18 @@ interface HoverCardProps {
   model: HoverCardModel;
   anchor: HoverAnchor;
   keepOpen(open: boolean): void;
-  onOpenSource(id: string): void;
-  onFocus(id: string): void;
-  onTogglePin(id: string): void;
+  onAction(id: string, action: NodeAction): void;
 }
+
+/** Element id of the preview; the node it describes points here with `aria-describedby`. */
+export const HOVER_CARD_ID = 'hover-card';
 
 /**
  * Node preview next to the hovered (or keyboard-focused) node. The card itself ignores the
  * pointer (it never blocks the nodes it covers); the quick actions sit in a small bar right
  * above the node, in the row gap, and keep the preview open while the pointer is on them.
  */
-export function HoverCard({
-  model,
-  anchor,
-  keepOpen,
-  onOpenSource,
-  onFocus,
-  onTogglePin,
-}: HoverCardProps) {
+export function HoverCard({ model, anchor, keepOpen, onAction }: HoverCardProps) {
   const [size, setSize] = useState<string>('…');
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -72,7 +67,7 @@ export function HoverCard({
     <>
       <div
         ref={ref}
-        id="hover-card"
+        id={HOVER_CARD_ID}
         className="hover-card"
         role="tooltip"
         style={{ left: at.left, top: at.top, width: CARD.width }}
@@ -119,7 +114,11 @@ export function HoverCard({
             )}
           </ul>
         )}
-        <p className="hover-card-hint muted">Actions above the node · click to select</p>
+        <p className="hover-card-hint muted">
+          {anchor.byFocus
+            ? `Enter select · O open source · F focus · P ${model.pinned ? 'unpin' : 'pin'}`
+            : 'Actions above the node · click to select'}
+        </p>
       </div>
       {!anchor.byFocus && (
         <div
@@ -130,13 +129,13 @@ export function HoverCard({
           onPointerEnter={() => keepOpen(true)}
           onPointerLeave={() => keepOpen(false)}
         >
-          <button type="button" onClick={() => onOpenSource(model.id)}>
+          <button type="button" onClick={() => onAction(model.id, 'open')}>
             Open source
           </button>
-          <button type="button" onClick={() => onFocus(model.id)}>
+          <button type="button" onClick={() => onAction(model.id, 'focus')}>
             Focus
           </button>
-          <button type="button" onClick={() => onTogglePin(model.id)}>
+          <button type="button" onClick={() => onAction(model.id, 'pin')}>
             {model.pinned ? 'Unpin' : 'Pin'}
           </button>
         </div>

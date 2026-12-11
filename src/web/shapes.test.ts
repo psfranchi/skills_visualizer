@@ -9,6 +9,7 @@ import {
   nodeGeometry,
   parseTranslate,
   polylineMidpoint,
+  routeToPoint,
   ruleBorder,
   selfLoopOnShape,
   shapeAnchor,
@@ -222,5 +223,19 @@ describe('issue #17 anchors', () => {
   it('starts card self-loops on the top edge', () => {
     const loop = selfLoopOnShape({ kind: 'skill', box: { x: 0, y: 0, w: 200, h: 50 } });
     expect((loop[0] as { y: number }).y).toBeCloseTo(-25);
+  });
+});
+
+describe('routeToPoint', () => {
+  const node = { kind: 'instruction' as const, box: { x: 100, y: 100, w: W, h: H } };
+  it('starts on the shape outline and keeps the edge direction', () => {
+    const far = { x: 100, y: 400 };
+    const out = routeToPoint(node, far, true);
+    expect(out).toHaveLength(2);
+    expect(out[1]).toEqual(far);
+    const start = out[0] as { x: number; y: number };
+    expect(start.y).toBeGreaterThan(100);
+    expect(start.y).toBeLessThanOrEqual(100 + H / 2 + 0.5);
+    expect(routeToPoint(node, far, false)).toEqual([far, start]);
   });
 });

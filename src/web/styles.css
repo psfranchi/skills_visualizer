@@ -989,7 +989,7 @@ button.link.small {
   stroke-linejoin: round;
 }
 
-.graph-canvas .cluster.collapsed .cluster-title {
+.graph-canvas .cluster-head.collapsed .cluster-title {
   dominant-baseline: auto;
   font-size: 13px;
   stroke: var(--surface);
@@ -1004,11 +1004,11 @@ button.link.small {
   fill: var(--muted);
 }
 
-.graph-canvas .cluster.severity-warning .cluster-issues {
+.graph-canvas .cluster-head.severity-warning .cluster-issues {
   fill: var(--text-warning);
 }
 
-.graph-canvas .cluster.severity-error .cluster-issues {
+.graph-canvas .cluster-head.severity-error .cluster-issues {
   fill: var(--text-error);
 }
 
@@ -1246,27 +1246,27 @@ button.link.small {
   color: var(--muted);
 }
 
-.palette-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 10;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
-  padding-top: 12vh;
-  background: var(--backdrop);
-}
-
 .palette {
   width: min(640px, 92vw);
   max-height: 70vh;
-  display: flex;
-  flex-direction: column;
+  margin: 12vh auto auto;
+  padding: 0;
   background: var(--surface);
+  color: var(--text);
   border: 1px solid var(--border-strong);
   border-radius: 12px;
   box-shadow: 0 16px 48px var(--shadow);
   overflow: hidden;
+}
+
+.palette::backdrop {
+  background: var(--backdrop);
+}
+
+.palette-box {
+  display: flex;
+  flex-direction: column;
+  max-height: 70vh;
 }
 
 .palette-input {

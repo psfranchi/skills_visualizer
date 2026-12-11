@@ -7,6 +7,7 @@ import {
   hoverActionsPosition,
   hoverCardModel,
   hoverCardPosition,
+  issueCountText,
   kindSummaryText,
   nodeCardLines,
   nodePatterns,
@@ -120,7 +121,12 @@ describe('clusterSummary', () => {
       worst: 'error',
       directWorst: null,
       issues: 2,
+      counts: { warning: 1, error: 1 },
     });
+    // One warning node and one error node read as both, not as "2 errors".
+    expect(issueCountText(summary.counts)).toBe('1 error, 1 warning');
+    expect(issueCountText({ warning: 3, info: 2 })).toBe('3 warnings');
+    expect(issueCountText({})).toBe('');
     expect(clusterSummary(tree, 'cluster:.claude/agents', kinds, severities).directWorst).toBe(
       'error',
     );

@@ -18,18 +18,28 @@ function optionId(index: number): string {
   return `palette-option-${index}`;
 }
 
-/** Modal command palette: a combobox over a ranked listbox (arrows, Enter, Escape). */
+/**
+ * Modal command palette on a native `<dialog>` (`showModal`: the page behind is inert, Escape
+ * closes from anywhere in it): a combobox over a ranked listbox (arrows, Enter). Focus returns
+ * to where it was on close.
+ */
 export function CommandPalette({ items, onRun, onClose }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const results = useMemo(() => rankPalette(items, query), [items, query]);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
     inputRef.current?.focus();
-    return () => previous?.focus?.();
+    return () => {
+      if (dialog?.open) dialog.close();
+      previous?.focus?.();
+    };
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset the highlight when the query changes.
   useEffect(() => setActive(0), [query]);
@@ -43,10 +53,7 @@ export function CommandPalette({ items, onRun, onClose }: CommandPaletteProps) {
     onRun(item);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      onClose();
-    } else if (event.key === 'ArrowDown') {
+    if (event.key === 'ArrowDown') {
       event.preventDefault();
       setActive((i) => Math.min(results.length - 1, i + 1));
     } else if (event.key === 'ArrowUp') {
@@ -59,19 +66,28 @@ export function CommandPalette({ items, onRun, onClose }: CommandPaletteProps) {
   };
 
   return (
-    // biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes from the input; the backdrop click is a pointer shortcut.
-    // biome-ignore lint/a11y/noStaticElementInteractions: the backdrop is not a control; the dialog inside is.
-    <div className="palette-backdrop" onClick={onClose}>
-      <div
-        className="palette"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Command palette"
-        onClick={(event) => event.stopPropagation()}
-        onKeyDown={(event) => {
-          if (event.key === 'Tab') event.preventDefault();
-        }}
-      >
+    // Clicks on the dialog element itself land on its backdrop (the content box fills it).
+    // biome-ignore lint/a11y/useKeyWithClickEvents: Escape closes via the dialog's cancel event.
+    <dialog
+      ref={dialogRef}
+      className="palette"
+      aria-label="Command palette"
+      onCancel={(event) => {
+        event.preventDefault();
+        onClose();
+      }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current) onClose();
+      }}
+      onPointerDown={(event) => {
+        // Pointer presses outside the input (hint, padding) keep the combobox focused.
+        const target = event.target as HTMLElement;
+        if (target !== inputRef.current && !target.closest('[role="option"]')) {
+          event.preventDefault();
+        }
+      }}
+    >
+      <div className="palette-box">
         <input
           ref={inputRef}
           className="palette-input"
@@ -113,6 +129,6 @@ export function CommandPalette({ items, onRun, onClose }: CommandPaletteProps) {
         </div>
         <p className="palette-hint muted">↑↓ to move · Enter to run · Esc to close</p>
       </div>
-    </div>
+    </dialog>
   );
 }

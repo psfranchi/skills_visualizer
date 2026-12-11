@@ -9,9 +9,11 @@ import {
   type RenderInput,
   renderGraph,
 } from './graph-render';
+import { HOVER_CARD_ID } from './HoverCard';
 import { Minimap, type ViewStore, viewStore } from './Minimap';
 import { inverseScale, labelScale, ZOOM_LEVELS, zoomLevel } from './semantic-zoom';
 import { motionDuration } from './theme';
+import { boundViewport } from './url-state';
 
 /** Graph-space centre and scale: independent of the canvas size, so it survives in a URL. */
 export interface Viewport {
@@ -79,6 +81,7 @@ export function GraphCanvas({
   onSelect,
   onPin,
   onToggleCluster,
+  onNodeAction,
   ...input
 }: GraphCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -122,10 +125,11 @@ export function GraphCanvas({
     [clearHoverTimer],
   );
 
-  /** Keyboard focus on a node that is off screen (or clipped) pans it into view. */
-  const onFocusNode: RenderCallbacks['onFocusNode'] = (id, center, element) => {
-    clearHoverTimer();
-    setHover(anchorFor(id, element, true));
+  /** Keyboard focus on an item (node or cluster header) that is off screen pans it into view. */
+  const panIntoView = (center: { x: number; y: number }, element: Element) => {
+    // Only keyboard focus pans: a click focuses too, and panning would move the target away
+    // from under the pointer before the click lands.
+    if (!element.matches(':focus-visible')) return;
     const svg = svgRef.current;
     const behavior = zoomRef.current;
     if (!svg || !behavior) return;
@@ -144,6 +148,16 @@ export function GraphCanvas({
     } else {
       select(svg).call(behavior.translateTo, center.x, center.y);
     }
+  };
+  const onFocusNode: RenderCallbacks['onFocusNode'] = (id, center, element) => {
+    clearHoverTimer();
+    setHover(anchorFor(id, element, true));
+    panIntoView(center, element);
+  };
+  const onFocusCluster: RenderCallbacks['onFocusCluster'] = (_id, center, element) => {
+    clearHoverTimer();
+    setHover(null);
+    panIntoView(center, element);
   };
   const onBlurNode = () => setHover((h) => (h?.byFocus ? null : h));
   /** Node the open timer is running for (pointer moves inside it must not restart the timer). */
@@ -170,6 +184,8 @@ export function GraphCanvas({
     onBlurNode,
     onHoverNode,
     onToggleCluster,
+    onFocusCluster,
+    onNodeAction,
   };
 
   useEffect(() => {
@@ -268,7 +284,22 @@ export function GraphCanvas({
 
   // A layout change (collapse, rescan, filter) invalidates the hover anchor.
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the layout changes.
-  useEffect(() => setHover(null), [layout]);
+  useEffect(() => {
+    clearHoverTimer();
+    pendingHover.current = null;
+    setHover(null);
+  }, [layout]);
+  useEffect(() => clearHoverTimer, [clearHoverTimer]);
+  // The preview describes its node for assistive tech while it is open.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root || !hover) return;
+    const node = [...root.querySelectorAll<SVGGElement>('g.node[data-node-id]')].find(
+      (el) => el.dataset.nodeId === hover.id,
+    );
+    node?.setAttribute('aria-describedby', HOVER_CARD_ID);
+    return () => node?.removeAttribute('aria-describedby');
+  }, [hover]);
 
   const transition = (
     apply: (svg: SVGSVGElement, behavior: ZoomBehavior<SVGSVGElement, unknown>) => void,
@@ -293,12 +324,12 @@ export function GraphCanvas({
     const { width, height } = svg.getBoundingClientRect();
     const target = camera.target;
     if (target.type === 'view') {
-      const k = Math.min(MAX_SCALE, Math.max(MIN_SCALE, target.view.k));
-      moveTo(
-        zoomIdentity
-          .translate(width / 2 - target.view.cx * k, height / 2 - target.view.cy * k)
-          .scale(k),
-      );
+      // A shared link's centre is bounded to the layout, so a hand-edited fragment cannot move
+      // the camera far off the graph (or overflow the SVG transform).
+      const bounds = layoutBounds(layout);
+      const view = bounds ? boundViewport(target.view, bounds) : target.view;
+      const k = Math.min(MAX_SCALE, Math.max(MIN_SCALE, view.k));
+      moveTo(zoomIdentity.translate(width / 2 - view.cx * k, height / 2 - view.cy * k).scale(k));
       return;
     }
     if (target.type === 'scale') {

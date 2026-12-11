@@ -24,6 +24,18 @@ export interface UrlState {
 
 export const VIEWS = ['graph'] as const;
 
+/** Longest fragment parsed; longer (hand-made) fragments fall back to the default view. */
+export const MAX_FRAGMENT_CHARS = 8192;
+/** Most collapsed clusters read from one fragment. */
+export const MAX_COLLAPSED = 256;
+/** Longest selection id / search text read from a fragment. */
+export const MAX_FIELD_CHARS = 1024;
+/** Zoom centres beyond this many graph units are rejected (they overflow SVG transforms). */
+export const MAX_COORDINATE = 1e6;
+/** Zoom scale range accepted from a fragment. */
+export const MIN_URL_SCALE = 0.01;
+export const MAX_URL_SCALE = 100;
+
 export function defaultUrlState(): UrlState {
   return { view: 'graph', selected: null, filters: defaultFilters(), collapsed: [], zoom: null };
 }
@@ -83,23 +95,28 @@ function parseZoom(raw: string | null): UrlViewport | null {
   const parts = raw.split(',').map(Number);
   if (parts.length !== 3 || !parts.every(Number.isFinite)) return null;
   const [k, cx, cy] = parts as [number, number, number];
-  if (k <= 0 || k > 100) return null;
+  if (k < MIN_URL_SCALE || k > MAX_URL_SCALE) return null;
+  if (Math.abs(cx) > MAX_COORDINATE || Math.abs(cy) > MAX_COORDINATE) return null;
   return { k, cx, cy };
 }
 
 /** Parses a fragment (with or without `#`); unknown or invalid values fall back to defaults. */
 export function decodeUrlState(hash: string): UrlState {
-  const params = new URLSearchParams(hash.startsWith('#') ? hash.slice(1) : hash);
+  const text = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (text.length > MAX_FRAGMENT_CHARS) return defaultUrlState();
+  const params = new URLSearchParams(text);
   const d = defaultFilters();
   const kinds = enumList<NodeKind>(params.get('kind'), NODE_KINDS);
   const engines = enumList<EngineFilter>(params.get('eng'), ENGINE_FILTERS);
   const severities = enumList<Severity>(params.get('sev'), SEVERITIES);
   const selected = params.get('sel');
+  const search = params.get('q') ?? '';
   return {
     view: 'graph',
-    selected: selected === null || selected === '' ? null : selected,
+    selected:
+      selected === null || selected === '' || selected.length > MAX_FIELD_CHARS ? null : selected,
     filters: {
-      search: params.get('q') ?? '',
+      search: search.length > MAX_FIELD_CHARS ? '' : search,
       kinds: kinds ?? d.kinds,
       engines:
         engines === null || engines.size === ENGINE_FILTERS.length
@@ -109,7 +126,14 @@ export function decodeUrlState(hash: string): UrlState {
       showInferred: flag(params.get('inf'), d.showInferred),
       focusSelection: flag(params.get('focus'), d.focusSelection),
     },
-    collapsed: [...new Set(params.getAll('col').filter((c) => c.startsWith('cluster:')))].sort(),
+    collapsed: [
+      ...new Set(
+        params
+          .getAll('col')
+          .slice(0, MAX_COLLAPSED)
+          .filter((c) => c.startsWith('cluster:') && c.length <= MAX_FIELD_CHARS),
+      ),
+    ].sort(),
     zoom: parseZoom(params.get('z')),
   };
 }
@@ -119,6 +143,24 @@ export function decodeUrlState(hash: string): UrlState {
  * collapsed clusters is a new entry (back / forward walk through them); typing a search or
  * zooming only replaces the current entry.
  */
+/**
+ * Keeps a zoom centre inside the layout (plus a margin of one layout size) so a hand-edited
+ * fragment can never move the camera far off the graph.
+ */
+export function boundViewport(
+  view: UrlViewport,
+  bounds: { x: number; y: number; w: number; h: number },
+): UrlViewport {
+  const w = Math.max(bounds.w, 1);
+  const h = Math.max(bounds.h, 1);
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  return {
+    k: clamp(view.k, MIN_URL_SCALE, MAX_URL_SCALE),
+    cx: clamp(view.cx, bounds.x - w, bounds.x + 2 * w),
+    cy: clamp(view.cy, bounds.y - h, bounds.y + 2 * h),
+  };
+}
+
 export function historyKey(state: UrlState): string {
   return encodeUrlState({ ...state, filters: { ...state.filters, search: '' }, zoom: null });
 }

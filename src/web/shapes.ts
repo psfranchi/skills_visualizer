@@ -66,7 +66,8 @@ export interface NodeGeometry {
    * Enlarged-name placement (zoomed out, caption and engine badge hidden): start x and the
    * characters that fit at scale 1 across the shape's usable width.
    */
-  wide: { x: number; maxChars: number };
+  /** Enlarged name: start, a character estimate, and the width (graph units) it must fit. */
+  wide: { x: number; maxChars: number; width: number };
   compact: boolean;
 }
 
@@ -229,8 +230,13 @@ export function nodeGeometry(kind: NodeKind, w: number, h: number, badge = false
       label: { x: labelX, y: 0, anchor: 'start' },
       caption: null,
       maxChars: Math.max(4, Math.floor((x1 + 4 - labelX) / CHAR_PX)),
-      // Zoomed out, a compact name may run into the gap to the next column.
-      wide: { x: labelX, maxChars: Math.max(4, Math.floor((x1 + 16 - labelX) / WIDE_CHAR_PX)) },
+      // Zoomed out, a compact name may use most of the column gap (the next column starts with
+      // its mark, so the measured name never reaches the neighbour's text).
+      wide: {
+        x: labelX,
+        maxChars: Math.max(4, Math.floor((x1 + 12 - labelX) / WIDE_CHAR_PX)),
+        width: x1 + 12 - labelX,
+      },
       compact: true,
     };
   }
@@ -253,6 +259,7 @@ export function nodeGeometry(kind: NodeKind, w: number, h: number, badge = false
     wide: {
       x: left + (hexagon ? 14 : 10),
       maxChars: Math.max(4, Math.floor((x1 - left - (hexagon ? 24 : 20)) / WIDE_CHAR_PX)),
+      width: x1 - left - (hexagon ? 24 : 20),
     },
     compact: false,
   };
@@ -482,6 +489,15 @@ export function clipRoute(
   const first = middle[0] ?? b.origin;
   const last = middle[middle.length - 1] ?? a.origin;
   return [boundaryPoint(a, first), ...middle, boundaryPoint(b, last)];
+}
+
+/**
+ * Straight route between a drawn node and a fixed point (an edge whose other end is hidden in a
+ * collapsed cluster): starts on the node's outline. `nodeIsSource` keeps the edge direction.
+ */
+export function routeToPoint(node: PlacedNode, point: Point, nodeIsSource: boolean): Point[] {
+  const start = boundaryPoint(placedAnchor(node), point);
+  return nodeIsSource ? [start, point] : [point, start];
 }
 
 /**

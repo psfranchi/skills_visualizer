@@ -6,7 +6,10 @@ import { KIND_LABEL } from './shapes';
 
 /** Palette item ids: `node:<id>`, `dir:<cluster id>`, `cmd:<name>`, `kind:<kind>`, `engine:<engine>`. */
 export interface PaletteContext {
+  /** Every node, including ones the filters hide (selecting one reveals it). */
   nodes: readonly AgentNode[];
+  /** Ids the current filters show; others are marked "hidden by filters". */
+  visibleIds?: ReadonlySet<string>;
   tree: ClusterTree;
   collapsed: ReadonlySet<string>;
   kinds: readonly NodeKind[];
@@ -113,13 +116,15 @@ export function paletteItems(ctx: PaletteContext): PaletteItem[] {
     });
   }
   for (const node of ctx.nodes) {
+    const path =
+      node.source?.path ??
+      (typeof node.attributes.path === 'string' ? node.attributes.path : node.id);
+    const hidden = ctx.visibleIds !== undefined && !ctx.visibleIds.has(node.id);
     items.push({
       id: `node:${node.id}`,
       group: 'node',
       label: node.name,
-      detail:
-        node.source?.path ??
-        (typeof node.attributes.path === 'string' ? node.attributes.path : node.id),
+      detail: hidden ? `${path} · hidden by filters` : path,
       keywords: node.kind,
     });
   }

@@ -156,6 +156,8 @@ export interface ClusterSummary {
   directWorst: Severity | null;
   /** Nodes with a diagnostic at the shown severities. */
   issues: number;
+  /** Nodes per worst severity (a node with a warning and an error counts as one error). */
+  counts: Partial<Record<Severity, number>>;
 }
 
 export function clusterSummary(
@@ -169,6 +171,7 @@ export function clusterSummary(
   let directWorst: Severity | null = null;
   let issues = 0;
   let size = 0;
+  const bySeverity: Partial<Record<Severity, number>> = {};
   const visit = (clusterId: string) => {
     const c = tree.clusters[clusterId];
     if (!c) return;
@@ -179,6 +182,7 @@ export function clusterSummary(
       const s = severities.get(m);
       if (s) {
         issues++;
+        bySeverity[s] = (bySeverity[s] ?? 0) + 1;
         if (worst === null || SEVERITY_RANK[s] > SEVERITY_RANK[worst]) worst = s;
         if (
           clusterId === id &&
@@ -192,7 +196,17 @@ export function clusterSummary(
   };
   visit(id);
   const kinds = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  return { size, kinds, worst, directWorst, issues };
+  return { size, kinds, worst, directWorst, issues, counts: bySeverity };
+}
+
+/** Warning / error node counts as `1 error, 2 warnings` (worst first); empty when none. */
+export function issueCountText(counts: Partial<Record<Severity, number>>): string {
+  const parts: string[] = [];
+  for (const severity of ['error', 'warning'] as const) {
+    const n = counts[severity] ?? 0;
+    if (n > 0) parts.push(`${n} ${severity}${n === 1 ? '' : 's'}`);
+  }
+  return parts.join(', ');
 }
 
 /** `11 skills · 2 files`: the top kinds of a collapsed cluster. */

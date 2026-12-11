@@ -122,6 +122,21 @@ export function visibleGraph(graph: AgentGraph, filters: Filters): VisibleGraph 
   return { nodeIds, edgeIds };
 }
 
+/**
+ * Filters that also show `nodeId` (palette jump to a filtered-out file): adds its kind, widens
+ * the engine filter, and shows inferred edges when only those connect it. Same object when it
+ * is already visible.
+ */
+export function revealFilters(graph: AgentGraph, filters: Filters, nodeId: string): Filters {
+  const node = graph.nodes.find((n) => n.id === nodeId);
+  if (!node || visibleGraph(graph, filters).nodeIds.has(nodeId)) return filters;
+  const next: Filters = { ...filters };
+  if (!next.kinds.has(node.kind)) next.kinds = new Set([...next.kinds, node.kind]);
+  if (!nodeMatchesEngineFilter(node, next.engines)) next.engines = 'all';
+  if (!visibleGraph(graph, next).nodeIds.has(nodeId)) next.showInferred = true;
+  return next;
+}
+
 /** Case-insensitive match on name, id, and source path; null when the query is blank. */
 export function searchMatches(nodes: readonly AgentNode[], query: string): Set<string> | null {
   const needle = query.trim().toLowerCase();

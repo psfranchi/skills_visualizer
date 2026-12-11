@@ -28,6 +28,13 @@ describe('paletteItems', () => {
     pinnedSelection: null,
   };
 
+  it('lists files hidden by the filters too, marked as such', () => {
+    const items = paletteItems({ ...base, visibleIds: new Set(['file:docs/a.md']) });
+    const hidden = items.find((i) => i.id === 'node:file:README.md');
+    expect(hidden?.detail).toBe('README.md · hidden by filters');
+    expect(items.find((i) => i.id === 'node:file:docs/a.md')?.detail).toBe('docs/a.md');
+  });
+
   it('offers files, directories, commands and filters', () => {
     const ids = paletteItems(base).map((i) => i.id);
     expect(ids).toContain('node:file:docs/a.md');

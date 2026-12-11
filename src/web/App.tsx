@@ -13,7 +13,7 @@ import {
 } from './api';
 import { CommandPalette } from './CommandPalette';
 import { type Camera, type CameraTarget, GraphCanvas, type Viewport } from './GraphCanvas';
-import type { ClusterView } from './graph-render';
+import type { ClusterView, NodeAction } from './graph-render';
 import { HoverCard } from './HoverCard';
 import { Inspector } from './Inspector';
 import { Legend } from './Legend';
@@ -25,6 +25,7 @@ import {
   listedNodes,
   nodeDiagnosticCounts,
   nodeSeverities,
+  revealFilters,
   searchMatches,
   structureKey,
   visibleGraph,
@@ -42,6 +43,10 @@ import { decodeUrlState, encodeUrlState, historyKey, type UrlState } from './url
 import { useTheme } from './use-theme';
 
 const SAVE_DELAY_MS = 500;
+/** Zoom / pan reach the URL after this quiet period (minimap drags emit one gesture per move). */
+const VIEWPORT_WRITE_MS = 300;
+/** Longest a back / forward camera restoration may suppress URL writes. */
+const RESTORE_TIMEOUT_MS = 2000;
 
 /** Persists pins after a quiet period; `flush` saves immediately; leaving the page flushes. */
 function usePinPersistence(onError: (message: string) => void) {
@@ -119,6 +124,12 @@ export function App() {
   const zoomRef = useRef<Viewport | null>(initial.zoom);
   /** History key of the current entry: a different key pushes, the same key replaces. */
   const historyKeyRef = useRef(historyKey(initial));
+  /** Navigation state (selection, filters, collapse) last written to the URL. */
+  const committedNavRef = useRef<UrlState>(initial);
+  /** Pending debounced viewport write. */
+  const viewportTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Set while back / forward restores an entry's camera: its zoom must not be rewritten. */
+  const restoringRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const moveCamera = useCallback((target: CameraTarget) => {
     setCamera((c) => ({ token: c.token + 1, target }));
   }, []);
@@ -132,7 +143,13 @@ export function App() {
         const pruned = prunePins(view.pinned, known);
         setPinned(pruned);
         if (pruned !== view.pinned) pendingSave.current = pruned;
-        setSelectedId((id) => (id !== null && known.has(id) ? id : null));
+        if (initial.selected !== null && !known.has(initial.selected)) {
+          // Unknown selection in a shared link: canonicalise the entry (replace, not push).
+          const canonical = { ...initial, selected: null };
+          historyKeyRef.current = historyKey(canonical);
+          committedNavRef.current = canonical;
+          setSelectedId(null);
+        }
         moveCamera(initial.zoom ? { type: 'view', view: initial.zoom } : { type: 'fit' });
       },
       (e: unknown) => setError(e instanceof Error ? e.message : 'Loading failed'),
@@ -270,10 +287,15 @@ export function App() {
     const key = historyKey(state);
     const push = mode === 'auto' && key !== historyKeyRef.current;
     historyKeyRef.current = key;
+    committedNavRef.current = state;
     if (text === hashText()) return;
     const url = text === '' ? `${window.location.pathname}${window.location.search}` : `#${text}`;
     if (push) window.history.pushState(null, '', url);
     else window.history.replaceState(null, '', url);
+  }, []);
+  const cancelViewportWrite = useCallback(() => {
+    if (viewportTimer.current !== null) clearTimeout(viewportTimer.current);
+    viewportTimer.current = null;
   }, []);
   const loaded = graph !== null;
   // biome-ignore lint/correctness/useExhaustiveDependencies: write when the URL-visible state changes (collapsedKey = collapsed contents).
@@ -282,29 +304,50 @@ export function App() {
   }, [loaded, filters, selectedId, collapsedKey, writeUrl]);
   const onViewportChange = useCallback(
     (view: Viewport | null) => {
+      if (restoringRef.current !== null) {
+        // Back / forward camera arrived: the entry already holds its zoom; write nothing.
+        clearTimeout(restoringRef.current);
+        restoringRef.current = null;
+        return;
+      }
       zoomRef.current = view;
-      writeUrl(urlStateRef.current(), 'replace');
+      // Debounced, and written onto the committed navigation state: a camera move that ends in
+      // the same commit as a filter / collapse change never rewrites the previous entry first.
+      cancelViewportWrite();
+      viewportTimer.current = setTimeout(() => {
+        viewportTimer.current = null;
+        writeUrl({ ...committedNavRef.current, zoom: zoomRef.current }, 'replace');
+      }, VIEWPORT_WRITE_MS);
     },
-    [writeUrl],
+    [writeUrl, cancelViewportWrite],
   );
+  useEffect(() => cancelViewportWrite, [cancelViewportWrite]);
   const graphRef = useRef(graph);
   graphRef.current = graph;
   useEffect(() => {
     const onPop = () => {
+      cancelViewportWrite();
       const state = decodeUrlState(window.location.hash);
       const known = graphRef.current?.nodes.some((n) => n.id === state.selected) ?? false;
-      historyKeyRef.current = historyKey(state);
-      setFilters(state.filters);
-      setSelectedId(known ? state.selected : null);
-      setCollapsed(new Set(state.collapsed));
-      if (state.zoom) {
-        zoomRef.current = state.zoom;
-        moveCamera({ type: 'view', view: state.zoom });
-      }
+      const canonical: UrlState = { ...state, selected: known ? state.selected : null };
+      // Restore the entry exactly: its camera (no `z` = fit) and no writes until it arrives.
+      if (restoringRef.current !== null) clearTimeout(restoringRef.current);
+      restoringRef.current = setTimeout(() => {
+        restoringRef.current = null;
+      }, RESTORE_TIMEOUT_MS);
+      zoomRef.current = canonical.zoom;
+      writeUrl(canonical, 'replace');
+      setFilters(canonical.filters);
+      setSelectedId(canonical.selected);
+      setCollapsed(new Set(canonical.collapsed));
+      moveCamera(canonical.zoom ? { type: 'view', view: canonical.zoom } : { type: 'fit' });
     };
     window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, [moveCamera]);
+    return () => {
+      window.removeEventListener('popstate', onPop);
+      if (restoringRef.current !== null) clearTimeout(restoringRef.current);
+    };
+  }, [moveCamera, writeUrl, cancelViewportWrite]);
 
   // --- Command palette: `/` or Ctrl/Cmd-K.
   useEffect(() => {
@@ -379,7 +422,8 @@ export function App() {
     () =>
       paletteOpen && graph
         ? paletteItems({
-            nodes: shownNodes,
+            nodes: graph.nodes,
+            visibleIds: visible?.nodeIds,
             tree,
             collapsed,
             kinds: NODE_KINDS.filter((k) => (kindCounts.get(k) ?? 0) > 0),
@@ -391,7 +435,7 @@ export function App() {
     [
       paletteOpen,
       graph,
-      shownNodes,
+      visible,
       tree,
       collapsed,
       kindCounts,
@@ -431,10 +475,22 @@ export function App() {
     const [type, ...rest] = item.id.split(':');
     const value = rest.join(':');
     switch (type) {
-      case 'node':
+      case 'node': {
+        // A file hidden by the filters is revealed first (its kind / engine come back).
+        const revealed = revealFilters(graph, filters, value);
+        if (revealed !== filters) {
+          setFilters(revealed);
+          // Its directories may be collapsed in a tree that did not hold it yet.
+          const path = nodeById.get(value)?.source?.path ?? '';
+          setCollapsed((current) => {
+            const next = [...current].filter((c) => !path.startsWith(`${c.slice(8)}/`));
+            return next.length === current.size ? current : new Set(next);
+          });
+        }
         select(value);
         moveCamera({ type: 'node', id: value });
         return;
+      }
       case 'dir':
         onToggleCluster(value);
         return;
@@ -500,6 +556,22 @@ export function App() {
     }
   };
 
+  /** Hover-card quick actions; the keyboard reaches them with O / F / P on a focused node. */
+  const nodeAction = (id: string, action: NodeAction) => {
+    if (action === 'open') {
+      select(id);
+      return;
+    }
+    if (action === 'focus') {
+      select(id);
+      moveCamera({ type: 'node', id });
+      return;
+    }
+    const box = layout.nodes[id];
+    if (pinnedIds.has(id)) onUnpin(id);
+    else if (box) onPin(id, { x: box.x, y: box.y });
+  };
+
   const inferredEdgeCount = graph.edges.filter((e) => e.evidence === 'inferred').length;
   const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 
@@ -549,6 +621,7 @@ export function App() {
           onSelect={select}
           onPin={onPin}
           onToggleCluster={onToggleCluster}
+          onNodeAction={nodeAction}
           renderHoverCard={(anchor, keepOpen) => {
             const node = nodeById.get(anchor.id);
             if (!node) return null;
@@ -557,16 +630,7 @@ export function App() {
                 model={hoverCardModel(graph, node, filters.severities, pinnedIds.has(node.id))}
                 anchor={anchor}
                 keepOpen={keepOpen}
-                onOpenSource={(id) => select(id)}
-                onFocus={(id) => {
-                  select(id);
-                  moveCamera({ type: 'node', id });
-                }}
-                onTogglePin={(id) => {
-                  const box = layout.nodes[id];
-                  if (pinnedIds.has(id)) onUnpin(id);
-                  else if (box) onPin(id, { x: box.x, y: box.y });
-                }}
+                onAction={nodeAction}
               />
             );
           }}

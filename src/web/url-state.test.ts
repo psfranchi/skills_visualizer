@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { defaultFilters } from './model';
 import {
+  boundViewport,
   decodeUrlState,
   defaultUrlState,
   encodeUrlState,
   historyKey,
+  MAX_COLLAPSED,
+  MAX_FIELD_CHARS,
+  MAX_FRAGMENT_CHARS,
+  MAX_URL_SCALE,
   type UrlState,
 } from './url-state';
 
@@ -70,6 +75,26 @@ describe('URL state', () => {
     expect(back.filters.showInferred).toBe(false);
     expect(back.view).toBe('graph');
     expect(decodeUrlState('#z=1,NaN,2').zoom).toBeNull();
+  });
+
+  it('rejects oversized fragments, fields and far-away zoom centres', () => {
+    expect(decodeUrlState(`#sel=a&q=${'x'.repeat(MAX_FRAGMENT_CHARS)}`)).toEqual(defaultUrlState());
+    expect(decodeUrlState(`#sel=${'a'.repeat(MAX_FIELD_CHARS + 1)}`).selected).toBeNull();
+    const many = Array.from({ length: MAX_COLLAPSED + 50 }, (_, i) => `col=cluster:${i}`).join('&');
+    expect(decodeUrlState(`#${many}`).collapsed).toHaveLength(MAX_COLLAPSED);
+    expect(decodeUrlState('#z=1,1e300,0').zoom).toBeNull();
+    expect(decodeUrlState('#z=0.001,0,0').zoom).toBeNull();
+    expect(decodeUrlState('#z=1,999999,-999999').zoom).toEqual({ k: 1, cx: 999999, cy: -999999 });
+  });
+
+  it('bounds a zoom centre to the layout plus one layout size', () => {
+    const bounds = { x: 0, y: 0, w: 100, h: 50 };
+    expect(boundViewport({ k: 1, cx: 50, cy: 25 }, bounds)).toEqual({ k: 1, cx: 50, cy: 25 });
+    expect(boundViewport({ k: 500, cx: 1e5, cy: -1e5 }, bounds)).toEqual({
+      k: MAX_URL_SCALE,
+      cx: 200,
+      cy: -50,
+    });
   });
 
   it('keys history on selection / filters / collapse, not on search text or zoom', () => {
