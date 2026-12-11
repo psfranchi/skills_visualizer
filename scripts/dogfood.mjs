@@ -94,15 +94,16 @@ function claudeBrief(dir, runId, own) {
 
 function runClaude(opts, dir, runId) {
   const own = path.resolve(dir) === path.resolve(REPO);
+  // Edit rules govern the Write tool too; `//path` is absolute, `/path` is project-relative.
   const inbox = own
-    ? '.skills-visualizer/findings/inbox/*'
-    : `${dir}/.skills-visualizer/findings/inbox/*`;
+    ? '/.skills-visualizer/findings/inbox/*'
+    : `/${dir}/.skills-visualizer/findings/inbox/*`;
   const allowed = [
     'Read',
     'Bash(pnpm -s sv status *)',
     'Bash(pnpm -s sv analyze submit *)',
     'Bash(pnpm -s sv report *)',
-    `Write(${inbox})`,
+    `Edit(${inbox})`,
   ];
   const args = [
     '-p',
@@ -135,6 +136,9 @@ function runClaude(opts, dir, runId) {
     turns: json?.num_turns ?? null,
     isError: json?.is_error ?? true,
     denials: json?.permission_denials ?? [],
+    denied: (json?.permission_denials ?? []).map(
+      (d) => `${d.tool_name}: ${JSON.stringify(d.tool_input).slice(0, 160)}`,
+    ),
     result: typeof json?.result === 'string' ? json.result : (res.stderr ?? '').slice(0, 500),
   };
 }
@@ -227,7 +231,7 @@ function startViewer(dir, port) {
       const m = /(http:\/\/[^\s?]+)\?token=([^&\s]+)/.exec(buf);
       if (m) {
         clearTimeout(timer);
-        resolve({ child, base: m[1], token: m[2] });
+        resolve({ child, base: m[1].replace(/\/+$/, ''), token: m[2] });
       }
     });
     child.on('exit', (c) => {
@@ -279,6 +283,7 @@ async function main() {
         console.log(
           `claude: exit ${r.code}, turns ${r.turns}, cost $${r.cost}, permission denials ${r.denials.length}`,
         );
+        for (const d of r.denied) console.log(`  denied ${d}`);
         console.log(`claude says: ${r.result.slice(0, 600)}`);
         if (r.isError || r.denials.length > 0)
           failures.push('claude run errored or hit a permission denial');
