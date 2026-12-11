@@ -23,16 +23,21 @@ Status: v1, 2026-12-11 (owner direction). This repo is a product **and** an expe
 | Verify | Verifier (any model) | Acceptance criteria, `pnpm check`, `pnpm build`, no AI trailers, secrets |
 | Merge | Orchestrator | `gh pr merge --merge --delete-branch` once there is no open Critical/High |
 
-**PR comment format.** One comment per round (and role, if run separately):
+**PR comment format** (keep it a plain code review; no process talk):
 
 ```
-## Review round N · <role(s)> · <engine>/<model> (<effort>)
-Builder: <engine>/<model> · relation: cross-family|same-family|weaker · cost: <tokens or $> · verdict: **MERGE-OK|CHANGES-REQUESTED**
+**Round N · <role(s)> · <engine>/<model> (<effort>)** · builder <engine>/<model> · <relation> · <cost> · **<verdict>**
 
-### High / ### Medium / ### Low …
+| Sev | Where | Finding |
+| --- | --- | --- |
+| High | `path:line` | one line: what breaks |
+
+<details><summary>Full review</summary>
+reviewer's final message (never its tool transcript)
+</details>
 ```
 
-Only the reviewer's final message, never its tool transcript. File references are repo-relative `path:line`, linked as GitHub permalinks at the reviewed commit (`https://github.com/psfranchi/skills_visualizer/blob/<sha>/<path>#L<n>`), never local absolute paths. Briefs tell reviewers to cite `path:line` without links.
+Repo-relative `path:line` only (no local paths). Briefs ask reviewers for short findings: one line per issue plus at most two lines of detail.
 
 ## Briefs
 
