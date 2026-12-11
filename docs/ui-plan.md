@@ -144,3 +144,10 @@ Status: draft, 2026-12-11. Inputs: the explorer inventory of `src/web` (one roun
 - **Tests:** `context-matrix.test.ts` (aggregation, imports, secrets), `context-model.test.ts` (grouping, band sizing, cap line and headroom, arcs, summary), `client-matrix.test.ts` (sort, filter, cell text, grid keys, ring slots and arcs), URL and palette tests; `pnpm ui-check` adds view switching by URL / toolbar / palette, Back, layer click → selection, stack and matrix keyboard, sorting and ring slots.
 - **Screenshots:** `docs/screenshots/ui3/`; `pnpm shots` adds the context stack for each client at the root and a nested directory, the matrix, and a rings close-up.
 - **Deferred:** a byte scale axis on the stack; per-directory matrix columns; showing H3 host findings as arcs (UI4).
+
+## UI4 notes (2026-12-11, merged with H4)
+
+- Built as H4 (details: [`host-ai-plan.md`](host-ai-plan.md), "H4 as built"): AI annotation arcs and finding badges in the graph, the client lens, the findings panel and finding inspector, triage, the stale overlay (hatched files, faded stale findings, a banner with the re-run command), and host findings as arcs in the context stack (deferred from UI3).
+- **Colour:** no new palette. Arcs and badges reuse the validated severity ramp (graph) and the severity inks (context stack), always with a glyph or the "AI" mark, so severity is never colour alone; stale uses texture (45° hatch, broken dash), the lens uses fading (opacity + greyscale), never a new hue.
+- **Conflict arcs as a separate view** (an arc diagram over all files) is not built: the graph arcs and the context stack arcs cover it; revisit with UI5.
+- **Checks:** `pnpm ui-check` asserts the H4 acceptance in a browser (DOM identical after annotations on / off, arcs equal the findings' cited pairs, no node moves, exact span, lens, stale, dismiss across reload and re-run, context arcs). Screenshots: `docs/screenshots/h4/`.
