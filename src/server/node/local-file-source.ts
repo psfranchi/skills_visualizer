@@ -15,6 +15,8 @@ import { glob } from 'tinyglobby';
 import {
   type GraphDiagnostic,
   IGNORED_DIR_NAMES,
+  isIgnoredPath,
+  isStateDirPath,
   normalizeRepoPath,
   type ReplaceResult,
   type RepoPath,
@@ -108,6 +110,8 @@ export class LocalFileSource implements WritableFileSource {
   }
 
   async read(repoPath: RepoPath): Promise<Uint8Array | null> {
+    // The tool's own state is never read as repo content (any letter case), even when linked.
+    if (isStateDirPath(repoPath)) return null;
     const absolute = await this.#resolveSafe(repoPath);
     if (!absolute) return null;
     try {
@@ -361,6 +365,8 @@ export class LocalFileSource implements WritableFileSource {
       } catch {
         continue;
       }
+      // The glob ignore list is case-sensitive; this also drops case variants of the state dir.
+      if (isIgnoredPath(repoPath)) continue;
       const absolute = path.join(this.#root, ...repoPath.split('/'));
       const stat = await lstat(absolute).catch(() => null);
       if (!stat?.isFile()) continue;
