@@ -350,6 +350,28 @@ Toolbar: AI annotations toggle (off by default; on via `?annotations=on` / confi
 **Accept:** every rule has a Source URL · parser rejects missing fields · overrides work · rubric hash feeds `packetId`.
 *(A minimal cross-client rubric ships in H2 so the slice works; H6 completes coverage.)*
 
+**H6 as built (2026-12-11; choices where the plan was open):** full reference in [`rubrics.md`](rubrics.md).
+- **Rubrics:** five files in `rubrics/` — `claude`, `cursor`, `codex`, `agentskills` (v1) and `cross-client` (v2: two rules added, so the version was bumped and seeded refs now cite `@2`). They cover the plan's list. Statements use only facts recorded in `supported-formats.md`; anything else carries `Verified at: unverified`:
+  - every `agentskills` rule (`verifiedAt: unverified` for the rubric);
+  - Claude imports, `.claude/rules`, skill choice by description, subagent `tools` / `model`, MCP scopes;
+  - Cursor loading other clients' skill folders.
+  Source URLs were not re-fetched; they are the pages `supported-formats.md` cites or their well-known sub-pages.
+- **Format additions:** a rule may carry an optional `Verified at` (date or `unverified`; it defaults to the rubric's). Rubric `verifiedAt` also accepts `unverified`. Frontmatter is strict: unknown keys are rejected, with at most 32 sources and 32 model notes.
+- **Parser:** `parseRubric` (pure) checks the rules listed in `rubrics.md`: five required one-line fields, https `Source` without credentials, a severity level named in the hint, rule-id grammar and uniqueness, nothing else inside a rule, and at least one and at most 64 rules. Errors never echo file text. `loadRubric` throws on a bad shipped rubric. The validator's `unknown-rubric-ref` uses the parsed rules instead of a heading regex.
+- **Part 0 shows rubric digests** (the §4 wording), not the full files. Each rule appears as its ref heading with `Applies to`, `Check`, `Severity hint`, and an unverified or overridden mark. Statements and sources stay in the files (`rubrics show`). This keeps five rubrics inside the 4,000-token minimum budget. The `packetId` input is unchanged: it hashes the rubric refs.
+- **Applicability:** `rubricClients` (shared by prepare, `status` and `rubrics list`) adds `codex` whenever an `AGENTS.md` exists, because the scanner tags `AGENTS.md` `cursor`. Without it the Codex rubric would never apply to an `AGENTS.md`-only repo.
+- **Overrides:** `applyRubricOverrides` (pure) and `loadRepoRubrics` (node; reads `config.json` and the override files through the secret denylist) are used by `analyze prepare`, `analyze submit`, `status`, `/api/status`, `/api/findings` and `rubrics`.
+  - An override must match a shipped rubric's id, client and version. It may only replace existing rules, each file is applied whole or skipped whole with a fixed reason code, and a second override of the same rule is refused.
+  - It is untrusted: at most 64 KiB, strict parse, no unsafe or injection-like text, and a safe path. The config allows at most 16 `.rubric.md` paths and is at most 64 KiB.
+  - Overridden rubrics are re-rendered and re-hashed. So overrides flow into `packetId`, finding `rubricHashes`, `stale-rubric` and `rubricChanged` like edits, and without overrides the hash stays the file hash.
+  - An invalid config or override only warns. The shipped rules stay; fail-safe, as in #27 and #33.
+  - The server reads overrides per request (no restart needed). The H4 rubric cache was dropped.
+- **CLI:** `rubrics list [dir] [--json]` and `rubrics show <id> [dir] [--json]`. Human output passes every string through `toDisplayText`; `--json` uses `terminalJson`. An unknown id exits 1, bad arguments exit 2. Override problems go to stderr as codes only.
+- **Viewer:** `RubricRuleSchema` gains `overridden`. The finding inspector adds "(overridden by repository config, not shipped)" next to such a rule (render-only; no component test harness for the inspector).
+- **Tests:**
+  - `src/analysis/rubric.test.ts`: parser rejections, shipped rubrics (every rule has an https Source URL, plan coverage), overrides applied, marked and skipped per reason, and rubric hash → `packetId`.
+  - `src/server/node/repo-rubrics.test.ts`: real rubric files on disk. Editing a copied shipped rubric, or adding an override in `config.json`, marks a submitted finding `stale-rubric`. It also covers bad configs and paths, and the CLI.
+
 ### H7 — Dogfood loop in this repo (Improvement E)
 `.agents/skills/skills-visualizer/SKILL.md` (template with `SV_BIN=node dist/cli/main.js`), `scripts/agentic_sync.py`; full loop from **Claude Code and Codex** on this repo and on `conflicts-basic`; cross-host agreement visible; scripted **fake-host e2e** (canned inbox → prepare → submit → status → report). `report.ts` + sanitized `docs/dogfood-findings.md`.
 **Accept:** fake-host e2e green · real loop produces a viewer URL showing the seeded findings in both hosts.
