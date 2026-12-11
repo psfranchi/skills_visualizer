@@ -426,11 +426,20 @@ export type SubmitResult =
     };
 
 const LOCK_NAME = '.submit.lock';
+/** Triage read-update-replace lock (H4), shared by every process serving this repo. */
+const TRIAGE_LOCK_NAME = '.triage.lock';
 /** How often a running submit refreshes its lock's mtime (well under `STALE_LOCK_MS`). */
 const LOCK_REFRESH_MS = 60 * 1000;
 
-function busy(): Error {
-  return new Error('another `analyze submit` is running (.skills-visualizer/.submit.lock)');
+/** Thrown when another process holds a state lock. */
+export class StateBusyError extends Error {}
+
+function busy(name = LOCK_NAME): Error {
+  return new StateBusyError(
+    name === LOCK_NAME
+      ? 'another `analyze submit` is running (.skills-visualizer/.submit.lock)'
+      : `another process is updating .skills-visualizer (${name})`,
+  );
 }
 
 /**
@@ -440,8 +449,11 @@ function busy(): Error {
  * moved by mistake it is put back). While held, the lock's mtime is refreshed every minute.
  * Release removes the lock only when it still holds this token.
  */
-async function acquireLock(state: StateDir): Promise<() => Promise<void>> {
-  const lock = path.join(state.dir, LOCK_NAME);
+async function acquireLock(
+  state: StateDir,
+  name: string = LOCK_NAME,
+): Promise<() => Promise<void>> {
+  const lock = path.join(state.dir, name);
   const token = randomUUID();
   const owned = async () => (await state.readSmallFile(lock))?.trim() === token;
   for (let attempt = 0; ; attempt++) {
@@ -449,7 +461,7 @@ async function acquireLock(state: StateDir): Promise<() => Promise<void>> {
       await state.createFile(lock, `${token}\n`);
       break;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw busy();
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw busy(name);
     }
     let stat: Awaited<ReturnType<typeof lstat>>;
     try {
@@ -457,12 +469,12 @@ async function acquireLock(state: StateDir): Promise<() => Promise<void>> {
     } catch {
       continue; // released meanwhile
     }
-    if (!stat.isFile() || Date.now() - stat.mtimeMs < STALE_LOCK_MS) throw busy();
-    const aside = path.join(state.dir, `${LOCK_NAME}.stale-${randomUUID()}`);
+    if (!stat.isFile() || Date.now() - stat.mtimeMs < STALE_LOCK_MS) throw busy(name);
+    const aside = path.join(state.dir, `${name}.stale-${randomUUID()}`);
     try {
       await rename(lock, aside);
     } catch {
-      throw busy(); // another taker moved it first
+      throw busy(name); // another taker moved it first
     }
     const moved = await lstat(aside);
     if (Date.now() - moved.mtimeMs < STALE_LOCK_MS) {
@@ -473,7 +485,7 @@ async function acquireLock(state: StateDir): Promise<() => Promise<void>> {
         // a newer lock exists; leave it
       }
       await rm(aside, { force: true });
-      throw busy();
+      throw busy(name);
     }
     await rm(aside, { force: true });
   }
@@ -653,19 +665,38 @@ export async function submitFindings(root: string, options: SubmitOptions): Prom
 
 // --- Triage (H4) -------------------------------------------------------------------
 
-export type TriageRead = { state: 'ok'; triage: Triage } | { state: 'unreadable' };
+export type TriageRead =
+  | { state: 'absent'; triage: Triage }
+  | { state: 'ok'; triage: Triage }
+  | { state: 'unreadable' };
 
 /**
- * `.skills-visualizer/triage.json` (regular file, no symlink, size-capped). Absent (or no state
- * directory yet) reads as empty; a file that exists but does not parse is `unreadable`.
+ * Largest `triage.json` a write may produce: half the read cap (`MAX_STATE_FILE_BYTES`), so a
+ * successful write can always be read back. A write over it is refused (`TriageTooLargeError`)
+ * rather than evicting decisions or notes the user made.
+ */
+export const MAX_TRIAGE_FILE_BYTES = MAX_STATE_FILE_BYTES / 2;
+
+/** The updated triage would exceed `MAX_TRIAGE_FILE_BYTES`; nothing was written. */
+export class TriageTooLargeError extends Error {}
+
+/** The stored triage exists but is unreadable; nothing was written. */
+export class TriageUnreadableError extends Error {}
+
+/**
+ * `.skills-visualizer/triage.json` (regular file, no symlink, size-capped): `absent` (no file or
+ * no state directory yet; reads as empty), `ok`, or `unreadable` (exists but oversized, a
+ * symlink, or invalid).
  */
 export async function readTriage(root: string): Promise<TriageRead> {
   const realRoot = await realpath(root);
   const file = path.join(realRoot, STATE_DIR, TRIAGE_FILE);
-  if (await missing(path.join(realRoot, STATE_DIR))) return { state: 'ok', triage: emptyTriage() };
+  if (await missing(path.join(realRoot, STATE_DIR))) {
+    return { state: 'absent', triage: emptyTriage() };
+  }
   const state = await StateDir.open(root, false);
   if (!state) return { state: 'unreadable' };
-  if (await missing(file)) return { state: 'ok', triage: emptyTriage() };
+  if (await missing(file)) return { state: 'absent', triage: emptyTriage() };
   const text = await state.readSmallFile(file);
   if (text === null) return { state: 'unreadable' };
   try {
@@ -676,36 +707,70 @@ export async function readTriage(root: string): Promise<TriageRead> {
   }
 }
 
-/** Triage writes per real root, run one after another (read-modify-write). */
+/** How long a triage write waits for another process's triage lock. */
+const TRIAGE_LOCK_WAIT_MS = 3000;
+
+async function acquireTriageLock(state: StateDir, waitMs: number): Promise<() => Promise<void>> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      return await acquireLock(state, TRIAGE_LOCK_NAME);
+    } catch (error) {
+      if (!(error instanceof StateBusyError) || Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 25 + Math.random() * 50));
+    }
+  }
+}
+
+/** Triage writes per real root inside this process, run one after another. */
 const triageQueues = new Map<string, Promise<unknown>>();
 
 /**
  * Applies one triage action and replaces `triage.json` atomically (temp file in the verified
- * state directory, renamed over it). Writes in one process are serialized. Refuses (throws)
- * when the stored file exists but is unreadable, so it is never silently replaced.
+ * state directory, renamed over it). The read-update-replace runs under the `.triage.lock` file
+ * lock (several processes may serve one repo) and, inside one process, in a queue. Refuses
+ * (`TriageUnreadableError`) when the stored file exists but is unreadable, so it is never
+ * silently replaced, and (`TriageTooLargeError`) when the result would exceed
+ * `MAX_TRIAGE_FILE_BYTES`.
  */
 export async function updateTriage(
   root: string,
   request: TriageRequest,
-  options: { now?: string; liveIds?: ReadonlySet<string> } = {},
+  options: { now?: string; liveIds?: ReadonlySet<string>; lockWaitMs?: number } = {},
 ): Promise<Triage> {
   const realRoot = await realpath(root);
   const previous = triageQueues.get(realRoot) ?? Promise.resolve();
   const run = previous
     .catch(() => {})
     .then(async () => {
-      const read = await readTriage(realRoot);
-      if (read.state !== 'ok') {
-        throw new Error('triage.json is unreadable; refusing to overwrite it');
-      }
-      const next = TriageSchema.parse(
-        applyTriage(read.triage, request, options.now ?? new Date().toISOString(), options.liveIds),
-      );
       await ensureStateDir(realRoot);
       const state = await StateDir.open(realRoot, true);
       if (!state) throw new Error('could not open the state directory');
-      await replaceFile(state, path.join(state.dir, TRIAGE_FILE), `${JSON.stringify(next)}\n`);
-      return next;
+      const release = await acquireTriageLock(state, options.lockWaitMs ?? TRIAGE_LOCK_WAIT_MS);
+      try {
+        const read = await readTriage(realRoot);
+        if (read.state === 'unreadable') {
+          throw new TriageUnreadableError('triage.json is unreadable; refusing to overwrite it');
+        }
+        const next = TriageSchema.parse(
+          applyTriage(
+            read.triage,
+            request,
+            options.now ?? new Date().toISOString(),
+            options.liveIds,
+          ),
+        );
+        const text = `${JSON.stringify(next)}\n`;
+        if (new TextEncoder().encode(text).byteLength > MAX_TRIAGE_FILE_BYTES) {
+          throw new TriageTooLargeError(
+            'triage.json would exceed its size limit; shorten or clear notes first',
+          );
+        }
+        await replaceFile(state, path.join(state.dir, TRIAGE_FILE), text);
+        return next;
+      } finally {
+        await release();
+      }
     });
   triageQueues.set(realRoot, run);
   try {

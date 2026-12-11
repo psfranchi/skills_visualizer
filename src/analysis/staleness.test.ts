@@ -65,4 +65,25 @@ describe('analysisStatus', () => {
       findings: { total: 1, stale: 1, dismissed: 1 },
     });
   });
+
+  it('never lists credential-shaped paths (the packet aliases them)', async () => {
+    const secretDir = 'ghp_SENTINELNOTASECRET0123456789abcdef';
+    const graph = await graphOf({
+      'AGENTS.md': '- a\n',
+      [`${secretDir}/AGENTS.md`]: '- b\n',
+    });
+    const status = analysisStatus({
+      manifest: manifest([
+        { path: 'AGENTS.md', contentHash: 'c'.repeat(64) },
+        { path: 'mcp/AbCdEf0123456789XyZ0123/old.md', contentHash: 'c'.repeat(64) },
+      ]),
+      graph,
+      findings: [],
+      triage: [],
+    });
+    expect(JSON.stringify(status)).not.toContain(secretDir);
+    expect(JSON.stringify(status)).not.toContain('AbCdEf0123456789XyZ0123');
+    expect(status.changed).toEqual(['AGENTS.md']);
+    expect(status.counts).toEqual({ added: 0, changed: 1, removed: 0 });
+  });
 });

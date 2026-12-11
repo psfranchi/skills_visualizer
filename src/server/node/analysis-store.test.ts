@@ -15,18 +15,22 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MAX_RESULTS_BYTES } from '../../analysis/merge';
 import { type Packet, preparePacket } from '../../analysis/packet';
+import { MAX_NOTE_CHARS } from '../../analysis/schema';
 import { MemoryFileSource } from '../../core';
 import {
   acquireSubmitLock,
   loadShippedRubrics,
   MAX_STATE_FILE_BYTES,
+  MAX_TRIAGE_FILE_BYTES,
   readAcceptedFindings,
   readBaseline,
   readManifest,
   readPacketIndex,
   readTriage,
+  StateBusyError,
   type SubmitOptions,
   submitFindings,
+  TriageTooLargeError,
   updateTriage,
   writePacket,
 } from './analysis-store';
@@ -176,7 +180,7 @@ describe('submitFindings', () => {
 
   it('reads absent triage as empty and refuses to replace an unreadable one', async () => {
     expect(await readTriage(root)).toEqual({
-      state: 'ok',
+      state: 'absent',
       triage: { schemaVersion: 1, entries: [] },
     });
     await writePacket(root, await packetFor(AGENTS));
@@ -186,6 +190,52 @@ describe('submitFindings', () => {
       updateTriage(root, { findingId: 'a'.repeat(64), action: 'dismiss' }),
     ).rejects.toThrow(/unreadable/);
     expect(await readFile(path.join(state(), 'triage.json'), 'utf8')).toBe('{broken');
+  });
+
+  it('refuses a triage write that would outgrow the store (many long CJK notes); the file stays readable', async () => {
+    await writePacket(root, await packetFor(AGENTS));
+    const note = '漢'.repeat(MAX_NOTE_CHARS);
+    const at = '2026-12-11T10:00:00.000Z';
+    const entries = [];
+    let bytes = 60;
+    for (let i = 0; bytes < MAX_TRIAGE_FILE_BYTES - 4000; i++) {
+      const entry = { findingId: i.toString(16).padStart(64, '0'), state: 'open', note, at };
+      bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+      entries.push(entry);
+    }
+    entries.pop();
+    const file = path.join(state(), 'triage.json');
+    await writeFile(file, `${JSON.stringify({ schemaVersion: 1, entries })}\n`);
+    const before = await readFile(file, 'utf8');
+    await expect(
+      updateTriage(root, { findingId: 'f'.repeat(64), action: 'note', note }),
+    ).rejects.toBeInstanceOf(TriageTooLargeError);
+    expect(await readFile(file, 'utf8')).toBe(before);
+    expect((await readTriage(root)).state).toBe('ok');
+    // A write that still fits (a decision without a note) goes through.
+    await updateTriage(root, { findingId: 'f'.repeat(64), action: 'dismiss' });
+    const read = await readTriage(root);
+    expect(read.state === 'ok' && read.triage.entries.length).toBe(entries.length + 1);
+    expect(MAX_TRIAGE_FILE_BYTES).toBeLessThan(MAX_STATE_FILE_BYTES);
+  });
+
+  it('waits for the file lock another process holds, then gives up with StateBusyError', async () => {
+    await writePacket(root, await packetFor(AGENTS));
+    const lock = path.join(state(), '.triage.lock');
+    await writeFile(lock, 'other-process\n');
+    await expect(
+      updateTriage(root, { findingId: 'a'.repeat(64), action: 'accept' }, { lockWaitMs: 200 }),
+    ).rejects.toBeInstanceOf(StateBusyError);
+    const pending = updateTriage(
+      root,
+      { findingId: 'a'.repeat(64), action: 'accept' },
+      { lockWaitMs: 2000 },
+    );
+    setTimeout(() => void rm(lock, { force: true }), 100);
+    await pending;
+    const read = await readTriage(root);
+    expect(read.state === 'ok' && read.triage.entries.map((e) => e.state)).toEqual(['accepted']);
+    expect(await readdir(state())).not.toContain('.triage.lock');
   });
 
   it('serializes concurrent triage writes (no lost update)', async () => {

@@ -15,6 +15,9 @@ import {
   readAcceptedFindings,
   readManifest,
   readTriage,
+  StateBusyError,
+  TriageTooLargeError,
+  TriageUnreadableError,
   updateTriage,
 } from './analysis-store';
 import { LocalFileSource } from './local-file-source';
@@ -87,10 +90,18 @@ export async function createLocalServices(
     manifest: () => readManifest(realRoot),
     triage: async () => {
       const read = await readTriage(realRoot);
-      if (read.state !== 'ok') throw new Error('triage.json is unreadable');
+      if (read.state === 'unreadable') throw new Error('triage.json is unreadable');
       return read.triage.entries;
     },
-    updateTriage: async (request, liveIds) =>
-      (await updateTriage(realRoot, request, { liveIds })).entries,
+    updateTriage: async (request, liveIds) => {
+      try {
+        return { ok: true, entries: (await updateTriage(realRoot, request, { liveIds })).entries };
+      } catch (error) {
+        if (error instanceof TriageTooLargeError) return { ok: false, reason: 'too-large' };
+        if (error instanceof TriageUnreadableError) return { ok: false, reason: 'unreadable' };
+        if (error instanceof StateBusyError) return { ok: false, reason: 'busy' };
+        throw error;
+      }
+    },
   };
 }

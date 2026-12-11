@@ -533,7 +533,7 @@ describe('AI findings (H3, read-only)', () => {
 describe('triage and status (H4)', () => {
   const ID = '1'.repeat(64);
 
-  async function withTriage() {
+  async function withTriage(extra?: AcceptedFinding[]) {
     const fake = fakeServices(repoFiles(), 'local:repo');
     const graph = await scan(fake.source);
     const node = graph.nodes.find((n) => n.source && n.kind === 'instruction');
@@ -565,7 +565,8 @@ describe('triage and status (H4)', () => {
     };
     let entries: TriageEntry[] = [];
     const writes: TriageRequest[] = [];
-    fake.services.findings = async () => [finding];
+    let failure: 'too-large' | 'unreadable' | 'busy' | undefined;
+    fake.services.findings = async () => [finding, ...(extra ?? [])];
     fake.services.rubricRules = async () => [
       {
         ref: 'cross-client/unclear-or-dangling@1',
@@ -583,7 +584,8 @@ describe('triage and status (H4)', () => {
         request,
         '2026-12-11T11:00:00.000Z',
       ).entries;
-      return entries;
+      if (failure) return { ok: false, reason: failure };
+      return { ok: true, entries };
     };
     fake.services.manifest = async () => ({
       schemaVersion: 1,
@@ -599,7 +601,18 @@ describe('triage and status (H4)', () => {
       ],
       partsCovered: [0],
     });
-    return { app: createApp(fake.services), writes, node };
+    return {
+      app: createApp(fake.services),
+      writes,
+      node,
+      finding,
+      fail: (reason: typeof failure) => {
+        failure = reason;
+      },
+      setEntries: (next: TriageEntry[]) => {
+        entries = next;
+      },
+    };
   }
 
   it('POST /api/triage dismisses a served finding; GET /api/findings returns triage and cited rules', async () => {
@@ -639,6 +652,57 @@ describe('triage and status (H4)', () => {
     const big = { ...body, note: 'x'.repeat(20 * 1024) };
     expect((await send(app, 'POST', '/api/triage', big)).status).toBe(413);
     expect(writes).toEqual([]);
+  });
+
+  it('POST /api/triage refuses a stored finding that /api/findings does not serve', async () => {
+    const hidden = '3'.repeat(64);
+    const { app, writes, finding } = await withTriage([]);
+    const secretOnly: AcceptedFinding = {
+      ...finding,
+      id: hidden,
+      citations: finding.citations.map((c) => ({ ...c, path: '.env' })),
+    };
+    const { app: app2, writes: writes2 } = await withTriage([secretOnly]);
+    expect(
+      (await send(app, 'POST', '/api/triage', { findingId: hidden, action: 'dismiss' })).status,
+    ).toBe(404);
+    expect(
+      (await send(app2, 'POST', '/api/triage', { findingId: hidden, action: 'dismiss' })).status,
+    ).toBe(404);
+    expect([...writes, ...writes2]).toEqual([]);
+  });
+
+  it.each([
+    ['too-large', 413],
+    ['unreadable', 409],
+    ['busy', 409],
+  ] as const)('POST /api/triage maps a %s store to %i', async (reason, status) => {
+    const { app, fail } = await withTriage();
+    fail(reason);
+    expect(
+      (await send(app, 'POST', '/api/triage', { findingId: ID, action: 'accept' })).status,
+    ).toBe(status);
+  });
+
+  it('GET /api/findings and POST /api/triage redact notes and self-reported strings', async () => {
+    const token = 'ghp_SENTINELNOTASECRET0123456789abcdef';
+    const { app, setEntries, finding } = await withTriage();
+    finding.hosts = [`claude ${token}`];
+    finding.reports = [
+      {
+        host: 'claude',
+        model: `opus ${token}`,
+        runId: 'run-1',
+        at: finding.validatedAt,
+        selfReported: true,
+      },
+    ];
+    setEntries([{ findingId: ID, state: 'open', note: `token ${token}`, at: finding.validatedAt }]);
+    const text = await (await get(app, '/api/findings')).text();
+    expect(text).not.toContain(token);
+    expect(text).toContain('[redacted]');
+    const res = await send(app, 'POST', '/api/triage', { findingId: ID, action: 'accept' });
+    expect(await res.text()).not.toContain(token);
   });
 
   it('POST /api/triage answers 501 without a triage service', async () => {

@@ -2,7 +2,9 @@
 //
 // Entries are keyed by the stable finding id, so a dismissal survives re-runs while the id is
 // unchanged (an edited cited file gives a new id, and the new finding is shown again).
+import { redactText } from './redact-text';
 import {
+  type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
   MAX_LIST_ENTRIES,
   type Triage,
@@ -77,4 +79,25 @@ export function applyTriage(
 /** Triage entry per finding id. */
 export function triageById(entries: readonly TriageEntry[]): Map<string, TriageEntry> {
   return new Map(entries.map((e) => [e.findingId, e]));
+}
+
+/** Notes may hold anything the user typed: served with credential-looking values redacted. */
+export function redactTriage(entries: readonly TriageEntry[]): TriageEntry[] {
+  return entries.map((e) => (e.note === undefined ? e : { ...e, note: redactText(e.note).text }));
+}
+
+/** Self-declared host and model strings (free text from the run file), served redacted. */
+export function redactSelfReported(finding: AcceptedFinding): AcceptedFinding {
+  const clean = (value: string) => redactText(value).text;
+  return {
+    ...finding,
+    hosts: finding.hosts.map(clean),
+    ...(finding.reports && {
+      reports: finding.reports.map((r) => ({
+        ...r,
+        host: clean(r.host),
+        ...(r.model !== undefined && { model: clean(r.model) }),
+      })),
+    }),
+  };
 }

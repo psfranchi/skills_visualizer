@@ -21,7 +21,7 @@ import {
   TriageRequestSchema,
 } from '../analysis/schema';
 import { analysisStatus } from '../analysis/staleness';
-import { isStorableNote } from '../analysis/triage';
+import { isStorableNote, redactSelfReported, redactTriage } from '../analysis/triage';
 import {
   type AgentGraph,
   type FileSource,
@@ -96,13 +96,18 @@ export interface Services {
   /** User triage entries (H4); throws when the stored file is unreadable. */
   triage?(): Promise<TriageEntry[]>;
   /** Applies one triage action; `liveIds` = finding ids served now (kept first at the cap). */
-  updateTriage?(request: TriageRequest, liveIds: ReadonlySet<string>): Promise<TriageEntry[]>;
+  updateTriage?(request: TriageRequest, liveIds: ReadonlySet<string>): Promise<TriageWriteResult>;
 }
 
 const ALLOWED_HOSTNAMES = new Set(['127.0.0.1', 'localhost']);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ANNOTATIONS_ON = new Set(['1', 'on', 'true']);
 const MAX_BODY_BYTES = 1024 * 1024;
+/** A triage write: the new entries, or why nothing was written. */
+export type TriageWriteResult =
+  | { ok: true; entries: TriageEntry[] }
+  | { ok: false; reason: 'too-large' | 'unreadable' | 'busy' };
+
 /** `POST /api/triage`: one id, one action and a note of at most 2,000 characters. */
 const MAX_TRIAGE_BODY_BYTES = 16 * 1024;
 
@@ -279,9 +284,9 @@ function createApiApp(services: Services, authToken: string | undefined) {
       const rules = ((await services.rubricRules?.()) ?? []).filter((r) => cited.has(r.ref));
       const body: FindingsResponse = {
         schemaVersion: ANALYSIS_SCHEMA_VERSION,
-        findings,
+        findings: findings.map(redactSelfReported),
         badges: nodeBadges(findings, graph),
-        triage: await readTriageOrEmpty(services),
+        triage: redactTriage(await readTriageOrEmpty(services)),
         rules,
       };
       return c.json(body);
@@ -314,14 +319,22 @@ function createApiApp(services: Services, authToken: string | undefined) {
         if (request.note !== undefined && !isStorableNote(request.note)) {
           return error(c, 400, 'Invalid note');
         }
-        // Only findings the server would show can be triaged (ids are sha256, never paths).
-        const ids = new Set(((await services.findings?.()) ?? []).map((f) => f.id));
+        // Only findings `/api/findings` serves can be triaged (ids are sha256, never paths).
+        const graph = await services.graph();
+        const served = servedFindings(
+          (await services.findings?.()) ?? [],
+          graph,
+          await services.rubricVersions?.(),
+        );
+        const ids = new Set(served.map((f) => f.id));
         if (!ids.has(request.findingId)) return error(c, 404, 'Unknown finding');
-        try {
-          return c.json({ entries: await services.updateTriage(request, ids) });
-        } catch {
-          return error(c, 409, 'Triage store is unreadable');
+        const result = await services.updateTriage(request, ids);
+        if (result.ok) return c.json({ entries: redactTriage(result.entries) });
+        if (result.reason === 'too-large') {
+          return error(c, 413, 'Triage store is full; shorten or clear notes first');
         }
+        if (result.reason === 'busy') return error(c, 409, 'Triage store is busy; try again');
+        return error(c, 409, 'Triage store is unreadable');
       },
     )
     .post(

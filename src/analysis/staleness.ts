@@ -2,6 +2,7 @@
 // extends this module with rubric changes, `unanalyzed` coverage and the `status` CLI).
 // Pure: no node:* imports.
 import { type AgentGraph, isSecretBearingPath } from '../core';
+import { isCredentialShaped } from './analysis-graph';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
@@ -19,6 +20,11 @@ export const RERUN_COMMANDS = [
   'skills-visualizer analyze prepare --changed-only',
   'skills-visualizer analyze submit .skills-visualizer/findings/inbox/<runId>.json',
 ] as const;
+
+/** Paths never listed: secret-bearing files and paths the packet would alias as credential-like. */
+function hidden(path: string): boolean {
+  return isSecretBearingPath(path) || isCredentialShaped(path);
+}
 
 function capped(paths: string[]): string[] {
   return paths.sort().slice(0, MAX_LIST_ENTRIES);
@@ -65,12 +71,12 @@ export function analysisStatus(input: {
   const agentFiles = new Set<string>();
   for (const node of graph.nodes) {
     const source = node.source;
-    if (!source || isSecretBearingPath(source.path)) continue;
+    if (!source || hidden(source.path) || isCredentialShaped(node.id)) continue;
     if (!now.has(source.path)) now.set(source.path, source.contentHash);
     if (ANALYSED_KINDS.has(node.kind)) agentFiles.add(source.path);
   }
   const before = new Map(
-    manifest.files.filter((f) => !isSecretBearingPath(f.path)).map((f) => [f.path, f.contentHash]),
+    manifest.files.filter((f) => !hidden(f.path)).map((f) => [f.path, f.contentHash]),
   );
   const added: string[] = [];
   const changed: string[] = [];
