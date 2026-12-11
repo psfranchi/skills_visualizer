@@ -22,13 +22,18 @@ function plain(value: string): string {
   return toDisplayText(redactText(value).text);
 }
 
-/** One line of inert inline text: Markdown punctuation backslash-escaped, `<>&` as entities. */
+/** One line of inert inline text: Markdown punctuation (incl. `:` and `@`, so URLs and mentions do not link) backslash-escaped, `<>&` as entities. */
 function inline(value: string): string {
-  return plain(value)
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'))
-    .replace(/[\\`*_{}[\]()#+!|~-]/g, (c) => `\\${c}`);
+  return (
+    plain(value)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'))
+      .replace(/[\\`*_{}[\]()#+!|~:@-]/g, (c) => `\\${c}`)
+      // No autolinks: `www.` and a leading `1.` list marker stay literal.
+      .replace(/\bwww\./gi, (m) => `${m.slice(0, -1)}\\.`)
+      .replace(/^(\d+)([.)])/, '$1\\$2')
+  );
 }
 
 /** The longest run of backticks in `value`. */
@@ -45,7 +50,9 @@ function code(value: string): string {
 
 /** A fenced block whose fence is longer than any backtick run inside (text, not Markdown). */
 function fenced(value: string): string {
-  const text = plain(value).replace(/\r\n?/g, '\n').trim();
+  const text = plain(value)
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\n+|\n+$/g, '');
   const fence = '`'.repeat(Math.max(3, longestBackticks(text) + 1));
   return `${fence}text\n${text}\n${fence}`;
 }

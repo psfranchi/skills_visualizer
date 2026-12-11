@@ -725,7 +725,7 @@ describe('report command (H7)', () => {
   it('exits 2 on usage errors', async () => {
     expect((await report(['a', 'b'])).code).toBe(2);
     expect((await report(['--verbose'])).code).toBe(2);
-    expect((await report(['a', 'b'])).err).toContain('skills-visualizer report [dir] [--json]');
+    expect((await report(['a', 'b'])).err).toContain('skills-visualizer report [dir]');
   });
 
   it('writes an empty report and exits 3 before any analysis', async () => {
@@ -745,20 +745,21 @@ describe('report command (H7)', () => {
 
   it('exits 0 after a full analysis, lists the findings and hosts; exits 3 once a cited file changed', async () => {
     await seedFindings(repo);
-    const fresh = await report(['--json']);
+    const fresh = await report();
     expect(fresh.code).toBe(0);
     const summary = JSON.parse(fresh.out);
     expect(summary).toMatchObject({ total: 5, current: 5, stale: 0, hosts: ['claude', 'codex'] });
     const text = await readFile(path.join(repo, '.skills-visualizer', 'report.md'), 'utf8');
     expect(text).toContain('2 hosts (self-reported): claude, codex');
     expect(text).not.toContain(repo);
+    // Writing the report never makes the analysis stale.
+    expect(await run(['status'], captureIo(repo).io)).toBe(0);
 
     await appendFile(path.join(repo, STALE_PATH), '\nAlso document every endpoint.\n');
     const stale = await report();
     expect(stale.code).toBe(3);
     expect(JSON.parse(stale.out)).toMatchObject({ stale: expect.any(Number) });
     expect(JSON.parse(stale.out).stale).toBeGreaterThan(0);
-    // Writing the report never makes the repo stale by itself.
     expect(await readFile(path.join(repo, '.skills-visualizer', 'report.md'), 'utf8')).toContain(
       'STALE',
     );

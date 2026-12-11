@@ -76,7 +76,7 @@ pnpm exec tsx src/cli/main.ts status [dir] [--json]
 
 # Report (H7): Markdown of the findings (dismissed hidden, stale marked) at <dir>/.skills-visualizer/report.md;
 # stdout is a JSON summary. Exit 0 up to date, 3 otherwise (the report is written either way)
-pnpm exec tsx src/cli/main.ts report [dir] [--json]
+pnpm exec tsx src/cli/main.ts report [dir]
 
 # View (H7): serve the built UI (run `pnpm build` first) in the foreground; the URL goes to stderr
 pnpm exec tsx src/cli/main.ts view [dir] [--port <n>] [--annotations on|off]

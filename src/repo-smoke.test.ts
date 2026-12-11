@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { AgentGraphSchema } from './core';
@@ -5,6 +7,27 @@ import { scan } from './scanner';
 import { LocalFileSource } from './server/node/local-file-source';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+describe('skills-visualizer skill', () => {
+  const skill = readFileSync(
+    path.join(REPO_ROOT, '.agents/skills/skills-visualizer/SKILL.md'),
+    'utf8',
+  );
+  const step8 = skill.slice(skill.indexOf('8. `SV view'));
+
+  it('starts the viewer in the background and names the dist/web precondition', () => {
+    expect(step8).toMatch(/in the background/);
+    expect(step8).toContain('dist/web');
+    expect(step8).toContain('pnpm build');
+    expect(skill).toMatch(/allowed:.*`pnpm build`/);
+  });
+
+  it('uses <dir> paths for submit', () => {
+    expect(skill).toContain(
+      'SV analyze submit <dir>/.skills-visualizer/findings/inbox/<runId>.json <dir>',
+    );
+  });
+});
 
 describe('smoke: scanning this repository', async () => {
   const graph = AgentGraphSchema.parse(await scan(await LocalFileSource.open(REPO_ROOT)));

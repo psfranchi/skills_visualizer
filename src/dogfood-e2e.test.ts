@@ -42,7 +42,9 @@ describe('H7 fake-host dogfood loop on conflicts-basic', () => {
 
   it('runs the whole loop and shows cross-host agreement, then marks edits stale', async () => {
     // 1. Nothing analysed yet.
-    expect((await sv('status', '--json')).code).toBe(3);
+    const never = await sv('status', '--json');
+    expect(never.code).toBe(3);
+    expect(JSON.parse(never.out)).toMatchObject({ state: 'never' });
 
     // 2. Prepare, read the index like a host would.
     expect((await sv('analyze', 'prepare')).code).toBe(0);
@@ -88,6 +90,8 @@ describe('H7 fake-host dogfood loop on conflicts-basic', () => {
     );
     expect(text).not.toContain('SENTINEL-NOT-A-SECRET');
     expect(text).not.toContain(repo);
+    // Writing the report leaves the analysis fresh.
+    expect((await sv('status', '--json')).code).toBe(0);
 
     // 7. Edit a cited file: status and report go stale, the finding is marked.
     await appendFile(path.join(repo, STALE_PATH), '\nAlso document every endpoint.\n');

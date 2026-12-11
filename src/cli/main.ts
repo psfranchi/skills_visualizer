@@ -72,7 +72,7 @@ const USAGE = `Usage:
   skills-visualizer analyze submit <file|-> [dir]
   skills-visualizer context [dir] --client <claude|codex|cursor> [--at <repo-relative path>]
   skills-visualizer status [dir] [--json]   (exit 0 up to date, 3 stale / unanalysed / never)
-  skills-visualizer report [dir] [--json]   (writes .skills-visualizer/report.md; exit 0 up to date, 3 otherwise)
+  skills-visualizer report [dir]   (writes .skills-visualizer/report.md; exit 0 up to date, 3 otherwise)
   skills-visualizer view [dir] [--port <n>] [--annotations on|off]
   skills-visualizer rubrics list [dir] [--json]
   skills-visualizer rubrics show <id> [dir] [--json]`;

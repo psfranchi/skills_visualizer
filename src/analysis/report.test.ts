@@ -99,7 +99,8 @@ describe('renderReport', () => {
       finding({
         id: 'a'.repeat(64),
         title: '<img src=x onerror=alert(1)> [click](javascript:alert(1)) **bold**',
-        rationale: '# heading\n<script>alert(1)</script>',
+        rationale:
+          '# heading\n<script>alert(1)</script> see https://evil.example/x www.evil.example ping @user\n1. step',
         hosts: ['<b>evil</b>'],
       }),
     ]);
@@ -107,6 +108,10 @@ describe('renderReport', () => {
     expect(out).not.toContain('](javascript');
     expect(out).not.toMatch(/^# heading/m);
     expect(out).toContain('&lt;img');
+    expect(out).not.toMatch(/https?:/);
+    expect(out).not.toMatch(/www\./);
+    expect(out).not.toMatch(/(?<!\\)@user/);
+    expect(out).toContain('https\\://evil');
   });
 
   it('fences quotes longer than any backtick run inside', () => {
