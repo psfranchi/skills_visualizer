@@ -227,10 +227,12 @@ describe('analyze prepare command', () => {
     const index = PacketIndexSchema.parse(
       JSON.parse(await readFile(path.join(state, 'packet', 'index.json'), 'utf8')),
     );
-    // A legacy plain `results/` directory counts as the live results generation.
-    await mkdir(path.join(state, 'results'), { mode: 0o700 });
+    // A results generation as `analyze submit` publishes it (link → results-gen-<uuid>).
+    const generation = 'results-gen-00000000-0000-4000-8000-000000000000';
+    await mkdir(path.join(state, generation), { mode: 0o700 });
+    await symlink(generation, path.join(state, 'results'));
     await writeFile(
-      path.join(state, 'results', 'manifest.json'),
+      path.join(state, generation, 'manifest.json'),
       JSON.stringify({
         schemaVersion: 1,
         toolVersion: TOOL_VERSION,
@@ -239,13 +241,16 @@ describe('analyze prepare command', () => {
         runIds: ['run-1'],
         rubrics: index.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
         configHash: '0'.repeat(64),
+        coverageVersion: 2,
         files: index.inventory.map((e) => ({
           path: e.path,
           contentHash: e.contentHash,
           inclusion: e.inclusion,
+          covered: true,
         })),
         partsCovered: [0, 1],
       }),
+      { mode: 0o600 },
     );
     const unchanged = captureIo(repo);
     expect(await run(['analyze', 'prepare', '--changed-only'], unchanged.io)).toBe(0);
@@ -258,7 +263,8 @@ describe('analyze prepare command', () => {
       'index.json',
       'part-000.md',
     ]);
-    await rm(path.join(state, 'results'), { recursive: true });
+    await rm(path.join(state, 'results'));
+    await rm(path.join(state, generation), { recursive: true });
   });
 
   it('refuses a symlinked state directory and reports usage errors', async () => {

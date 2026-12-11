@@ -10,7 +10,7 @@ import {
   SnapshotSource,
 } from '../analysis/packet';
 import { CLIENTS, type Client, MAX_LIST_ENTRIES, type StatusResponse } from '../analysis/schema';
-import { analysisStatus, statusSummary } from '../analysis/staleness';
+import { analysisStatus, statusSummary, unpackedNewFiles } from '../analysis/staleness';
 import { toDisplayText } from '../analysis/text-safety';
 import { MAX_SUBMIT_BYTES } from '../analysis/validate';
 import { TOOL_VERSION } from '../analysis/version';
@@ -410,7 +410,9 @@ export function formatStatus(status: StatusResponse): string {
   const head =
     status.state === 'never'
       ? 'never analysed'
-      : `${status.upToDate ? 'up to date' : status.state} (analysed ${status.analyzedAt}, ${status.runs} run${status.runs === 1 ? '' : 's'})`;
+      : status.state === 'unreadable'
+        ? 'stored analysis unreadable'
+        : `${status.upToDate ? 'up to date' : status.state} (analysed ${status.analyzedAt}, ${status.runs} run${status.runs === 1 ? '' : 's'})`;
   lines.push(`skills-visualizer status: ${head}`);
   lines.push(statusSummary(status));
   const section = (label: string, paths: readonly string[], total: number) => {
@@ -485,7 +487,8 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
   }
   const root = path.resolve(io.cwd, parsed.dir);
   try {
-    const graph = await scan(await LocalFileSource.open(root));
+    const source = await LocalFileSource.open(root);
+    const graph = await scan(source);
     // Manifest and findings from one results generation; corrupt results are an error (exit 1),
     // not "never analysed", so a hook or CI step that only warns on exit 3 still fails.
     const results = await readResults(root);
@@ -512,6 +515,7 @@ async function runStatus(args: readonly string[], io: CliIo): Promise<number> {
       ),
       triage: triage.state === 'unreadable' ? [] : triage.triage.entries,
       rubrics,
+      unpacked: await unpackedNewFiles(graph, manifest, (p) => source.read(p as RepoPath)),
     });
     io.stdout(parsed.json ? `${terminalJson(status)}\n` : formatStatus(status));
     return status.upToDate ? 0 : STATUS_EXIT_STALE;
