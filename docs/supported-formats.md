@@ -93,4 +93,6 @@ Secret-bearing paths are never read or listed (an `@import` of one becomes a not
 
 ## Not read (all engines)
 
+Secret-bearing files (one denylist, `src/core/secret-paths.ts`: `.env*`, keys and certificates, `credentials*`, `.claude/settings*.json`, `.claude/.credentials.json`, `.codex/config.toml`, `.codex/auth.json`, `.gemini/settings.json`, `.gemini/oauth_creds.json`, …) are denied before any read: the scanner may show a linked one as a node, but never reads or hashes it, and no route serves it.
+
 User-level config (`~/.cursor`, `~/.claude`, `~/.codex`), hooks, commands, `.gitignore` (fixed ignore list: `node_modules`, `.git`, `dist`, `build`, `coverage`, `.next`, `.venv`, `vendor`, `.agentic` — agentic_base installer state such as `.agentic/backup/`).

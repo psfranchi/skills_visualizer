@@ -59,6 +59,8 @@ function repoFiles(): Map<string, Uint8Array | string> {
   files.set('.mcp.json', leakyMcpJson());
   files.set('.claude/settings.local.json', `{"env":{"TOKEN":"${LEAK_MARKER}-claude"}}`);
   files.set('.claude/settings.json', `{"env":{"TOKEN":"${LEAK_MARKER}-claude-settings"}}`);
+  files.set('.claude/.credentials.json', `{"token":"${LEAK_MARKER}-claude-credentials"}`);
+  files.set('.codex/auth.json', `{"token":"${LEAK_MARKER}-codex-auth"}`);
   files.set('docs/id_conventions.md', '# ID conventions\n');
   files.set('docs/inferred-only.md', `token: ${LEAK_MARKER}-inferred\n`);
   files.set(
@@ -68,6 +70,7 @@ function repoFiles(): Map<string, Uint8Array | string> {
       'See [env](.env) and [mcp](.cursor/mcp.json) and [root mcp](.mcp.json).',
       'Also [claude](.claude/settings.local.json) and [claude settings](.claude/settings.json) and [ids](docs/id_conventions.md).',
       'Maybe `docs/inferred-only.md` too.',
+      'And [creds](.claude/.credentials.json) and [auth](.codex/auth.json).',
       '',
     ].join('\n'),
   );
@@ -174,6 +177,8 @@ describe('API routes', () => {
   it.each([
     ['.claude/settings.local.json', 403],
     ['.claude/settings.json', 403],
+    ['.claude/.credentials.json', 403],
+    ['.codex/auth.json', 403],
     ['docs/inferred-only.md', 404],
   ])('GET /api/file?path=%s → %i (secret config / inferred-only)', async (path, status) => {
     const res = await get(app, `/api/file?path=${encodeURIComponent(path)}`);
@@ -213,13 +218,14 @@ describe('API routes', () => {
 
   it('GET /api/context never reads or lists a secret-bearing @import', async () => {
     const files = repoFiles();
-    files.set('CLAUDE.md', '# Claude\n\n@.env\n@.claude/settings.local.json\n@AGENTS.md\n');
+    files.set(
+      'CLAUDE.md',
+      '# Claude\n\n@.env\n@.claude/settings.local.json\n@.claude/.credentials.json\n@AGENTS.md\n',
+    );
     const fake = fakeServices(files, 'local:repo');
     const reads: string[] = [];
     const source = fake.services.source();
-    // The scan itself hashes linked files (existing behaviour); count only the context reads.
-    const graph = await scan(source);
-    fake.services.graph = async () => graph;
+    // Cold route: the graph is scanned inside the request, so every read is recorded.
     const read = source.read.bind(source);
     source.read = async (path) => {
       reads.push(path);
@@ -303,7 +309,9 @@ describe('API routes', () => {
     for (const path of paths) {
       responses.push(await get(app, `/api/file?path=${encodeURIComponent(path)}`));
     }
-    expect(paths.has('.env')).toBe(true);
+    // The linked .env is a node, but the scanner never read it: no source, no hash.
+    expect(graph.nodes.some((n) => n.attributes.path === '.env' && !n.source)).toBe(true);
+    expect(paths.has('.env')).toBe(false);
     for (const res of responses) expect(await res.text()).not.toContain(LEAK_MARKER);
   });
 });

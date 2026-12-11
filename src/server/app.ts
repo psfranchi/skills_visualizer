@@ -221,9 +221,10 @@ function createApiApp(services: Services, authToken: string | undefined) {
       } catch {
         return error(c, 400, 'Invalid path');
       }
+      // Deny first: secret-bearing files are never scanned (no hash, no source) nor served.
+      if (isSecretBearingPath(path)) return error(c, 403, 'File may contain secrets');
       const known = servablePaths(await services.graph()).get(path);
       if (!known) return error(c, 404, 'Not a graph file');
-      if (isSecretBearingPath(path)) return error(c, 403, 'File may contain secrets');
       const file = await services.file(path);
       if (!file) return error(c, 404, 'File not readable');
       const body: FileResponse = {

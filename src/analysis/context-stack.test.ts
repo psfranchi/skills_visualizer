@@ -109,12 +109,14 @@ describe('effectiveContext — Claude @imports (unverified)', () => {
   it('follows imports in reading order, relative to the importing file, once each', async () => {
     const source = memory({
       'CLAUDE.md':
-        '# Notes\n\n@AGENTS.md\n@docs/a.md\n@missing.md\n@.env.local\n\n`@docs/code.md`\n',
+        '# Notes\n\n@AGENTS.md\n@docs/a.md\n@missing.md\n@.env.local\n@.claude/.credentials.json\n@.codex/auth.json\n\n`@docs/code.md`\n',
       'AGENTS.md': '# Agents\n',
       'docs/a.md': 'See @b.md and @../CLAUDE.md.\n',
       'docs/b.md': 'Leaf.\n',
       'docs/code.md': 'Only named in code.\n',
       '.env.local': 'TOKEN=SENTINEL-NOT-A-SECRET-env\n',
+      '.claude/.credentials.json': '{"t":"SENTINEL-NOT-A-SECRET-claude"}\n',
+      '.codex/auth.json': '{"t":"SENTINEL-NOT-A-SECRET-codex"}\n',
     });
     const response = await stackOf(source, 'claude');
     expect(summary(response)).toEqual([
@@ -128,6 +130,8 @@ describe('effectiveContext — Claude @imports (unverified)', () => {
     expect(response.notes.some((n) => n.includes('@missing.md'))).toBe(true);
     expect(response.notes.some((n) => n.includes('secret-bearing'))).toBe(true);
     expect(JSON.stringify(response)).not.toContain('.env.local');
+    expect(JSON.stringify(response)).not.toContain('credentials');
+    expect(JSON.stringify(response)).not.toContain('auth.json');
     expect(JSON.stringify(response)).not.toContain('SENTINEL-NOT-A-SECRET');
   });
 

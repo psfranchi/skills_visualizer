@@ -236,8 +236,12 @@ describe('preparePacket', () => {
 
   it('never asks the source for a secret-bearing path', async () => {
     const inner = new MemoryFileSource({
-      'AGENTS.md': 'See [env](.env), [creds](credentials.json) and [cfg](.claude/settings.json).\n',
+      'AGENTS.md':
+        'See [env](.env), [creds](credentials.json) and [cfg](.claude/settings.json).\n' +
+        'Also [claude](.claude/.credentials.json) and [codex](.codex/auth.json).\n',
       '.env': 'API_TOKEN=x\n',
+      '.claude/.credentials.json': '{"t":"SENTINEL-NOT-A-SECRET-claude"}\n',
+      '.codex/auth.json': '{"t":"SENTINEL-NOT-A-SECRET-codex"}\n',
       'credentials.json': '{}\n',
       '.claude/settings.json': '{}\n',
     });
@@ -248,7 +252,9 @@ describe('preparePacket', () => {
       list: () => inner.list(),
       read: async (path: RepoPath) => {
         requested.push(path);
-        if (/\.env$|credentials|settings\.json$/.test(path)) throw new Error(`read ${path}`);
+        if (/\.env$|credentials|settings\.json$|auth\.json$/.test(path)) {
+          throw new Error(`read ${path}`);
+        }
         return inner.read(path);
       },
     };
@@ -257,6 +263,16 @@ describe('preparePacket', () => {
     const env = packet.index.inventory.find((e) => e.path === '.env');
     expect(env).toMatchObject({ inclusion: 'omitted', flags: ['secret-bearing'] });
     expect(env?.contentHash).toBe('0'.repeat(64));
+    for (const path of ['.claude/.credentials.json', '.codex/auth.json']) {
+      expect(packet.index.inventory.find((e) => e.path === path)).toMatchObject({
+        inclusion: 'omitted',
+        flags: ['secret-bearing'],
+        contentHash: '0'.repeat(64),
+        bytes: 0,
+      });
+    }
+    const all = JSON.stringify([packet.index, packet.parts, packet.graph]);
+    expect(all).not.toContain('SENTINEL-NOT-A-SECRET');
   });
 
   it('uses one byte snapshot for graph, hashes, packetId, and packed text', async () => {
