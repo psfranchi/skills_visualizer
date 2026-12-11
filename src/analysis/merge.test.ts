@@ -500,7 +500,16 @@ describe('re-report after a rubric hash change (H6 R1)', () => {
       { title: 'codex wording under the edited rule' },
       'codex',
     );
-    const merged = mergeFindings(stored, [{ ...codex, rubricHashes: edited }], packet.index);
+    // The current packet carries the edited bytes of the cited rubric.
+    const editedIndex = {
+      ...packet.index,
+      rubrics: packet.index.rubrics.map((r) =>
+        edited.some((h) => h.id === r.id && h.version === r.version)
+          ? { ...r, hash: 'e'.repeat(64) }
+          : r,
+      ),
+    };
+    const merged = mergeFindings(stored, [{ ...codex, rubricHashes: edited }], editedIndex);
     expect(merged).toMatchObject({ updated: 1 });
     expect(merged.findings[0]).toMatchObject({
       title: 'codex wording under the edited rule',
@@ -528,6 +537,31 @@ describe('re-report after a rubric hash change (H6 R1)', () => {
       title: legacy.title,
       hosts: ['claude', 'codex'],
       runIds: [...legacy.runIds, ...codex.runIds],
+      rubricHashes: codex.rubricHashes,
+    });
+  });
+
+  it('keeps the merge when the reports cite different sets of unchanged rubrics (H6 R2)', async () => {
+    const claude = await npm();
+    const cited = claude.rubricHashes ?? [];
+    expect(cited.length).toBeGreaterThan(0);
+    // The stored finding also cites a rubric this packet does not carry; the re-report does not.
+    const stored = mergeFindings([], [claude], packet.index).findings.map((f) => ({
+      ...f,
+      rubricHashes: [...cited, { id: 'other-rubric', version: 1, hash: 'f'.repeat(64) }],
+    }));
+    const codex = await accept(
+      [
+        ['CLAUDE.md', 'Always use npm.', 'a'],
+        ['AGENTS.md', 'Never use npm.', 'b'],
+      ],
+      { title: 'codex wording' },
+      'codex',
+    );
+    const merged = mergeFindings(stored, [codex], packet.index);
+    expect(merged.findings[0]).toMatchObject({
+      title: claude.title,
+      hosts: ['claude', 'codex'],
       rubricHashes: codex.rubricHashes,
     });
   });
