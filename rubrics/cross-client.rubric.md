@@ -2,7 +2,7 @@
 schemaVersion: 1
 id: cross-client
 client: cross-client
-version: 1
+version: 2
 verifiedAt: 2026-10-15
 sources:
   - title: Claude Code CLAUDE.md docs
@@ -15,9 +15,9 @@ sources:
     url: https://agentskills.io/specification
 ---
 
-# Cross-client rubric (minimal, H2)
+# Cross-client rubric
 
-Shipped with Skills Visualizer so the analysis loop works end to end. H6 completes per-client coverage. Loading facts below are the ones recorded in `docs/supported-formats.md` (verified 2026-10-15); do not assume other loading behaviour.
+Questions that involve more than one client. Per-client loading facts live in the `claude`, `cursor`, `codex` and `agentskills` rubrics. Loading facts below are the ones recorded in `docs/supported-formats.md` (verified 2026-10-15); do not assume other loading behaviour.
 
 ## contradictory-directives
 
@@ -58,3 +58,19 @@ Shipped with Skills Visualizer so the analysis loop works end to end. H6 complet
 - **Source:** https://agentskills.io/specification
 - **Check:** A directive whose trigger is unclear (kind `unclear-activation`) or that relies on a file, tool or command that the packet shows does not exist (kind `dangling-intent`). Quote the directive.
 - **Severity hint:** `info`.
+
+## same-file-different-scoping
+
+- **Applies to:** files that more than one client reads: `AGENTS.md` (Cursor, Codex) and skills under `.agents/skills/` (Cursor, Codex).
+- **Statement:** Cursor combines nested `AGENTS.md` files and lets the more specific one win; Codex reads one file per directory from the root down and stops at a size cap. The same file can therefore reach the two clients with different scope.
+- **Source:** https://learn.chatgpt.com/docs/agent-configuration/agents-md
+- **Check:** Guidance in a shared file only works under one client's scoping (for example, it relies on a nested file winning, or sits past the Codex size cap). Quote the guidance. Kind `client-divergence`; list the clients that get a different result.
+- **Severity hint:** `warning`; `info` when the effect is minor.
+
+## claude-md-agents-md-duplication
+
+- **Applies to:** `CLAUDE.md` and `AGENTS.md` at the same or overlapping scopes.
+- **Statement:** Claude Code reads `CLAUDE.md`; Cursor and Codex read `AGENTS.md`. Projects that keep both often copy text between them, and copies drift when only one is edited.
+- **Source:** https://code.claude.com/docs/en/claude-md
+- **Check:** A section of `CLAUDE.md` copies `AGENTS.md` (or the reverse), whole or in part. Quote one representative line from each. Kind `duplicate`; skip pairs the deterministic `duplicate-instruction` and `near-duplicate-instruction` diagnostics already report unless the copies now differ.
+- **Severity hint:** `info`; `warning` when the copies already differ.

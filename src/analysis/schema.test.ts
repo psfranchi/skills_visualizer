@@ -79,7 +79,7 @@ const finding: FindingIn = {
   title: 'npm vs pnpm',
   rationale: 'CLAUDE.md says always npm; AGENTS.md says never npm.',
   clients: ['claude', 'codex'],
-  rubricRefs: ['cross-client/contradictory-directives@1'],
+  rubricRefs: ['cross-client/contradictory-directives@2'],
   pairId: 'p001',
   citations: [
     { path: 'CLAUDE.md', contentHash: HASH_A, quote: 'always use npm', lineHint: 3, role: 'a' },
@@ -193,7 +193,7 @@ describe('analysis schemas reject invalid input', () => {
     ['malformed rubric ref', withFinding({ rubricRefs: ['memory hierarchy'] })],
     [
       'more than 16 rubric refs',
-      withFinding({ rubricRefs: Array(17).fill('cross-client/contradictory-directives@1') }),
+      withFinding({ rubricRefs: Array(17).fill('cross-client/contradictory-directives@2') }),
     ],
     ['rubric namespace as client', withFinding({ clients: ['agentskills'] as never })],
     [

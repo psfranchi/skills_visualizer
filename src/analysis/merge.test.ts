@@ -57,7 +57,7 @@ async function accept(
           title: 't',
           rationale: 'r',
           clients: ['claude'],
-          rubricRefs: ['cross-client/contradictory-directives@1'],
+          rubricRefs: ['cross-client/contradictory-directives@2'],
           citations: citations.map(([path, quote, role]) => ({
             path,
             contentHash: hash(path),
@@ -424,11 +424,10 @@ describe('H5 review: coverage and rubric hashes', () => {
 
   it('migrates a pre-H5 finding: stamped with the replaced manifest rubrics, so a later edit stays stale-rubric', async () => {
     const { rubricHashes: _h, ...legacy } = await npm();
-    const analysedUnder = packet.index.rubrics.map(({ id, version, hash }) => ({
-      id,
-      version,
-      hash,
-    }));
+    // The finding cites cross-client rules only, so only that rubric is stamped.
+    const analysedUnder = packet.index.rubrics
+      .filter((r) => r.id === 'cross-client')
+      .map(({ id, version, hash }) => ({ id, version, hash }));
     const edited = {
       ...packet.index,
       packetId: 'e'.repeat(64),
@@ -452,7 +451,9 @@ describe('H5 review: coverage and rubric hashes', () => {
   it('an unreported finding stays stale-rubric after a submit under an edited rubric', async () => {
     const finding = await npm();
     expect(finding.rubricHashes).toEqual(
-      packet.index.rubrics.map(({ id, version, hash }) => ({ id, version, hash })),
+      packet.index.rubrics
+        .filter((r) => r.id === 'cross-client')
+        .map(({ id, version, hash }) => ({ id, version, hash })),
     );
     // Same version, other bytes: the new packet (and the new manifest) use the edited rubric.
     const edited = {

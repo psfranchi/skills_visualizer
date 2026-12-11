@@ -43,7 +43,7 @@ const FILES: Record<string, string> = {
 let rubrics: LoadedRubric[] = [];
 let packet: Packet;
 let source: MemoryFileSource;
-const RULE = 'cross-client/contradictory-directives@1';
+const RULE = 'cross-client/contradictory-directives@2';
 
 beforeAll(async () => {
   rubrics = await loadShippedRubrics();
@@ -298,10 +298,10 @@ const PER_FINDING: [
   ['unsafe-text', () => finding({ title: 'lone \uD800 surrogate' })],
   ['invalid-finding', () => finding({ citations: [cite('CLAUDE.md', '\uDC00Always')] })],
   ['unknown-pair', () => finding({ pairId: 'p-0000000000000000' })],
-  ['unknown-rubric-ref', () => finding({ rubricRefs: ['cross-client/no-such-rule@1'] })],
+  ['unknown-rubric-ref', () => finding({ rubricRefs: ['cross-client/no-such-rule@2'] })],
   [
     'unknown-rubric-ref',
-    () => finding({ rubricRefs: ['cross-client/contradictory-directives@2'] }),
+    () => finding({ rubricRefs: ['cross-client/contradictory-directives@3'] }),
   ],
   ['unknown-rubric-ref', () => finding({ rubricRefs: ['claude/memory-hierarchy@1'] })],
   [

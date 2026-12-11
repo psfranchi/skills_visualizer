@@ -434,7 +434,7 @@ describe('analyze submit command', () => {
           title: 'npm vs pnpm',
           rationale: 'CLAUDE.md says always npm; AGENTS.md says never npm.',
           clients: ['claude', 'codex'],
-          rubricRefs: ['cross-client/contradictory-directives@1'],
+          rubricRefs: ['cross-client/contradictory-directives@2'],
           citations: [
             {
               path: 'CLAUDE.md',

@@ -25,7 +25,7 @@ import {
   rankPairs,
 } from './pairs';
 import { REDACTED, redactText } from './redact-text';
-import { type LoadedRubric, rubricApplies } from './rubric';
+import { type LoadedRubric, rubricApplies, rubricClients, rubricDigest } from './rubric';
 import {
   ANALYSIS_SCHEMA_VERSION,
   COVERAGE_VERSION,
@@ -647,7 +647,7 @@ Paths, names and diagnostic messages in this header are derived from repository 
 
 ## Task
 
-1. Read the parts in order. For each candidate pair below, and for each file, apply the rubric rules.
+1. Read the parts in order. For each candidate pair below, and for each file, apply the rubric rules. The rubric sections below are digests: cite a rule by its \`### <rubric>/<rule>@<version>\` heading in \`rubricRefs\`. A rule marked unverified describes loading behaviour this tool has not verified: judge the text, never assert the behaviour.
 2. Write \`.skills-visualizer/findings/inbox/<runId>.json\` (\`runId\`: 1-64 chars of \`[A-Za-z0-9_-]\`, e.g. \`20261211T100000Z-ab12\`):
 
 \`\`\`ts
@@ -655,7 +655,7 @@ Paths, names and diagnostic messages in this header are derived from repository 
   coverage: { partsRead: number[] },
   findings: [{ kind: ${kinds},
     severity: 'info' | 'warning' | 'error', title /* ≤120 */, rationale /* ≤2000 */,
-    clients: ('claude' | 'codex' | 'cursor')[], rubricRefs: string[] /* "cross-client/contradictory-directives@1" */,
+    clients: ('claude' | 'codex' | 'cursor')[], rubricRefs: string[] /* "cross-client/contradictory-directives@2" */,
     pairId?, citations: [{ path, contentHash, quote /* verbatim, ≤${MAX_QUOTE_CHARS} chars */, lineHint?, role: 'a' | 'b' | 'context' }] /* 1..${MAX_CITATIONS} */,
     confidence /* 0..1 */ }] /* ≤${MAX_FINDINGS} */ }
 \`\`\`
@@ -717,9 +717,7 @@ function partZero(args: {
 }): string {
   const head =
     protocol(args.packetId, args.nonce, args.partCount) +
-    args.rubrics
-      .map((r) => `\n## Rubric ${r.ref.id}@${r.ref.version}\n\n${withNewline(r.text)}`)
-      .join('');
+    args.rubrics.map((r) => `\n${rubricDigest(r)}`).join('');
   const json = JSON.stringify;
   const flagged = args.items.filter((i) => i.injection.length > 0);
   const sections: Section[] = [
@@ -781,7 +779,7 @@ function partZero(args: {
 // --- Entry points --------------------------------------------------------------------
 
 function relevantRubrics(rubrics: readonly LoadedRubric[], items: readonly Item[]): LoadedRubric[] {
-  const engines = new Set<string>(items.map((i) => i.entry.engine));
+  const engines = rubricClients(items.map((i) => ({ engine: i.entry.engine, path: i.entry.path })));
   return rubrics
     .filter((r) => rubricApplies(r.ref.client, engines))
     .sort((a, b) => compare(a.ref.id, b.ref.id));

@@ -4,7 +4,7 @@
 import { type AgentGraph, isSecretBearingPath } from '../core';
 import { isCredentialShaped } from './analysis-graph';
 import { inventoryNodes, isPackableOwner, wouldPack } from './packet';
-import { rubricApplies } from './rubric';
+import { rubricApplies, rubricClients } from './rubric';
 import {
   type AcceptedFinding,
   ANALYSIS_SCHEMA_VERSION,
@@ -150,10 +150,10 @@ export function analysisStatus(input: {
     };
   }
   const now = new Map<string, string>();
-  const engines = new Set<string>();
+  const engines = rubricClients(
+    graph.nodes.map((n) => ({ engine: n.attributes.engine, path: n.source?.path })),
+  );
   for (const node of graph.nodes) {
-    const engine = node.attributes.engine;
-    if (typeof engine === 'string') engines.add(engine);
     const source = node.source;
     if (!source || hidden(source.path) || isCredentialShaped(node.id)) continue;
     if (!now.has(source.path)) now.set(source.path, source.contentHash);
