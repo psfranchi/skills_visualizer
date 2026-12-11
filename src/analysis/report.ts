@@ -22,18 +22,31 @@ function plain(value: string): string {
   return toDisplayText(redactText(value).text);
 }
 
-/** One line of inert inline text: Markdown punctuation (incl. `:` and `@`, so URLs and mentions do not link) backslash-escaped, `<>&` as entities. */
-function inline(value: string): string {
+/** Escapes one run of text that holds no `@mention`: Markdown punctuation, `<>&`, autolink triggers. */
+function escapeRun(value: string): string {
   return (
-    plain(value)
-      .replace(/\s+/g, ' ')
-      .trim()
+    value
       .replace(/[&<>]/g, (c) => (c === '&' ? '&amp;' : c === '<' ? '&lt;' : '&gt;'))
       .replace(/[\\`*_{}[\]()#+!|~:@-]/g, (c) => `\\${c}`)
-      // No autolinks: `www.` and a leading `1.` list marker stay literal.
-      .replace(/\bwww\./gi, (m) => `${m.slice(0, -1)}\\.`)
-      .replace(/^(\d+)([.)])/, '$1\\$2')
+      // No `www.` autolink (also after `_` or `~`, which `\b` would miss).
+      .replace(/(?<![A-Za-z0-9])www\./gi, (m) => `${m.slice(0, -1)}\\.`)
   );
+}
+
+/**
+ * One line of inert inline text: Markdown punctuation (incl. `:`, so URLs do not link) is
+ * backslash-escaped, `<>&` become entities, a leading `1.` stays literal. `@name` goes into a
+ * code span: GitHub links mentions after rendering, so a backslash would not stop them, and
+ * zero-width characters are rejected by the text-safety guards.
+ */
+function inline(value: string): string {
+  return plain(value)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(/(@[A-Za-z0-9_][A-Za-z0-9_/-]*)/)
+    .map((part, i) => (i % 2 === 1 ? `\`${part}\`` : escapeRun(part)))
+    .join('')
+    .replace(/^(\d+)([.)])/, '$1\\$2');
 }
 
 /** The longest run of backticks in `value`. */

@@ -110,8 +110,24 @@ describe('renderReport', () => {
     expect(out).toContain('&lt;img');
     expect(out).not.toMatch(/https?:/);
     expect(out).not.toMatch(/www\./);
-    expect(out).not.toMatch(/(?<!\\)@user/);
+    expect(out).toContain('`@user`');
+    expect(out).not.toMatch(/(?<!`)@user/);
     expect(out).toContain('https\\://evil');
+  });
+
+  it('does not autolink www. after an underscore or tilde, nor mention after a backslash', () => {
+    const out = render([
+      finding({
+        id: 'a'.repeat(64),
+        title: 'x _www.evil.example ~www.evil.example',
+        rationale: 'ping \\@user and @org/team',
+      }),
+    ]);
+    expect(out).not.toMatch(/www\.(?!.*\\)/);
+    expect(out).toContain('_www\\.evil');
+    expect(out).toContain('`@user`');
+    expect(out).toContain('`@org/team`');
+    expect(out).not.toMatch(/(?<!`)@(?:user|org)/);
   });
 
   it('fences quotes longer than any backtick run inside', () => {
